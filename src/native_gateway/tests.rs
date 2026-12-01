@@ -499,6 +499,12 @@ async fn native_gateway_auth_routing_and_official_credentials_are_separate() {
     }
     fs::create_dir_all(&paths.codex_home).unwrap();
     fs::write(
+        paths.codex_home.join("models_cache.json"),
+        json!({"models":[{"slug":"same","context_window":500000,"tool_mode":"direct"}]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
         paths.codex_config(),
         format!("openai_base_url='{}'\n", official.uri()),
     )
@@ -519,11 +525,13 @@ async fn native_gateway_auth_routing_and_official_credentials_are_separate() {
     );
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let send = |model: String| {
+        let thread = "00000000-0000-4000-8000-000000000001";
+        let metadata = client_metadata::fixture(&paths, thread, &model, 475000, None);
         client
             .post(format!("{base}/responses"))
             .bearer_auth("official-secret")
-            .header("thread-id", "fixture-thread")
-            .json(&json!({"model":model,"stream":false,"input":[]}))
+            .header("thread-id", thread)
+            .json(&json!({"model":model,"stream":false,"input":[],"client_metadata":metadata}))
             .send()
     };
     assert_eq!(send("same".into()).await.unwrap().status(), StatusCode::OK);
@@ -953,4 +961,126 @@ async fn fallback_shaped_pool_requests_never_leave_the_broker() {
     }
     assert!(upstream.received_requests().await.unwrap().is_empty());
     broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_client_capabilities_are_refused_even_with_exec_or_without_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let upstream = MockServer::start().await;
+    let mut store = ProviderStore::default();
+    store.upsert(serde_json::from_value(json!({"name":"fixture","baseUrl":upstream.uri(),"apiKey":"fake","protocol":"responses","models":[{"modelId":"gpt-x","visible":true,"toolMode":"deferred"}]})).unwrap()).unwrap();
+    let external = store.catalog()[0].route_id.clone();
+    store.save(&paths).unwrap();
+    fs::create_dir_all(&paths.codex_home).unwrap();
+    fs::write(paths.codex_home.join("models_cache.json"), json!({"models":[{"slug":"gpt-x","context_window":500000,"comp_hash":"3000","tool_mode":"code_mode_only"}]}).to_string()).unwrap();
+    fs::write(paths.state_dir.join("subscription.json"), json!({"enabled":true,"accountOrder":["fake"],"models":[{"modelId":"gpt-x","visible":true}]}).to_string()).unwrap();
+    let mut broker = crate::broker::start_on_port(paths.clone(), 0)
+        .await
+        .unwrap();
+    let mut config = DocumentMut::new();
+    config["openai_base_url"] = value(upstream.uri());
+    Settings::reconcile(&paths, &mut config, broker.port()).unwrap();
+    let settings = Settings::load(&paths).unwrap().unwrap();
+    let native = format!("/native/{}/backend-api/codex", settings.capability);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let thread = "00000000-0000-4000-8000-000000000001";
+    for (endpoint, model) in [
+        (format!("{native}/responses"), external.clone()),
+        ("/v1/responses".into(), external),
+        ("/subscription/v1/responses".into(), "gpt-x".into()),
+        (format!("{native}/responses"), "gpt-x".into()),
+        (format!("{native}/responses/compact"), "gpt-x".into()),
+    ] {
+        for tools in [json!([]), json!([{"type":"custom","name":"exec"}])] {
+            let metadata = client_metadata::fixture(&paths, thread, &model, 258400, None);
+            let response = client
+                .post(format!("http://127.0.0.1:{}{endpoint}", broker.port()))
+                .bearer_auth(broker.token())
+                .json(&json!({"model":model,"input":[],"tools":tools,"client_metadata":metadata}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{endpoint}");
+            assert!(response.text().await.unwrap().contains("请求未发送"));
+        }
+    }
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    // A lost catalog is also a hard failure, not permission to send.
+    fs::remove_file(paths.codex_home.join("models_cache.json")).unwrap();
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{}/subscription/v1/responses",
+            broker.port()
+        ))
+        .bearer_auth(broker.token())
+        .json(&json!({"model":"gpt-x","input":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("目录尚未就绪"));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    broker.shutdown().await;
+}
+
+#[test]
+fn client_evidence_distinguishes_real_astra_window_from_fallback_and_stale_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let models = vec![json!({"slug":"gpt-astra","context_window":272000,"comp_hash":"3000"})];
+    let thread = "00000000-0000-4000-8000-000000000001";
+    let metadata = client_metadata::fixture(&paths, thread, "gpt-astra", 258400, Some("3000"));
+    let body = json!({"model":"gpt-astra","client_metadata":metadata});
+    let verify = |body: &Value| {
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), body, &["gpt-astra"])
+    };
+    assert!(
+        verify(&body).is_ok(),
+        "official 272k with matching capabilities is legitimate"
+    );
+    let mut stale = body.clone();
+    stale["client_metadata"]["turn_id"] = json!(uuid::Uuid::new_v4().to_string());
+    assert!(
+        verify(&stale).is_err(),
+        "another turn cannot borrow prior evidence"
+    );
+    assert!(verify(&json!({"model":"gpt-astra","tools":[{"name":"exec"}]})).is_err());
+    let wrong = client_metadata::fixture(&paths, thread, "gpt-astra", 258400, None);
+    assert!(
+        verify(&json!({"client_metadata":wrong})).is_err(),
+        "matching window alone cannot prove recognition"
+    );
+    let wrong = client_metadata::fixture(&paths, thread, "gpt-astra", 475000, Some("3000"));
+    assert!(verify(&json!({"client_metadata":wrong})).is_err());
+    let wrong = client_metadata::fixture(&paths, thread, "another-model", 258400, Some("3000"));
+    assert!(verify(&json!({"client_metadata":wrong})).is_err());
+}
+
+#[test]
+fn client_evidence_skips_large_image_records_and_rechecks_changed_catalogs() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = "00000000-0000-4000-8000-000000000001";
+    let metadata = client_metadata::fixture(&paths, thread, "gpt-x", 475000, Some("3000"));
+    let file = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{thread}.jsonl"));
+    let mut log = fs::OpenOptions::new().append(true).open(file).unwrap();
+    // The evidence sits before a single multi-megabyte input/image JSON line.
+    write!(
+        log,
+        "{{\"type\":\"response_item\",\"payload\":{{\"image\":\"{}\"}}}}\n",
+        "a".repeat(5 * 1024 * 1024)
+    )
+    .unwrap();
+    let body = json!({"model":"gpt-x","client_metadata":metadata});
+    let mut models = vec![json!({"slug":"gpt-x","context_window":500000,"comp_hash":"3000"})];
+    assert!(client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["gpt-x"]).is_ok());
+    models[0]["comp_hash"] = json!("changed");
+    assert!(
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["gpt-x"]).is_err(),
+        "cached client evidence cannot bypass a changed catalog"
+    );
 }

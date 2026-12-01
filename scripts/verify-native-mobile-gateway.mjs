@@ -6,6 +6,7 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { once } from "node:events";
+import { exposeNativeTraces } from "./native-fixture-traces.mjs";
 
 const [binary, home, externalRoute, poolRoute] = process.argv.slice(2);
 const source = process.env.CODEX_PLUS_NATIVE_CATALOG || path.join(os.homedir(), ".codex/models_cache.json");
@@ -19,6 +20,7 @@ fs.mkdirSync(clientHome);
 fs.copyFileSync(path.join(home, "config.toml"), path.join(clientHome, "config.toml"));
 fs.writeFileSync(path.join(clientHome, "auth.json"), JSON.stringify(auth));
 fs.writeFileSync(path.join(home, "models_cache.json"), JSON.stringify({ models: [{ ...template, slug: "gpt-test", display_name: "Official fixture", use_responses_lite: false }] }));
+const closeTraces = exposeNativeTraces(clientHome, [{ ...template, slug: "gpt-test", tool_mode: "code_mode_only", use_responses_lite: false }]);
 // Thread metadata is fixed when created. Seed all synthetic route capabilities
 // explicitly so this protocol fixture cannot race the native catalog refresh.
 const catalogFile = path.join(clientHome, "fixture-models.json");
@@ -87,4 +89,5 @@ try {
   for (const { timer } of waiters) clearTimeout(timer);
   lines.close();
   if (app.exitCode === null && app.signalCode === null) { const exit = once(app, "exit"); app.kill("SIGTERM"); await exit; }
+  closeTraces();
 }

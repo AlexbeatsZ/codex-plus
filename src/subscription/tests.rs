@@ -120,6 +120,7 @@ async fn native_mobile_gateway_uses_three_channels_and_preserves_fork_history() 
     let mut broker = crate::broker::start(0, apis).await.unwrap();
     crate::config::reconcile_codex_config(&f.router.paths, broker.port()).unwrap();
     let output = tokio::process::Command::new("node")
+        .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
         .arg(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("scripts/verify-native-mobile-gateway.mjs"),
@@ -282,6 +283,16 @@ async fn native_managed_parent_review_uses_pool_without_changing_reviewer_policy
 #[tokio::test]
 async fn spawned_child_of_pool_parent_uses_pool_not_the_login_account() {
     let f = fixture().await;
+    fs::create_dir_all(&f.router.paths.codex_home).unwrap();
+    fs::write(
+        f.router.paths.codex_home.join("models_cache.json"),
+        json!({"models":[
+            {"slug":"gpt-test","context_window":500000,"tool_mode":"direct"},
+            {"slug":"gpt-absent","context_window":500000,"tool_mode":"direct"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
     mount(&f, "a", 200, success()).await;
     let mut broker = crate::broker::start(
         0,
@@ -305,7 +316,17 @@ async fn spawned_child_of_pool_parent_uses_pool_not_the_login_account() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     // The first child names the pool's model; the second names one the pool
     // lacks and therefore runs on the parent's pool model.
-    for (thread, model) in [("child-same", "gpt-test"), ("child-other", "gpt-absent")] {
+    for (thread, model) in [
+        ("00000000-0000-4000-8000-000000000001", "gpt-test"),
+        ("00000000-0000-4000-8000-000000000002", "gpt-absent"),
+    ] {
+        let metadata = crate::native_gateway::client_metadata::fixture(
+            &f.router.paths,
+            thread,
+            model,
+            475000,
+            None,
+        );
         let response = client
             .post(format!(
                 "http://127.0.0.1:{}/native/{}/backend-api/codex/responses",
@@ -316,7 +337,7 @@ async fn spawned_child_of_pool_parent_uses_pool_not_the_login_account() {
             .header("thread-id", thread)
             .header("x-codex-parent-thread-id", "pool-parent-fixture")
             .header("x-openai-subagent", "collab_spawn")
-            .json(&json!({"model":model,"stream":true,"input":[{"role":"user","content":"child"}]}))
+            .json(&json!({"model":model,"stream":true,"input":[{"role":"user","content":"child"}],"client_metadata":metadata}))
             .send()
             .await
             .unwrap();
@@ -478,7 +499,7 @@ async fn native_mcp_auto_review_preserves_allow_and_deny_for_pool_and_external_a
         .await;
     let mut store = crate::providers::ProviderStore::load(&f.router.paths).unwrap();
     store.upsert(
-        serde_json::from_value(json!({"name":"fixture-external","baseUrl":f.server.uri(),"apiKey":"fixture-key","protocol":"responses","enabled":true,"models":[{"modelId":"external-test","displayName":"fixture","visible":true}]})).unwrap(),
+        serde_json::from_value(json!({"name":"fixture-external","baseUrl":f.server.uri(),"apiKey":"fixture-key","protocol":"responses","enabled":true,"models":[{"modelId":"external-test","displayName":"fixture","visible":true,"toolMode":"direct"}]})).unwrap(),
     ).unwrap();
     crate::accounts::atomic_write(
         &f.router.paths.providers_path(),
@@ -522,6 +543,7 @@ async fn native_mcp_auto_review_preserves_allow_and_deny_for_pool_and_external_a
         ),
     ] {
         let output = tokio::process::Command::new("node")
+            .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
             .env("CODEX_PLUS_BROKER_TOKEN", broker.token())
             .arg(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -848,9 +870,17 @@ async fn previous_model_compaction_is_routed_only_on_the_subscription_endpoint()
     .unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let base = format!("http://127.0.0.1:{}", broker.port());
+    let metadata = crate::native_gateway::client_metadata::fixture(
+        &f.router.paths,
+        "00000000-0000-4000-8000-000000000001",
+        "gpt-test",
+        258400,
+        Some("fixture"),
+    );
+    std::fs::write(f.router.paths.codex_home.join("models_cache.json"), json!({"models":[{"slug":"gpt-test","context_window":272000,"tool_mode":"direct","comp_hash":"fixture"}]}).to_string()).unwrap();
     let body = json!({"model":"gpt-test","stream":true,"input":[
         {"role":"user","content":"history"},{"type":"compaction_trigger"}
-    ]});
+    ],"client_metadata":metadata});
     let compact = client
         .post(format!("{base}/subscription/v1/responses"))
         .bearer_auth(broker.token())
@@ -897,6 +927,70 @@ async fn previous_model_compaction_is_routed_only_on_the_subscription_endpoint()
 }
 
 #[tokio::test]
+async fn native_model_metadata_refuses_fallback_but_accepts_recognized_272k() {
+    let Some(binary) = std::env::var_os("CODEX_PLUS_NATIVE_BIN") else {
+        return;
+    };
+    let f = fixture().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(success()),
+        )
+        .mount(&f.server)
+        .await;
+    let mut store = crate::providers::ProviderStore::default();
+    store.upsert(serde_json::from_value(json!({"name":"metadata fixture","baseUrl":f.server.uri(),"apiKey":"fake","protocol":"responses","models":[{"modelId":"gpt-test","visible":true,"toolMode":"deferred"}]})).unwrap()).unwrap();
+    let route = store.catalog()[0].route_id.clone();
+    store.save(&f.router.paths).unwrap();
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(
+            f.router.paths.clone(),
+            f.router.clone(),
+        ),
+    )
+    .await
+    .unwrap();
+    let mut config = toml_edit::DocumentMut::new();
+    crate::native_gateway::Settings::reconcile(&f.router.paths, &mut config, broker.port())
+        .unwrap();
+    let settings = crate::native_gateway::Settings::load(&f.router.paths)
+        .unwrap()
+        .unwrap();
+    let output = tokio::process::Command::new("node")
+        .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts/verify-native-model-metadata.mjs"),
+        )
+        .arg(binary)
+        .arg(format!(
+            "http://127.0.0.1:{}/native/{}/backend-api/codex",
+            broker.port(),
+            settings.capability
+        ))
+        .arg(route)
+        .output()
+        .await
+        .unwrap();
+    broker.shutdown().await;
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+    assert_eq!(
+        upstream_requests(&f).await.len(),
+        1,
+        "only the recognized 272k model may reach upstream"
+    );
+}
+
+#[tokio::test]
 async fn native_inherited_history_compaction_and_pool_turn() {
     let Some(binary) = std::env::var_os("CODEX_PLUS_NATIVE_BIN") else {
         return;
@@ -923,6 +1017,7 @@ async fn native_inherited_history_compaction_and_pool_turn() {
     .await
     .unwrap();
     let output = tokio::process::Command::new("node")
+        .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
         .env("CODEX_PLUS_BROKER_TOKEN", broker.token())
         .arg(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

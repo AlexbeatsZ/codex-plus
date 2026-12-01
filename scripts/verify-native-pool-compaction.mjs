@@ -7,6 +7,7 @@ import path from "node:path";
 import http from "node:http";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { exposeNativeTraces } from "./native-fixture-traces.mjs";
 // Native rmSync does not retry Windows EPERM while sqlite/sandbox handles close.
 async function removeFixture(dir) {
   for (let attempt = 0; ; attempt += 1) {
@@ -29,7 +30,8 @@ const nativeModel = "gpt-test", route = `cp-pool-${Buffer.from(nativeModel).toSt
 const catalogPath = process.env.CODEX_PLUS_NATIVE_CATALOG || path.join(os.homedir(), ".codex", "models_cache.json");
 const template = JSON.parse(fs.readFileSync(catalogPath, "utf8")).models[0];
 const catalogFile = path.join(home, "models.json");
-fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...template, slug: nativeModel, context_window: 1050000 }] }));
+fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...template, slug: nativeModel, context_window: 1050000 }, { ...template, slug: route, use_responses_lite: false }] }));
+const closeTraces = exposeNativeTraces(home, [{ ...template, slug: nativeModel }]);
 let firstRequests = 0;
 const server = http.createServer(async (request, response) => {
   let raw = ""; for await (const chunk of request) raw += chunk;
@@ -109,6 +111,7 @@ try {
   server.closeAllConnections(); server.close();
   // Wait for native process handles before removing the Windows fixture.
   if (app.exitCode === null) await new Promise(resolve => app.once("exit", resolve));
+  closeTraces();
   await removeFixture(root);
 }
 

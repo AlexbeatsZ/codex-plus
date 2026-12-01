@@ -272,7 +272,21 @@ async fn native_request(
     if !is_managed_route(&route) {
         // Bare official models, and reviewers without a verified managed parent,
         // keep this request's official-account ownership.
-        return official(headers, method, body).await;
+        let (apis, check_headers) = (state.apis.clone(), headers.clone());
+        let checked = tokio::task::spawn_blocking(move || {
+            gateway::official_preflight(&apis, &check_headers, &value)
+        })
+        .await;
+        match checked {
+            Ok(Ok(())) => return official(headers, method, body).await,
+            Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
+            Err(_) => {
+                return failure(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "模型能力检查失败，请求未发送",
+                );
+            }
+        }
     }
     if route != model
         && !state.apis.catalog().iter().any(|entry| {
@@ -293,7 +307,15 @@ async fn native_request(
     let mut headers = headers;
     headers.remove(header::CONTENT_ENCODING);
     headers.remove(header::AUTHORIZATION);
-    dispatch(&state, headers, &format!("/v1/{tail}"), value, false).await
+    dispatch(
+        &state,
+        headers,
+        &format!("/v1/{tail}"),
+        value,
+        false,
+        Some(model),
+    )
+    .await
 }
 
 async fn models(State(state): State<BrokerState>, headers: HeaderMap) -> Response<Body> {
@@ -346,7 +368,7 @@ async fn handle_responses(
         Ok(value) => value,
         Err(_) => return error_response(StatusCode::BAD_REQUEST, "request is not valid JSON"),
     };
-    dispatch(&state, headers, &path, value, subscription_endpoint).await
+    dispatch(&state, headers, &path, value, subscription_endpoint, None).await
 }
 
 /// One routing pipeline for the legacy provider tables and the native gateway.
@@ -356,6 +378,7 @@ async fn dispatch(
     path: &str,
     value: Value,
     subscription_endpoint: bool,
+    client_model: Option<String>,
 ) -> Response<Body> {
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -368,10 +391,20 @@ async fn dispatch(
     else {
         return error_response(StatusCode::BAD_REQUEST, "missing route model");
     };
+    if !subscription_endpoint && route_id != AUTO_REVIEW_MODEL && !is_managed_route(&route_id) {
+        return error_response(StatusCode::NOT_FOUND, "unknown API route");
+    }
     let apis = state.apis.clone();
     let check_route = route_id.clone();
+    let check_headers = headers.clone();
     let preflight = tokio::task::spawn_blocking(move || {
-        crate::native_gateway::request_preflight(&apis, &check_route, &value)?;
+        crate::native_gateway::request_preflight(
+            &apis,
+            &check_route,
+            &check_headers,
+            &value,
+            client_model.as_deref(),
+        )?;
         Ok::<_, anyhow::Error>(value)
     })
     .await;
@@ -609,7 +642,21 @@ mod tests {
                 )
                 .unwrap();
             store.save(&paths).unwrap();
+            std::fs::create_dir_all(&paths.codex_home).unwrap();
+            std::fs::write(
+                paths.codex_home.join("models_cache.json"),
+                json!({"models":[{"slug":"m","context_window":200000,"tool_mode":"direct"}]})
+                    .to_string(),
+            )
+            .unwrap();
             let route = store.providers[0].models[0].route_id.clone();
+            let metadata = crate::native_gateway::client_metadata::fixture(
+                &paths,
+                "00000000-0000-4000-8000-000000000001",
+                &route,
+                190000,
+                None,
+            );
             let mut broker = start_on_port(paths.clone(), 0).await.unwrap();
             let response = reqwest::Client::builder()
                 .no_proxy()
@@ -617,7 +664,7 @@ mod tests {
                 .unwrap()
                 .post(format!("http://127.0.0.1:{}/v1/responses", broker.port()))
                 .bearer_auth(broker.token())
-                .json(&json!({"model": route, "stream": true, "input": []}))
+                .json(&json!({"model": route, "stream": true, "input": [],"client_metadata":metadata}))
                 .send()
                 .await
                 .unwrap();

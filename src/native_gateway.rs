@@ -25,6 +25,8 @@ const THREAD_ROUTES: &str = "native-thread-routes.json";
 const THREAD_ROUTE_TTL_SECS: u64 = 90 * 24 * 60 * 60;
 const THREAD_ROUTE_LIMIT: usize = 5000;
 
+pub(crate) mod client_metadata;
+
 #[cfg(test)]
 mod tests;
 
@@ -440,7 +442,13 @@ fn check_client_metadata(
     )
 }
 
-pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> anyhow::Result<()> {
+pub fn request_preflight(
+    apis: &ApiIntegrations,
+    route: &str,
+    headers: &HeaderMap,
+    body: &Value,
+    client_model: Option<&str>,
+) -> anyhow::Result<()> {
     let paths = apis.paths();
     let settings = Settings::load(paths)?.unwrap_or_default();
     let entries = apis.catalog();
@@ -453,9 +461,11 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
     }; // routing owns unknown/disabled errors
     // Budget against the exact entry the client was given, so the guard can
     // never disagree with the window and compaction point it is enforcing.
-    let Ok(catalog) = catalog(paths, apis, &settings) else {
-        return Ok(());
-    };
+    let catalog = catalog(paths, apis, &settings).map_err(|_| {
+        anyhow::anyhow!(
+            "模型能力目录尚未就绪，无法确认上下文窗口和工具策略，请求未发送。请刷新模型目录后重试。"
+        )
+    })?;
     let Some(model) = catalog["models"]
         .as_array()
         .and_then(|models| models.iter().find(|m| m["slug"] == entry.route_id.as_str()))
@@ -474,8 +484,13 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
         );
     };
     check_client_metadata(entry, model, body)?;
+    let allowed = match client_model {
+        Some(model) if model != entry.route_id && model != entry.model_id => vec![model],
+        _ => vec![entry.route_id.as_str(), entry.model_id.as_str()],
+    };
+    verify_client_capabilities(paths, &catalog, headers, body, &allowed)?;
     let Some(window) = model["context_window"].as_u64() else {
-        return Ok(()); // the official template leaves sizing to the native client
+        bail!("模型能力目录缺少上下文窗口，请求未发送");
     };
     let default_limit = window.saturating_mul(9) / 10;
     let limit = model["auto_compact_token_limit"]
@@ -484,6 +499,59 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
         .unwrap_or(default_limit)
         .min(default_limit);
     check_fixed_prompt_at_limit(body, window, limit)
+}
+
+fn verify_client_capabilities(
+    paths: &AccountPaths,
+    catalog: &Value,
+    headers: &HeaderMap,
+    body: &Value,
+    allowed: &[&str],
+) -> anyhow::Result<()> {
+    let models = catalog["models"]
+        .as_array()
+        .context("模型目录无效，请求未发送")?;
+    client_metadata::verify(paths, models, headers, body, allowed).map_err(|error| anyhow::anyhow!(
+        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请刷新模型目录后新建任务，或从原任务分支后再发送。"
+    ))
+}
+
+/// Bare official inference used to bypass every metadata guard. Keep account
+/// ownership, but require the same evidence before forwarding a normal turn.
+pub fn official_preflight(
+    apis: &ApiIntegrations,
+    headers: &HeaderMap,
+    body: &Value,
+) -> anyhow::Result<()> {
+    // The native private reviewer has its own fixed policy and ephemeral runtime.
+    // It is not a generation route and must not inherit its parent's model info.
+    if body["model"] == crate::subscription::AUTO_REVIEW_MODEL {
+        return Ok(());
+    }
+    let paths = apis.paths();
+    let settings = Settings::load(paths)?.unwrap_or_default();
+    let catalog = catalog(paths, apis, &settings)
+        .map_err(|_| anyhow::anyhow!("模型能力目录尚未就绪，请求未发送"))?;
+    let model = catalog["models"]
+        .as_array()
+        .and_then(|models| models.iter().find(|m| m["slug"] == body["model"]))
+        .context("模型不在已确认的能力目录中，请求未发送")?;
+    if model["tool_mode"] == "code_mode_only"
+        && body["tools"].as_array().is_some_and(|tools| {
+            !tools.is_empty() && !tools.iter().any(|t| t["name"] == CODE_MODE_TOOL)
+        })
+    {
+        bail!(
+            "客户端工具形态与已确认的模型能力不一致，请求未发送。请刷新模型目录后新建任务或分支。"
+        )
+    }
+    verify_client_capabilities(
+        paths,
+        &catalog,
+        headers,
+        body,
+        &[body["model"].as_str().unwrap_or("")],
+    )
 }
 
 pub async fn models(

@@ -234,3 +234,49 @@ zstd 请求有解压上限（0.3.15 起与压缩前同为 128 MiB，`http::BODY_
 现在用 `insert` 替换为 `br, gzip`（官方忽略 zstd；实测 br 约 51 KB、1.2～2.2 秒，gzip 约 180 KB、2.4～2.7 秒），由 `decode_models_body` 用 `brotli-decompressor` / `flate2` 解码，解码后大小同样受 `BODY_LIMIT` 限制，期限 4 秒。不打开 reqwest 的全局自动解压：其他官方路径原样透传响应体和 `Content-Encoding`。存档与提供给客户端的目录仍是明文 JSON。
 
 排查：`.codex-plus/official-models.json` 的修改时间就是最后一次成功刷新；失败事件 `native.models.refresh_failed` 只在原因变化时记录，不能靠日志条数判断。
+
+## 0.3.24 能力证据不足时拒绝（取代 0.3.20 的放行例外）
+
+旧检查只发现“目录要求 code_mode_only，但实际带工具且没有 exec”，不能证明带 exec 的
+客户端已加载能力；目录读取失败直接 Ok，以及无工具请求直接放行，都没有落实用户原要求。
+普通官方模型此前还直接透传，完全绕过该检查。
+
+现在普通官方推理与受管路由都在转发前检查：
+
+1. 目录必须可读且包含该模型/受管路由所需能力，失败即本机 400，不尝试上游。
+2. 从原生 header / client_metadata 取本任务和本轮身份，只在 broker 自己的 CODEX_HOME
+   中按 UUID 找 rollout，不接受客户端传入任意文件路径。核对该轮 task_started 的有效窗口
+   和 turn_context 的 model / comp_hash；有能力版本时必须匹配。不能借另一任务、另一轮
+   或另一个模型的记录。目录存在不等于客户端已加载。
+3. 有效窗口必须匹配目录的基础窗口或最大窗口乘有效比例；比例缺省 95%。原生回退
+   258400 且没有可确认能力版本时拒绝，即使带 exec 或根本没有 tools。
+4. code_mode_only 与非 exec 内联工具的矛盾仍是独立拒绝条件。不能将合法 direct
+   上游内联工具视为回退，也不能只因存在 exec 就认定识别正常。
+
+官方 0.171.0-alpha.13.2 隔离实测：发出第一次模型 HTTP 请求前已有 task_started 与
+turn_context。历史 fork 的首轮自动压缩可能发生在 turn_context 落盘之前；明确为
+compaction、已有本轮 task_started、窗口匹配目录且不是默认 258400 时，结合已核对工具
+策略可确认没有使用标准回退。窗口恰好 258400 却没有能力版本证据时仍拒绝。正常手动压缩
+和已记录能力的续接按各自当前轮次验证，不允许标题/压缩借“没有工具”的理由绕过。
+
+证据按 CODEX_HOME + thread + turn 缓存，只存窗口、模型和能力版本，仍在每个请求中与
+当前目录比较。首次读取按 1 MiB 分块向前扫描有界尾部（最多 BODY_LIMIT + 1 MiB），跳过
+图像/工具大行，只解析相关记录，避免大图片令合法会话永久丢失窗口证据。路径和证据缓存
+各最多 5000 项；不改写用户 rollout、模型缓存或正在运行的 app-server。
+
+原生私有 codex-auto-review 使用官方固定模型/策略及临时 runtime，不是用户配置的生成
+路由，不套用父生成模型的窗口证明；它的渠道/账户归属仍由已有 reviewer 规则验证。
+普通未持久化生成任务或另一个独立 CODEX_HOME 无法复用本 broker 的本地证据，必须拒绝，
+不能用无法核对的临时会话绕过。原生探针用显式隔离目录的 sessions 链接共享假会话证据，
+不放宽生产查找范围。
+
+### 258k 与本机 Astra
+
+2026-12-01 本机官方成功刷新目录中 gpt-6-astra / gpt-6.2-astra 的 context_window 均为
+272000、max_context_window 为 872000、tool_mode 为 code_mode_only、comp_hash 为 3000。
+相应会话有效窗口为 258400，存在顶层 exec，未查到 Astra 的 Unknown model 日志。
+这不是“258k 就识别失败”的证据。原生 mock 同时覆盖正常 272k 可发送和相同窗口但缺少
+能力版本的 exec 请求被拒绝；后两类故障的上游请求计数为零。
+
+按用户要求，精确 258400 的上下文圆环仍直接变红，但文字明确是窗口提醒，不能将已确认
+官方能力的 Astra 一刀切封禁。实现与会话隔离见 context-usage.md。
