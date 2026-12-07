@@ -41,6 +41,16 @@ MCP 同时提供只读 Codex 上下文桥接：Node MCP 进程启动时读取本
 - MCP 启动在后台进行，失败只写入仓库 `.codex-plus/codex-plus.log`，不阻止也不延迟账户、broker 或 Codex 注入功能。
 - `run_command` 超时必须终止整个子进程树并在短暂宽限期后强制关闭继承管道；不能只杀 shell 父进程后继续等待 `close`，否则 Tunnel health/ready 仍为 200 时 stdio 也可能永久阻塞。
 
+### Windows 控制台窗口
+
+所有后台链路必须在创建进程时禁止控制台窗口，包括 launcher → Tunnel manager → Tunnel runtime → MCP PowerShell → Node，以及工具执行的子进程。只给 launcher 的直接子进程设置 `CREATE_NO_WINDOW` 不会覆盖后续进程创建。`-WindowStyle Hidden` 也不能保证窗口创建前没有闪烁。
+
+OpenAI `tunnel-client` 0.0.13（源码 `4b5267f823be0b046bb883aacb51603cfde3a0ea`）的 Windows `configureDetachedProcess` 是空函数，stdio MCP 启动也没有设置 Windows 创建标志。项目使用同一官方版本的最小补丁构建 `0.0.13-no-console.1`：仅为这两条启动路径设置 `CREATE_NO_WINDOW` 与 `HideWindow`，非 Windows 行为保持原样。补丁保存在 `local-tools/patches/tunnel-client-windows-no-console.patch`；`local-tools/scripts/build-windows-tunnel-client.py --output <临时目录> --with-tests` 从固定官方源码构建运行文件与 Windows 原生回归测试。Windows 安装脚本下载项目 Release 中的这份组件，并通过组件清单识别，避免重新装回会创建控制台的官方原始包。
+
+Windows 回归测试在真实子进程中调用 `GetConsoleWindow()`，要求为零；两层启动分别验证。部署后还要经过真实 Tunnel 工具调用，并确认桌面没有新增的 ConsoleWindowClass/CASCADIA_HOSTING_WINDOW_CLASS 窗口。不得通过关闭所有 PowerShell/Node 进程清理窗口，其他组件可能使用同一运行时。
+
+2026-12-06 OMEN 故障记录：2026-12-05 21:20:19 America/Los_Angeles，MCP PowerShell 以 `0xffffffff` 退出，Tunnel 随后因 stdio 子进程退出而停止。用户指出可能关闭过显式命令行窗口；退出日志与该场景相容，但没有证据唯一确定最初触发者。launcher 当前只在启动时 ensure runtime，尚无持续重连；控制台修复不等于补上持续恢复。
+
 ## 组件发现
 
 启动器按以下顺序寻找 `local-tools`：
