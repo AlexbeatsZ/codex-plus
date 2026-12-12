@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 25);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 26);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -966,4 +966,135 @@ test("signed-out entry follows React text updates but ignores unrelated text chu
   let scans=0;const original=dom.window.document.querySelectorAll.bind(dom.window.document);dom.window.document.querySelectorAll=selector=>{if(selector==='button,[role="button"]')scans++;return original(selector);};
   for(let i=0;i<100;i++)dom.window.document.querySelector('section span').firstChild.data=String(i);
   await flush();assert.equal(scans,0);dom.window.close();
+});
+
+test("native readiness ignores synthetic query rows and recovers only from raw paginated evidence", async t => {
+  const id = "cp-pool-astra";
+  const model = { routeId: id, modelId: "gpt-6.3-astra", displayName: "Codex/GPT-6.3 Astra", providerId: "chatgpt-subscription", nativeProviderId: "openai" };
+  let enabled = true;
+  const dom = setup(async path => path === "/api-providers/catalog"
+    ? { status: "ok", models: enabled ? [model] : [] }
+    : { status: "ok", accounts: [], providers: [] });
+  t.after(() => dom.window.close());
+  const routing = dom.window.__codexPlusModelRouting;
+  const native = { model: id, hidden: true, supportsPersonality: true };
+  let mode = "missing";
+  const calls = [];
+  const client = {
+    hostId: "local", requestPromises: new Map(),
+    sendRequest(...args) { return this.enqueueRequest(...args); },
+    async enqueueRequest(method, params, ...rest) {
+      if (method === "model/list") {
+        if (!params.includeHidden) return { data: [{ model: "gpt-real", displayName: "GPT-6.2-Sol" }, { model: id }] };
+        if (mode === "offline") throw Error("unavailable");
+        if (!params.cursor) return { data: [{ model: "gpt-real" }], nextCursor: "two" };
+        return { data: mode === "missing" ? [] : [native], nextCursor: mode === "loop" ? "two" : null };
+      }
+      calls.push({ method, params, rest });
+      if (method === "thread/read") return { thread: { id: "old", modelProvider: "openai" } };
+      return {};
+    },
+  };
+  routing.installRequestClientForTest(client);
+  await routing.loadCatalog(true);
+  dom.window.__codexPlusApi.open();
+  const status = () => dom.window.document.querySelector("[data-api-model-status]").textContent;
+  assert.match(status(), /暂不可用/);
+  assert.deepEqual(Array.from(routing.patchModelResult({ models: [id] }).models), []);
+  const stale = await client.sendRequest("model/list", {});
+  assert.deepEqual(Array.from(stale.data, m => m.model), ["gpt-real"]);
+  for (const method of ["thread/start", "thread/fork", "thread/settings/update", "turn/start"]) {
+    await assert.rejects(client.sendRequest(method, { threadId: "old", model: id }), /未发送/);
+  }
+  assert.equal(calls.length, 0);
+  mode = "ready";
+  const ready = await client.sendRequest("model/list", {});
+  assert.equal(ready.data[0].displayName, "GPT-6.2 Sol");
+  assert.equal(ready.data[1].displayName, "Codex/GPT-6.3 Astra");
+  assert.equal(routing.patchModelResult({ data: [] }).data[0].model, id);
+  assert.equal(ready.data[1].hidden, false);
+  assert.equal(ready.data[1].supportsPersonality, true);
+  assert.equal(native.hidden, true);
+  assert.equal(status(), "");
+  const signal = new AbortController().signal;
+  await client.sendRequest("thread/start", { model: id, allowProviderModelFallback: true }, {}, undefined, null, signal);
+  assert.equal(calls.at(-1).params.allowProviderModelFallback, false);
+  assert.equal(calls.at(-1).rest.at(-1), signal);
+  await client.sendRequest("thread/settings/update", { threadId: "old", model: id });
+  for (mode of ["offline", "loop", "missing"]) {
+    await assert.rejects(client.sendRequest("turn/start", { threadId: "old" }), /未发送/);
+    assert.match(status(), /暂不可用/);
+  }
+  assert.equal(calls.some(c => c.method === "turn/start"), false);
+  mode = "ready";
+  await client.sendRequest("turn/start", { threadId: "old", input: [] });
+  assert.equal(calls.at(-1).method, "turn/start");
+  assert.equal("model" in calls.at(-1).params, false);
+  enabled = false;
+  await routing.loadCatalog(true);
+  await assert.rejects(client.sendRequest("thread/start", { model: id }), /已删除/);
+  assert.equal(routing.pendingModels().length, 0);
+});
+
+test("pending native aliases appear on retry and a different client cannot reuse their readiness", async t => {
+  const model = { routeId: "cp-pool-abc", modelId: "abc", displayName: "ABC", nativeProviderId: "openai" };
+  const dom = setup(async () => ({ status: "ok", models: [model] }));
+  t.after(() => dom.window.close());
+  const routing = dom.window.__codexPlusModelRouting;
+  let loaded = false, retry;
+  const originalTimeout = dom.window.setTimeout;
+  dom.window.setTimeout = (callback, delay, ...args) => {
+    if (delay === 1000) { retry = callback; return 1234; }
+    return originalTimeout(callback, delay, ...args);
+  };
+  const client = {
+    hostId: "local", requestPromises: new Map(),
+    sendRequest(...args) { return this.enqueueRequest(...args); },
+    async enqueueRequest(method) {
+      assert.equal(method, "model/list");
+      return { data: loaded ? [{ model: model.routeId, hidden: true }] : [] };
+    },
+  };
+  const other = { ...client, hostId: "remote", async enqueueRequest(method) {
+    assert.equal(method, "model/list");
+    return { data: [] };
+  } };
+  routing.installRequestClientForTest(client);
+  await routing.loadCatalog(true);
+  assert.equal(routing.pendingModels().length, 1);
+  loaded = true;
+  retry();
+  await flush();
+  assert.equal(routing.pendingModels().length, 0);
+  routing.installRequestClientForTest(other);
+  await assert.rejects(other.sendRequest("thread/start", { model: model.routeId }), /未发送/);
+  assert.equal(routing.pendingModels().length, 0);
+  assert.deepEqual(Array.from(routing.patchModelResult({ models: [] }).models, m => m.model), [model.routeId]);
+});
+
+test("picker separates official and pool entries even with a shared model name and reasoning level", async t => {
+  const models = ["GPT-6", "GPT-6 Sol"].map((name, i) => ({
+    routeId: `cp-pool-${i}`, displayName: `Codex/${name}`, nativeProviderId: "openai",
+  }));
+  const dom = setup(async () => ({ status: "ok", models }));
+  t.after(() => dom.window.close());
+  const routing = dom.window.__codexPlusModelRouting;
+  routing.installRequestClientForTest({
+    hostId: "local", requestPromises: new Map(), sendRequest() {},
+    async enqueueRequest() { return { data: models.map(m => ({ model: m.routeId, hidden: true })) }; },
+  });
+  await routing.loadCatalog(true);
+  const list = routing.patchModelResult({ data: [
+    { model: "gpt-6", displayName: "GPT-6" }, { model: "gpt-6-sol", displayName: "gpt-6-sol" },
+  ] });
+  assert.deepEqual(Array.from(list.data, item => item.displayName),
+    ["GPT-6", "GPT-6 Sol", "Codex/GPT-6", "Codex/GPT-6 Sol"]);
+  const button = dom.window.document.createElement("button");
+  button.setAttribute("role", "option");
+  dom.window.document.body.append(button);
+  for (const item of list.data.toReversed()) {
+    button.textContent = `${item.displayName} 高`;
+    button.click();
+    assert.equal(routing.selectedModel(), item.model);
+  }
 });

@@ -188,7 +188,9 @@ impl SubscriptionApi {
                 .models
                 .iter()
                 .filter(|m| m.visible)
-                .filter(|m| crate::native_gateway::find_template(&templates, &m.model_id).is_none())
+                .filter(|m| {
+                    !crate::native_gateway::subscription_template_ready(&templates, &m.model_id)
+                })
                 .map(|m| m.model_id.as_str())
                 .collect();
             if !unknown.is_empty() {

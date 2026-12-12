@@ -1016,28 +1016,34 @@ async fn native_inherited_history_compaction_and_pool_turn() {
     )
     .await
     .unwrap();
-    let output = tokio::process::Command::new("node")
-        .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
-        .env("CODEX_PLUS_BROKER_TOKEN", broker.token())
-        .arg(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("scripts/verify-native-pool-compaction.mjs"),
-        )
-        .arg(binary)
-        .arg(format!(
-            "http://127.0.0.1:{}/subscription/v1",
-            broker.port()
-        ))
-        .output()
-        .await
-        .unwrap();
+    for ambiguous in [true, false] {
+        let output = tokio::process::Command::new("node")
+            .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
+            .env("CODEX_PLUS_BROKER_TOKEN", broker.token())
+            .arg(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("scripts/verify-native-pool-compaction.mjs"),
+            )
+            .arg(&binary)
+            .arg(format!(
+                "http://127.0.0.1:{}/subscription/v1",
+                broker.port()
+            ))
+            .args(ambiguous.then_some("--ambiguous-window"))
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if ambiguous {
+            assert!(upstream_requests(&f).await.is_empty());
+        }
+    }
     broker.shutdown().await;
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
     let requests = upstream_requests(&f).await;
     assert_eq!(requests.len(), 2);
     let compact: Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -1078,7 +1084,7 @@ async fn second_401_skips_account_and_persists_rejection_across_models_and_confi
     // "读取模型" archives the account catalog; saving relies on that entry.
     crate::native_gateway::archive_official(
         &f.router.paths,
-        &json!({"models":[{"slug":"gpt-test","context_window":272000}]}),
+        &json!({"models":[{"slug":"gpt-test","context_window":272000,"comp_hash":"fixture","tool_mode":"code_mode_only"}]}),
     )
     .unwrap();
     f.router.save(f.config.clone()).unwrap();

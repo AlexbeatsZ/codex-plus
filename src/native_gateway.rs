@@ -247,6 +247,34 @@ pub fn find_template<'a>(templates: &'a [Value], model_id: &str) -> Option<&'a V
         .or_else(|| templates.iter().find(|m| m["slug"] == bare))
 }
 
+// A name alone cannot establish a subscription model's capabilities.
+// A relay may have a vendor prefix, but a subscription needs the exact slug.
+fn native_metadata_ready(model: &Value) -> bool {
+    let Some(window) = model["context_window"].as_u64().filter(|w| *w > 0) else {
+        return false;
+    };
+    let percent = model["effective_context_window_percent"]
+        .as_u64()
+        .unwrap_or(95);
+    let effective = window.saturating_mul(percent) / 100;
+    (1..=100).contains(&percent)
+        && matches!(
+            model["tool_mode"].as_str(),
+            Some("code_mode_only" | "direct")
+        )
+        && (effective != 258400
+            || model["comp_hash"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty()))
+}
+
+pub(crate) fn subscription_template_ready(templates: &[Value], id: &str) -> bool {
+    templates
+        .iter()
+        .find(|m| m["slug"] == id)
+        .is_some_and(native_metadata_ready)
+}
+
 /// What the user must still declare before a route can be offered. Nothing is
 /// guessed: a matched official template supplies a model's window, the
 /// subscription backend is the official one, and Chat conversion can only
@@ -259,16 +287,15 @@ pub fn missing_configuration(
     window: Option<u64>,
     tool_mode: Option<ToolMode>,
 ) -> Vec<&'static str> {
-    let known = find_template(templates, model_id).is_some();
     if subscription {
-        return if known {
+        return if subscription_template_ready(templates, model_id) {
             Vec::new()
         } else {
             vec!["官方能力信息"]
         };
     }
     let mut missing = Vec::new();
-    if window.is_none() && !known {
+    if window.is_none() && find_template(templates, model_id).is_none() {
         missing.push("上下文窗口");
     }
     if tool_mode.is_none() && protocol != Some(ProviderProtocol::ChatCompletions) {
@@ -308,6 +335,11 @@ fn catalog_with(
     let mut templates = official.clone();
     merge_templates(paths, settings, &mut templates);
     let mut models = official;
+    for model in &mut models {
+        if let Some(name) = model["display_name"].as_str() {
+            model["display_name"] = json!(crate::providers::model_label(name));
+        }
+    }
     for route in apis.catalog() {
         let subscription = route.provider_id == crate::integrations::SUBSCRIPTION_ID;
         if !missing_configuration(
@@ -327,11 +359,7 @@ fn catalog_with(
         // capability below comes from the user or is switched off.
         let mut model = exact.unwrap_or(&templates[0]).clone();
         model["slug"] = json!(route.route_id);
-        model["display_name"] = if subscription {
-            json!(route.display_name)
-        } else {
-            json!(format!("{} · {}", route.provider_name, route.display_name))
-        };
+        model["display_name"] = json!(route.display_name);
         model["description"] = json!(format!("{} · {}", route.provider_name, route.model_id));
         model["visibility"] = json!("list");
         model["supported_in_api"] = json!(true);
@@ -388,6 +416,7 @@ fn preload_subscription_metadata(client: &mut Value) {
         if is_managed_route(id)
             || source["visibility"] != "list"
             || source["tool_mode"] != "code_mode_only"
+            || !native_metadata_ready(source)
         {
             continue;
         }
@@ -397,6 +426,8 @@ fn preload_subscription_metadata(client: &mut Value) {
         }
         let mut hidden = source.clone();
         hidden["slug"] = json!(alias);
+        let name = crate::providers::model_label(source["display_name"].as_str().unwrap_or(id));
+        hidden["display_name"] = json!(format!("Codex/{name}"));
         hidden["visibility"] = json!("hide");
         hidden["upgrade"] = Value::Null;
         hidden["availability_nux"] = Value::Null;
@@ -469,7 +500,7 @@ fn check_client_metadata(
         return Ok(());
     }
     bail!(
-        "模型 {} 本轮请求缺少代码模式工具 exec，可能导致大量工具定义内联，请求未发送。若刚切换模型，请等目录刷新后在原任务重试。仍失败时可新建任务或分支。",
+        "模型 {} 本轮请求缺少代码模式工具 exec，可能导致大量工具定义内联，请求未发送。若刚切换模型，请等目录刷新后在原任务重试。",
         entry.display_name
     )
 }
@@ -544,7 +575,7 @@ fn verify_client_capabilities(
         .as_array()
         .context("模型目录无效，请求未发送")?;
     client_metadata::verify(paths, models, headers, body, allowed).map_err(|error| anyhow::anyhow!(
-        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请刷新模型目录后新建任务，或从原任务分支后再发送。"
+        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请等待客户端同步模型目录后重试。"
     ))
 }
 
@@ -568,13 +599,17 @@ pub fn official_preflight(
         .as_array()
         .and_then(|models| models.iter().find(|m| m["slug"] == body["model"]))
         .context("模型不在已确认的能力目录中，请求未发送")?;
+    anyhow::ensure!(
+        native_metadata_ready(model),
+        "官方模型缺少可确认的窗口、工具策略或能力版本，请求未发送。"
+    );
     if model["tool_mode"] == "code_mode_only"
         && body["tools"].as_array().is_some_and(|tools| {
             !tools.is_empty() && !tools.iter().any(|t| t["name"] == CODE_MODE_TOOL)
         })
     {
         bail!(
-            "客户端工具形态与已确认的模型能力不一致，请求未发送。请刷新模型目录后新建任务或分支。"
+            "客户端工具形态与已确认的模型能力不一致，请求未发送。请等待客户端同步模型目录后重试。"
         )
     }
     verify_client_capabilities(

@@ -58,7 +58,7 @@ impl ApiIntegrations {
     pub fn catalog_checked(&self) -> anyhow::Result<Vec<CatalogModel>> {
         let mut catalog = ProviderStore::load(&self.paths)?.catalog();
         catalog.extend(SubscriptionConfig::load(&self.paths)?.catalog());
-        self.mark_native(&mut catalog);
+        self.prepare_catalog(&mut catalog);
         Ok(catalog)
     }
 
@@ -76,20 +76,27 @@ impl ApiIntegrations {
             Ok(config) => catalog.extend(config.catalog()),
             Err(error) => failures.push(format!("{error:#}")),
         }
-        self.mark_native(&mut catalog);
+        self.prepare_catalog(&mut catalog);
         report_catalog_failures(&self.paths, failures);
         catalog
     }
 
-    fn mark_native(&self, catalog: &mut [CatalogModel]) {
-        if crate::native_gateway::Settings::load(&self.paths)
+    fn prepare_catalog(&self, catalog: &mut [CatalogModel]) {
+        let native = crate::native_gateway::Settings::load(&self.paths)
             .ok()
             .flatten()
-            .is_some()
-        {
-            for model in catalog {
+            .is_some();
+        for model in catalog {
+            if native {
                 model.native_provider_id = "openai".into();
             }
+            let source = if model.provider_id == SUBSCRIPTION_ID {
+                "Codex"
+            } else {
+                &model.provider_name
+            };
+            let name = crate::providers::model_label(&model.display_name);
+            model.display_name = format!("{source}/{name}");
         }
     }
 

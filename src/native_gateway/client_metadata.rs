@@ -71,7 +71,7 @@ fn read_evidence(
     paths: &AccountPaths,
     thread: &str,
     turn: &str,
-    compact: bool,
+    previous: &mut Option<String>,
 ) -> anyhow::Result<Evidence> {
     let mut file = fs::File::open(rollout(paths, thread)?)?;
     let mut end = file.metadata()?.len();
@@ -95,6 +95,19 @@ fn read_evidence(
         };
         let text = String::from_utf8_lossy(complete);
         for line in text.lines().rev() {
+            // Standalone manual compaction writes task_started without a
+            // turn_context. Only an immediately adjacent successful completion
+            // can establish continuity. A settings change breaks the chain.
+            if window.is_some() {
+                if let Ok(record) = serde_json::from_str::<Value>(line)
+                    && record["type"] == "event_msg"
+                    && record["payload"]["type"] == "task_complete"
+                    && record["payload"]["error"].is_null()
+                {
+                    *previous = record["payload"]["turn_id"].as_str().map(str::to_owned);
+                }
+                return Ok((context, window));
+            }
             if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
                 continue;
             }
@@ -102,10 +115,7 @@ fn read_evidence(
                 continue;
             };
             let payload = &record["payload"];
-            if record["type"] == "turn_context"
-                && context.is_none()
-                && (payload["turn_id"] == turn || compact)
-            {
+            if record["type"] == "turn_context" && context.is_none() && payload["turn_id"] == turn {
                 context = Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
             }
             if record["type"] == "event_msg"
@@ -146,6 +156,7 @@ pub(super) fn verify(
         .context("请求缺少本轮身份")?;
     uuid::Uuid::parse_str(turn).context("本轮身份无效")?;
     let compact = meta["request_kind"] == "compaction";
+    let mut previous = None;
     let cache = EVIDENCE.get_or_init(Mutex::default);
     let key = (
         paths.codex_home.clone(),
@@ -155,10 +166,33 @@ pub(super) fn verify(
     let cached = cache.lock().unwrap().get(&key).cloned();
     let evidence = match cached {
         Some(evidence) => evidence,
-        None => read_evidence(paths, thread, turn, compact)?,
+        None => read_evidence(paths, thread, turn, &mut previous)?,
     };
     let (context, window) = evidence.clone();
     let actual_window = window.context("尚未取得本轮上下文窗口")?;
+    let current_context = context.is_some();
+    let mut context = context;
+    if !current_context
+        && actual_window == 258400
+        && compact
+        && meta["compaction"]["trigger"] == "manual"
+        && meta["compaction"]["phase"] == "standalone_turn"
+        && body["tools"].as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
+        })
+        && let Some(id) = previous
+        && let Some((Some(verified), prior_window)) = cache
+            .lock()
+            .unwrap()
+            .get(&(key.0.clone(), key.1.clone(), id))
+            .cloned()
+        && prior_window == window
+        && verified["model"] == body["model"]
+    {
+        context = Some(verified);
+    }
     let has_context = context.is_some();
     // Core can compact inherited history before persisting its first turn
     // context. A non-default task_started window plus the checked tool policy
@@ -210,7 +244,7 @@ pub(super) fn verify(
         // that evidence this exact value is indistinguishable from fallback.
         anyhow::ensure!(actual_window != 258400, "258k 窗口缺少可确认的模型能力版本");
     }
-    if has_context {
+    if current_context {
         let mut cache = cache.lock().unwrap();
         if cache.len() >= THREAD_ROUTE_LIMIT {
             cache.clear();

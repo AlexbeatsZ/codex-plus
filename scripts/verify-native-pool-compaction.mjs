@@ -28,9 +28,14 @@ const root = fs.mkdtempSync(path.join(parent, "codex-plus-native-compact-"));
 const home = path.join(root, "home"); fs.mkdirSync(home);
 const nativeModel = "gpt-test", route = `cp-pool-${Buffer.from(nativeModel).toString("base64url")}`;
 const catalogPath = process.env.CODEX_PLUS_NATIVE_CATALOG || path.join(os.homedir(), ".codex", "models_cache.json");
-const template = JSON.parse(fs.readFileSync(catalogPath, "utf8")).models[0];
+// Keep the policy boundary independent of whichever model is first on this host.
+const ambiguous = process.argv.includes("--ambiguous-window");
+const template = { ...JSON.parse(fs.readFileSync(catalogPath, "utf8")).models[0],
+  context_window: ambiguous ? 272000 : 500000, effective_context_window_percent: 95,
+  max_context_window: ambiguous ? 272000 : 500000, tool_mode: "code_mode_only", comp_hash: "fixture",
+};
 const catalogFile = path.join(home, "models.json");
-fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...template, slug: nativeModel, context_window: 1050000 }, { ...template, slug: route, use_responses_lite: false }] }));
+fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...template, slug: nativeModel, context_window: 1050000, max_context_window: 1050000 }, { ...template, slug: route, use_responses_lite: false }] }));
 const closeTraces = exposeNativeTraces(home, [{ ...template, slug: nativeModel }]);
 let firstRequests = 0;
 const server = http.createServer(async (request, response) => {
@@ -88,7 +93,13 @@ async function turn(threadId, model) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     const result = events.slice(offset).find(event => event.method === "turn/completed");
-    if (result) { assert.equal(result.params.turn.status, "completed", JSON.stringify(result.params.turn.error)); return offset; }
+    if (result) {
+      if (model === route && ambiguous) {
+        assert.equal(result.params.turn.status, "failed");
+        assert.match(result.params.turn.error.message, /尚未取得本轮模型能力记录/);
+      } else assert.equal(result.params.turn.status, "completed", JSON.stringify(result.params.turn.error));
+      return offset;
+    }
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   throw Error("Native turn completion timeout");
@@ -100,9 +111,9 @@ try {
   await turn(started.thread.id, nativeModel);
   const forked = await rpc("thread/fork", { threadId: started.thread.id, model: route, modelProvider: "codex-plus-account-pool", cwd: root, approvalPolicy: "never", sandbox: "read-only" });
   const offset = await turn(forked.thread.id, route);
-  assert.ok(events.slice(offset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"));
+  if (!ambiguous) assert.ok(events.slice(offset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"));
   assert.equal(firstRequests, 1);
-  console.log("Native inherited-history compaction and subsequent pool turn completed via isolated broker");
+  console.log(ambiguous ? "Unverified 258400 compaction refused" : "Native inherited-history compaction and subsequent pool turn completed via isolated broker");
 } finally {
   for (const call of pending.values()) clearTimeout(call.timer);
   lines.close();

@@ -68,8 +68,9 @@ try {
   const compacted = waitFor("item/completed", params => params.threadId === thread.id && params.item.type === "contextCompaction");
   const compactFinished = waitFor("turn/completed", params => params.threadId === thread.id);
   await rpc("thread/compact/start", { threadId: thread.id });
+  const finished = await compactFinished;
+  assert.equal(finished.turn.status, "completed", JSON.stringify(finished.turn.error));
   await compacted;
-  await compactFinished;
   await turn(thread.id, poolRoute);
   const legacy = await create(externalRoute, "codex-plus-api");
   await turn(legacy.id, externalRoute);

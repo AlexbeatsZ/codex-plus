@@ -147,6 +147,31 @@ pub struct CatalogModel {
     pub protocol: Option<ProviderProtocol>,
 }
 
+// Keep route IDs, user aliases and non-GPT product spelling separate from
+// the picker label. Only format numeric GPT releases and simple suffixes.
+pub(crate) fn model_label(name: &str) -> String {
+    let mut parts = name.split(['-', ' ']);
+    let family = parts.next().unwrap_or_default();
+    let version = parts.next().unwrap_or_default();
+    if !family.eq_ignore_ascii_case("gpt")
+        || !version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return name.to_owned();
+    }
+    let mut label = format!("GPT-{version}");
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return name.to_owned();
+        }
+        label.push(' ');
+        label.push_str(&part[..1].to_ascii_uppercase());
+        label.push_str(&part[1..].to_ascii_lowercase());
+    }
+    label
+}
+
 impl ProviderStore {
     pub fn load(paths: &AccountPaths) -> anyhow::Result<Self> {
         let mut store: Self = crate::store::load(&paths.providers_path(), " providers.json ")?;

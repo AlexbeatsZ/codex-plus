@@ -29,7 +29,7 @@ async fn fixture() -> Fixture {
     // "读取模型" archives the account catalog; saving relies on that entry.
     crate::native_gateway::archive_official(
         &paths,
-        &json!({"models":[{"slug":"gpt-test","context_window":272000}]}),
+        &json!({"models":[{"slug":"gpt-test","context_window":272000,"comp_hash":"fixture","tool_mode":"code_mode_only"}]}),
     )
     .unwrap();
     let vault = AccountVault::new(paths.clone());

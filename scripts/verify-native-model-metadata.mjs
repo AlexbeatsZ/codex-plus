@@ -56,7 +56,11 @@ stream_max_retries=0
   try {
     await rpc("initialize", { clientInfo: { name: "model_metadata_fixture", version: "1" }, capabilities: { experimentalApi: true } });
     app.stdin.write('{"method":"initialized"}\n');
-    const { thread } = await rpc("thread/start", { cwd: home, model: route, modelProvider: "fixture", approvalPolicy: "never", sandbox: "read-only" });
+    const list = await rpc("model/list", { includeHidden: true, limit: 100 });
+    const hidden = list.data.find(model => model.model === route);
+    if (mode === "unknown") assert.equal(hidden, undefined);
+    else assert.equal(hidden?.hidden, true);
+    const { thread } = await rpc("thread/start", { cwd: home, model: known.slug, modelProvider: "fixture", approvalPolicy: "never", sandbox: "read-only" });
     await rpc("turn/start", { threadId: thread.id, model: route, input: [{ type: "text", text: "Reply OK." }] });
     const turn = await Promise.race([completed, new Promise((_, reject) => { completionTimer = setTimeout(() => reject(Error(`Turn timeout: ${stderr}`)), 15000); })]);
     assert.equal(turn.status, mode === "recognized-272k" ? "completed" : "failed", JSON.stringify(turn.error));

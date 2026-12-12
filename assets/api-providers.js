@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 19;
+  const VERSION = 20;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -223,6 +223,15 @@
   const clone = (value) => JSON.parse(JSON.stringify(value ?? null));
   const subscriptionAutosave = createAutosave(saveSubscriptionNow);
   const providerAutosave = createAutosave(saveProviderNow);
+
+  function updateModelStatus() {
+    const node = document.querySelector(`#${ROOT_ID} [data-api-model-status]`);
+    if (!node) return;
+    const pending = window.__codexPlusModelRouting?.pendingModels?.() || [];
+    const text = pending.length ? `等待 Codex 加载模型能力（${pending.length}）。同步完成前暂不可用。` : "";
+    if (node.textContent !== text) node.textContent = text;
+    node.title = pending.map(model => model.displayName).join("、");
+  }
 
   function setSaveState(kind, textValue = "") {
     const labels = { saving: "正在保存…", saved: "已自动保存" };
@@ -549,8 +558,9 @@
       const routing = window.__codexPlusModelRouting;
       await routing.loadCatalog(true);
       const threads = await routing.legacyThreads();
+      const pending = new Set(routing.pendingModels?.() || []);
       if (!body() || body() !== root) return;
-      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai").map(m => `<option value="${esc(m.routeId)}">${esc(m.providerName)} · ${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button class="cp-api-button" data-mobile-back>返回</button><button class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
+      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai" && !pending.has(m)).map(m => `<option value="${esc(m.routeId)}">${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button class="cp-api-button" data-mobile-back>返回</button><button class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
       root.querySelector("[data-mobile-back]").onclick = () => { state.view = "list"; renderList(); };
       root.querySelector("[data-mobile-create]").onclick = async () => {
         const button = root.querySelector("[data-mobile-create]"); button.disabled = true;
@@ -865,10 +875,11 @@
   }
 
   async function refreshProvidersAfterSave() {
-    try {
-      state.providers = (await invoke("/api-providers/list")).providers || state.providers;
-      await window.__codexPlusModelRouting?.loadCatalog?.(true);
-    } catch {}
+    // A slow or failed settings overview must not delay route invalidation.
+    await Promise.allSettled([
+      window.__codexPlusModelRouting?.loadCatalog?.(true),
+      invoke("/api-providers/list").then(result => { state.providers = result.providers || state.providers; }),
+    ]);
   }
 
   function syncModels(root) { state.models.forEach((model, i) => { model.visible = !!root.querySelector(`[data-model-visible="${i}"]`)?.checked; const windowInput = root.querySelector(`[data-model-window="${i}"]`); if (windowInput) model.contextWindow = windowInput.value ? Number(windowInput.value) : null; const toolInput = root.querySelector(`[data-model-tool="${i}"]`); if (toolInput) model.toolMode = toolInput.value || null; model.displayName = root.querySelector(`[data-model-name="${i}"]`)?.value || model.modelId; }); }
@@ -944,12 +955,12 @@
   }
   function openModal() {
     close(); installStyle(); state.view = "list"; state.editing = null; state.message = ""; state.error = false;
-    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div></div><button class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
-    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); }); document.body.appendChild(overlay); void load();
+    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div><div class="cp-api-save-state" data-api-model-status role="status"></div></div><button class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
+    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); }); document.body.appendChild(overlay); updateModelStatus(); void load();
   }
   function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
   function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}]`).forEach((node) => node.remove()); close(); document.getElementById(STYLE_ID)?.remove(); }
   async function flushSaves() { await subscriptionAutosave.flush(); await providerAutosave.flush(); }
-  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves };
+  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };
   install();
 })();
