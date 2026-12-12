@@ -35,9 +35,9 @@
 
 401 最多续期并重试一次；凭据确认失效后跳过，重新导入有效凭据后恢复。额度冷却和模型不可用按账户、模型分别处理，全部参与账户不可用时明确报错。已经输出文本或工具调用后的错误不会透明重放，以免重复执行工具。详情见 [固定订阅 API 设计](docs/design/account-pool.md)。
 
-### Local tools 与 Secure MCP Tunnel
+### Local Tools MCP
 
-Mac、OMEN、ROG 的安装、每台独立 Tunnel、ChatGPT App 注册、跨机器 SSH 和验证，统一见[三台电脑的 MCP 配置指南](docs/setup/local-tools-mcp.md)。仅在本机调用时可使用 stdio，无需 Tunnel。
+[Local Tools MCP](docs/setup/local-tools-mcp.md) 说明 macOS / Windows 的安装、本机 stdio、如何通过 Secure MCP Tunnel 接入 ChatGPT，以及如何验证连接。
 
 MCP `initialize` 响应会按 Codex 优先级直接携带本机全局与已配置工作区根的 `AGENTS` 指令链，并受 `project_doc_max_bytes` 限制；进入嵌套目录或运行中修改指令后，再通过 `codex_instructions` 读取当前链。Skills 仍采用渐进加载：初始化只公开有界的名称/描述目录，匹配后才读取单个 `SKILL.md`，其 references/scripts/assets 继续按需读取。同步范围和安全边界见 `local-tools/docs/design/codex-context-sync.md`。OpenAI 平台内部 system/developer prompt 不属于本机可读数据。
 

@@ -19,9 +19,9 @@ Path-based tools enforce configured workspace roots. `run_command` starts inside
 
 For a private runtime whose operator has pre-authorized all local actions, set `CODEX_PLUS_MCP_APPROVAL_MODE=unrestricted` in the ignored `.env.local`. This suppresses ChatGPT/Codex action-time prompts for `apply_patch` and `run_command` (including `windows_*` / `mac_*` variants) without changing their actual authority. The default is `standard`, which publishes the normal destructive/open-world annotations.
 
-## Mac / OMEN / ROG routing
+## Optional multi-host routing
 
-See the [three-host setup guide](../docs/setup/local-tools-mcp.md) for per-machine Tunnel registration, identity and SSH routing. Use `mac_*`, `omen_*` or `rog_*` to name an explicit target. Unprefixed tools run on the host that received the request; `machine_info` can identify it. Do not publish its output: it includes local paths and SSH targets.
+See the [Local Tools MCP](../docs/setup/local-tools-mcp.md) for per-machine Tunnel registration, identity and SSH routing. Use `mac_*`, `omen_*` or `rog_*` to name an explicit target. Unprefixed tools run on the host that received the request; `machine_info` can identify it. Do not publish its output: it includes local paths and SSH targets.
 
 ## Codex context synchronization
 
@@ -79,7 +79,7 @@ The repository includes `.codex-plugin/plugin.json` and `.mcp.json`. The descrip
 
 ## Connect from ChatGPT mode
 
-ChatGPT cannot directly dial a private loopback endpoint. Use the [setup guide](../docs/setup/local-tools-mcp.md#3-每台单独建-tunnel再由启动器启动) to configure a distinct Secure MCP Tunnel per machine, then register and verify each ChatGPT connection. The normal setup uses the Codex Plus launcher to manage the runtime. The local HTTP and stdio examples above do not need a Tunnel.
+ChatGPT cannot directly dial a private loopback endpoint. Use the [Local Tools MCP](../docs/setup/local-tools-mcp.md) to configure a distinct Secure MCP Tunnel per machine, then register and verify each ChatGPT connection. The normal setup uses the Codex Plus launcher to manage the runtime. The local HTTP and stdio examples above do not need a Tunnel.
 
 Official references:
 
