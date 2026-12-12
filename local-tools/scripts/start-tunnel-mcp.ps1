@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string[]]$Root,
+    [string[]]$Root = @($env:USERPROFILE),
 
     [string]$CodexHome,
 
@@ -50,6 +49,8 @@ if (Test-Path $envFile) {
     }
 }
 
+$Root = @($Root | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+Set-Location -LiteralPath $Root[0]
 $startArguments = @{
     Root = $Root
     Stdio = $true

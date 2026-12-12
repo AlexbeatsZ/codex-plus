@@ -500,6 +500,7 @@ impl SubscriptionApi {
         };
         let endpoint = format!("{}/responses", self.native_base);
         let mut tried = 0;
+        let mut busy = false;
         let quota_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         let (scheduled, mut reserved, mut unknown) = self
             .scheduled_accounts(&config, &model, &headers, &client)
@@ -555,8 +556,27 @@ impl SubscriptionApi {
             {
                 continue;
             }
+            let activity = match self.try_begin_foreground(id, reserve) {
+                Ok(Some(guard)) => guard,
+                Ok(None) => {
+                    busy = true;
+                    crate::runtime::append_log(
+                        &self.paths,
+                        "subscription.reserve.busy",
+                        json!({"account": id.get(..10)}),
+                    );
+                    continue;
+                }
+                Err(quota::ReserveStatus::Reserved(_)) => {
+                    reserved += 1;
+                    continue;
+                }
+                Err(_) => {
+                    unknown += 1;
+                    continue;
+                }
+            };
             tried += 1;
-            let activity = self.begin_foreground(id);
             let response = match self
                 .authenticated_request(id, &client, &endpoint, Some(&body), Some(&headers))
                 .await
@@ -621,7 +641,9 @@ impl SubscriptionApi {
                     mut guard,
                 }) => {
                     self.bind_session(session_key.as_deref(), id);
-                    self.observe_event_and_temporary(id, guard.quota_update.take());
+                    for update in guard.quota_updates.drain(..) {
+                        self.observe_event_and_temporary(id, Some(update));
+                    }
                     if let Some(value) = &guard.failure
                         && let Some((reason, until)) = recoverable(value, retry_after)
                     {
@@ -637,7 +659,7 @@ impl SubscriptionApi {
                             match tokio::time::timeout(IDLE_TIMEOUT, tail.next()).await {
                                 Ok(Some(Ok(bytes))) => {
                                     guard.push(&bytes);
-                                    router.observe_event_and_temporary(&record_id, guard.quota_update.take());
+                                    for update in guard.quota_updates.drain(..) { router.observe_event_and_temporary(&record_id, Some(update)); }
                                     if let Some(value) = &guard.failure {
                                         if let Some((reason, until)) = recoverable(value, retry_after) { router.cool(&record_id,&model,reason,until); }
                                     }
@@ -670,6 +692,13 @@ impl SubscriptionApi {
                     );
                 }
             }
+        }
+        if busy {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "subscription_reserve_busy",
+                "账户接近保留额度且仍有请求进行中，请稍后重试",
+            );
         }
         if unknown > 0 {
             return error(

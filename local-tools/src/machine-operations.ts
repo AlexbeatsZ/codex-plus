@@ -10,6 +10,7 @@ export interface MachineDefinition {
   platform: "win32" | "darwin";
   sshTarget: string;
   sshFallbackTarget: string;
+  installRoot: string;
   workspaceRoot: string;
 }
 
@@ -26,7 +27,8 @@ const DEFAULT_MACHINES: Record<MachineId, MachineDefinition> = {
     platform: "win32",
     sshTarget: "meta@192.168.31.214",
     sshFallbackTarget: "meta@100.113.70.121",
-    workspaceRoot: "C:/Users/Meta/source/repos/codex-plus",
+    workspaceRoot: "C:/Users/Meta",
+    installRoot: "C:/Users/Meta/source/repos/codex-plus",
   },
   mac: {
     id: "mac",
@@ -34,7 +36,8 @@ const DEFAULT_MACHINES: Record<MachineId, MachineDefinition> = {
     platform: "darwin",
     sshTarget: "meta@192.168.31.174",
     sshFallbackTarget: "meta@100.64.2.94",
-    workspaceRoot: "/Users/meta/Developer/codex-plus",
+    workspaceRoot: "/Users/meta",
+    installRoot: "/Users/meta/Developer/codex-plus",
   },
   rog: {
     id: "rog",
@@ -42,7 +45,8 @@ const DEFAULT_MACHINES: Record<MachineId, MachineDefinition> = {
     platform: "win32",
     sshTarget: "meta@192.168.31.32",
     sshFallbackTarget: "meta@100.106.169.46",
-    workspaceRoot: "C:/Users/Meta/source/repos/codex-plus",
+    workspaceRoot: "C:/Users/Meta",
+    installRoot: "C:/Users/Meta/source/repos/codex-plus",
   },
 };
 
@@ -53,6 +57,7 @@ export function machineDefinition(id: MachineId): MachineDefinition {
     ...base,
     sshTarget: process.env[`${prefix}_SSH_TARGET`] ?? base.sshTarget,
     sshFallbackTarget: process.env[`${prefix}_SSH_FALLBACK_TARGET`] ?? base.sshFallbackTarget,
+    installRoot: process.env[`${prefix}_INSTALL_ROOT`] ?? base.installRoot,
     workspaceRoot: process.env[`${prefix}_WORKSPACE_ROOT`] ?? base.workspaceRoot,
   };
 }
@@ -76,7 +81,11 @@ export class MachineOperations {
     const localId = localMachineId();
     return {
       localMachine: localId,
-      machines: (["omen", "mac", "rog"] as const).map((id) => ({ ...machineDefinition(id), local: id === localId })),
+      machines: (["omen", "mac", "rog"] as const).map((id) => {
+        const { installRoot: _, ...target } = machineDefinition(id);
+        if (id === localId) target.workspaceRoot = this.registry.workspaces[0].root;
+        return { ...target, local: id === localId };
+      }),
     };
   }
 
@@ -115,14 +124,14 @@ export class MachineOperations {
     return this.remoteCall<{ exitCode: number | null; stdout: string; stderr: string; timedOut: boolean; truncated: boolean }>(machine, "run_command", { workspace, cwd, command, timeoutSeconds }, (timeoutSeconds + 5) * 1_000);
   }
 
-  async gitStatus(machine: MachineId, workspace: string) {
-    if (machine === localMachineId()) return { status: await this.local.gitStatus(workspace) };
-    return this.remoteCall<{ status: string }>(machine, "git_status", { workspace }, 35_000);
+  async gitStatus(machine: MachineId, workspace: string, cwd = ".") {
+    if (machine === localMachineId()) return { status: await this.local.gitStatus(workspace, cwd) };
+    return this.remoteCall<{ status: string }>(machine, "git_status", { workspace, cwd }, 35_000);
   }
 
-  async gitDiff(machine: MachineId, workspace: string, staged: boolean, path: string | undefined) {
-    if (machine === localMachineId()) return this.local.gitDiff(workspace, staged, path);
-    return this.remoteCall<{ diff: string; truncated: boolean }>(machine, "git_diff", { workspace, staged, path }, 35_000);
+  async gitDiff(machine: MachineId, workspace: string, staged: boolean, path: string | undefined, cwd = ".") {
+    if (machine === localMachineId()) return this.local.gitDiff(workspace, staged, path, cwd);
+    return this.remoteCall<{ diff: string; truncated: boolean }>(machine, "git_diff", { workspace, staged, path, cwd }, 35_000);
   }
 
   private async remoteCall<T>(machine: MachineId, operation: string, args: Record<string, unknown>, timeoutMs: number, maxOutputBytes = 2_000_000): Promise<T> {
@@ -170,13 +179,14 @@ export class MachineOperations {
   }
 }
 
-function remoteRpcCommand(machine: MachineDefinition): string[] {
+export function remoteRpcCommand(machine: MachineDefinition): string[] {
+  const install = machine.installRoot.replaceAll("\\", "/");
   const root = machine.workspaceRoot.replace(/\\/g, "/");
   if (machine.platform === "win32") {
     return [
       "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-      "-File", `${root}/local-tools/scripts/host-rpc.ps1`, "-Root", root,
+      "-File", `${install}/local-tools/scripts/host-rpc.ps1`, "-Root", root,
     ];
   }
-  return ["/bin/bash", `${root}/local-tools/scripts/host-rpc.sh`, root];
+  return ["/bin/bash", `${install}/local-tools/scripts/host-rpc.sh`, root];
 }

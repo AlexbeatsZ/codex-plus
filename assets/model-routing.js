@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 26;
+  const VERSION = 27;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -156,20 +156,29 @@
     return count;
   }
 
-  async function loadCatalog(force = false) {
-    if (state.loaded && !force) return state.catalog;
+  let pendingCatalog;
+  function loadCatalog(force = false) {
+    if (!force && pendingCatalog) return pendingCatalog;
+    if (!force && state.loaded) return Promise.resolve(state.catalog);
+    const task = fetchCatalog().finally(() => {
+      if (pendingCatalog === task) pendingCatalog = null;
+    });
+    pendingCatalog = task;
+    return task;
+  }
+
+  async function fetchCatalog() {
     const sequence = ++loadSequence;
     let result;
     try {
       result = await invoke("/api-providers/catalog", {});
     } catch (error) {
-      if (sequence === loadSequence) {
-        state.loaded = false;
-        state.catalog = [];
-        state.byRoute.clear();
-        refreshNativeModelQueries();
-        scheduleRetry();
-      }
+      if (sequence !== loadSequence) return state.catalog;
+      state.loaded = false;
+      state.catalog = [];
+      state.byRoute.clear();
+      refreshNativeModelQueries();
+      scheduleRetry();
       throw error;
     }
     if (sequence !== loadSequence) return state.catalog;

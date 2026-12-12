@@ -437,17 +437,22 @@ async fn dispatch(
         }
     };
     value["model"] = Value::String(model.model_id);
-    let serialized = match serde_json::to_string(&value) {
-        Ok(value) => value,
-        Err(error) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
+    let client = match crate::net::external_client() {
+        Ok(client) => client,
+        Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
     };
-    let proxy =
-        match open_provider_responses_request(&profile, &serialized, user_agent.as_deref(), path)
-            .await
-        {
-            Ok(proxy) => proxy,
-            Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
-        };
+    let proxy = match open_provider_responses_request(
+        &client,
+        &profile,
+        value,
+        user_agent.as_deref(),
+        path,
+    )
+    .await
+    {
+        Ok(proxy) => proxy,
+        Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
+    };
     proxy_response(proxy).await
 }
 
@@ -461,7 +466,7 @@ async fn proxy_response(proxy: crate::protocol_proxy::ProviderProxyResponse) -> 
             let stream = proxy.upstream.response.bytes_stream();
             return crate::http::response(status, "text/event-stream", Body::from_stream(stream));
         }
-        let original = proxy.original_request;
+        let original = proxy.response_context;
         let mut upstream = proxy.upstream.response.bytes_stream();
         let stream = async_stream::stream! {
             let mut converter = ChatSseToResponsesConverter::with_request(&original);
@@ -470,6 +475,7 @@ async fn proxy_response(proxy: crate::protocol_proxy::ProviderProxyResponse) -> 
                     Ok(bytes) => {
                         let converted = converter.push_bytes(&bytes);
                         if !converted.is_empty() { yield Ok::<Bytes, Infallible>(Bytes::from(converted)); }
+                        if converter.is_finished() { return; }
                     }
                     Err(error) => {
                         let failed = converter.fail(error.to_string(), Some("upstream_stream_error".to_string()));
@@ -485,7 +491,7 @@ async fn proxy_response(proxy: crate::protocol_proxy::ProviderProxyResponse) -> 
     }
     let wire_api = proxy.upstream.wire_api;
     let content_type = proxy.upstream.content_type.clone();
-    let original = proxy.original_request;
+    let original = proxy.response_context;
     let bytes = match read_limited(proxy.upstream.response, status).await {
         Ok(bytes) => bytes,
         Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
@@ -525,6 +531,198 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
     use tempfile::TempDir;
+
+    use crate::providers::{ProviderProtocol, ProviderStore, SaveRequest};
+    use std::sync::Arc;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn provider_request(base_url: &str, protocol: ProviderProtocol) -> SaveRequest {
+        serde_json::from_value(json!({"name":"test", "baseUrl":base_url, "apiKey":"key-first", "protocol":protocol, "enabled":true, "models":[{"modelId":"real-model", "displayName":"test", "visible":true,"contextWindow":200000,"toolMode":"direct"}]})).unwrap()
+    }
+
+    fn proxy_request(
+        paths: &AccountPaths,
+        route: &str,
+        stream: bool,
+    ) -> (HeaderMap, Request<Body>) {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            header::HeaderValue::from_static("Bearer mock-only"),
+        );
+        let metadata = crate::native_gateway::client_metadata::fixture(
+            paths,
+            "00000000-0000-4000-8000-000000000001",
+            route,
+            190000,
+            None,
+        );
+        std::fs::write(
+            paths.codex_home.join("models_cache.json"),
+            json!({"models":[{"slug":"real-model","context_window":200000,"tool_mode":"direct"}]})
+                .to_string(),
+        )
+        .unwrap();
+        let request = Request::builder()
+            .uri("/v1/responses")
+            .body(Body::from(
+                json!({"model":route,"input":[],"stream":stream,"client_metadata":metadata})
+                    .to_string(),
+            ))
+            .unwrap();
+        (headers, request)
+    }
+
+    #[tokio::test]
+    async fn streaming_requests_preserve_json_http_errors_for_both_protocols() {
+        for protocol in [
+            ProviderProtocol::Responses,
+            ProviderProtocol::ChatCompletions,
+        ] {
+            for code in [401, 429] {
+                let upstream = MockServer::start().await;
+                let endpoint = if protocol == ProviderProtocol::Responses {
+                    "/v1/responses"
+                } else {
+                    "/v1/chat/completions"
+                };
+                Mock::given(method("POST"))
+                    .and(path(endpoint))
+                    .respond_with(ResponseTemplate::new(code).set_body_json(
+                        json!({"error":{"message":"test-quota-or-auth-error","type":"test-error"}}),
+                    ))
+                    .mount(&upstream)
+                    .await;
+                let temp = TempDir::new().unwrap();
+                let paths = test_paths(&temp);
+                let (_, store) = ProviderStore::save_provider(
+                    &paths,
+                    provider_request(&format!("{}/v1", upstream.uri()), protocol),
+                )
+                .unwrap();
+                let state = BrokerState {
+                    apis: ApiIntegrations::new(paths),
+                    token: "mock-only".into(),
+                };
+                let (headers, request) =
+                    proxy_request(state.apis.paths(), &store.catalog()[0].route_id, true);
+                let response = responses(State(state), headers, request).await;
+                assert_eq!(response.status().as_u16(), code);
+                assert!(
+                    response.headers()[header::CONTENT_TYPE]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("application/json")
+                );
+                let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                    .await
+                    .unwrap();
+                let error: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(error["error"]["message"], "test-quota-or-auth-error");
+                assert!(!String::from_utf8_lossy(&body).contains("response.completed"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_json_completion_is_converted_when_a_stream_was_requested() {
+        let upstream = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"chat-test","choices":[{"message":{"content":"answer","role":"assistant"},"finish_reason":"stop"}]}))).mount(&upstream).await;
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let (_, store) = ProviderStore::save_provider(
+            &paths,
+            provider_request(
+                &format!("{}/v1", upstream.uri()),
+                ProviderProtocol::ChatCompletions,
+            ),
+        )
+        .unwrap();
+        let state = BrokerState {
+            apis: ApiIntegrations::new(paths),
+            token: "mock-only".into(),
+        };
+        let (headers, request) =
+            proxy_request(state.apis.paths(), &store.catalog()[0].route_id, true);
+        let response = responses(State(state), headers, request).await;
+        assert!(
+            response.headers()[header::CONTENT_TYPE]
+                .to_str()
+                .unwrap()
+                .starts_with("application/json")
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["output"][0]["content"][0]["text"], "answer");
+        assert_eq!(value["status"], "completed");
+    }
+
+    #[tokio::test]
+    async fn broker_reuses_upstream_connections_without_reusing_provider_credentials() {
+        use axum::extract::ConnectInfo;
+        use std::net::SocketAddr;
+        use std::sync::Mutex;
+        let seen = Arc::new(Mutex::new(Vec::<(SocketAddr, String)>::new()));
+        let records = seen.clone();
+        let upstream_app = Router::new().route(
+            "/v1/responses",
+            post(
+                move |ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap| {
+                    let records = records.clone();
+                    async move {
+                        records.lock().unwrap().push((
+                            peer,
+                            headers[header::AUTHORIZATION].to_str().unwrap().to_string(),
+                        ));
+                        axum::Json(json!({"id":"resp-test", "object":"response", "output":[]}))
+                    }
+                },
+            ),
+        );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let upstream = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                upstream_app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let mut provider = provider_request(
+            &format!("http://127.0.0.1:{port}/v1"),
+            ProviderProtocol::Responses,
+        );
+        let (id, store) = ProviderStore::save_provider(&paths, provider.clone()).unwrap();
+        let route = store.catalog()[0].route_id.clone();
+        let state = BrokerState {
+            apis: ApiIntegrations::new(paths.clone()),
+            token: "mock-only".into(),
+        };
+        for key in ["key-first", "key-second"] {
+            provider.id = Some(id.clone());
+            provider.api_key = key.into();
+            ProviderStore::save_provider(&paths, provider.clone()).unwrap();
+            let (headers, request) = proxy_request(state.apis.paths(), &route, false);
+            let response = responses(State(state.clone()), headers, request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            axum::body::to_bytes(response.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+        }
+        upstream.abort();
+        let _ = upstream.await;
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].0, requests[1].0);
+        assert_eq!(requests[0].1, "Bearer key-first");
+        assert_eq!(requests[1].1, "Bearer key-second");
+    }
 
     fn test_paths(temp: &TempDir) -> AccountPaths {
         AccountPaths {

@@ -13,12 +13,8 @@ OpenAI `tunnel-client` 作为本机 sidecar，把 OpenAI 托管 Tunnel 的请求
 - `windows_*` / `mac_*` 语义路由和双向 SSH 仍作为协议层保证：无论用户只启用其中一个连接器，还是以后显式改回共享 Tunnel，请求都能到达指定主机，不能把“当前 runtime 所在机器”等同于“用户想操作的机器”。
 - MCP 0.3.0 为主要 workspace/file/Git/command 操作同时注册 `windows_*` 与 `mac_*` 工具。模型根据用户语义直接选择目标机器，不增加机器选择 UI。
 - 若工具目标就是当前 runtime 所在主机，直接复用 `LocalOperations`；若目标是另一台主机，则通过 OpenSSH `BatchMode=yes` 把 JSON 请求从 stdin 转发到对端 `dist/host-rpc.js`。对端仍复用相同的 `WorkspaceRegistry` 与 `LocalOperations`，所以路径边界、patch 检查、命令超时和输出限制不因 SSH 转发而改变。
-- `machine_info` 仅用于目标不清楚时查看两台主机及当前 runtime。旧的无前缀工具继续保留兼容性，但它们只作用于实际接到请求的 runtime；只要机器身份会影响结果，就必须使用 `windows_*` / `mac_*`。
-- 默认 SSH 地址与工作区根可分别用 `CODEX_PLUS_WINDOWS_SSH_TARGET`、`CODEX_PLUS_WINDOWS_WORKSPACE_ROOT`、`CODEX_PLUS_MAC_SSH_TARGET`、`CODEX_PLUS_MAC_WORKSPACE_ROOT` 覆盖，不需要重新编译。
-- local-tools 0.3.1 起 Mac 默认根为 `/Users/meta/Developer/codex-plus`。迁移必须先停止对应 MCP runtime，再更新入口/profile 与跨机路由，重建后用真实 `mac_workspace_info` / `mac_run_command` 验证物理目录；当前 Codex/launcher 的正常退出与重启另行协调。
-- local-tools 0.3.2 起 OMEN 默认根为 `C:/Users/Meta/source/repos/codex-plus`，对应 history MCP 为 `source/repos/agent-bridge`。ROG 保持其当前物理根，须等 ROG 自己完成迁移后单独切换；不能因一台 Windows 迁移而批量改两台。
-
-- local-tools 0.3.3 起 ROG 默认根也为 `C:/Users/Meta/source/repos/codex-plus`。ROG 迁移在用户授权关闭后实施；物理迁移、登录启动入口与实际 runtime 必须一起切换，旧根不保留兼容链接。
+- 通过 `machine_info` 确认接入点后，用 `mac_*`、`omen_*` 或 `rog_*` 指定目标。0.3.4 将对端源码目录 `CODEX_PLUS_{MAC,OMEN,ROG}_INSTALL_ROOT` 与工作目录 `_WORKSPACE_ROOT` 分开，SSH 地址与回退地址保持独立。现有自定义安装须显式配置安装目录。
+- 本地托管命令仅传 wrapper 路径。旧 profile 需停止对应 alias 后用 `codex-plus --ensure-local-tools` 重新连接，并验证工作区和实际命令目录。该参数在启动桌面和获取启动器锁之前返回。
 
 这一层使两个独立连接器都成为对称 gateway：显式目标工具始终路由到正确主机；即使某台机器暂时离线，另一台在线主机仍可通过 SSH 代为执行。
 
@@ -78,9 +74,7 @@ Windows 回归测试在真实子进程中调用 `GetConsoleWindow()`，要求为
 
 ## 工作区边界
 
-合并部署默认把 `codex-plus` 仓库根目录作为 MCP 的唯一 workspace root；这使本地工具能同时维护启动器和内嵌 `local-tools`，同时不会自动扩大到整个 `Workspaces` 或用户目录。
-
-跨机器工具也只把对端 `codex-plus` 根注册为 workspace。`run_command` 与本地版本一样，shell 虽从 workspace 内启动但仍拥有目标用户权限；需要修改 workspace 外的系统配置时必须继续遵守目标机 `AGENTS.md` 权限规则。Windows 命令由 PowerShell 执行，Mac 命令由 Bash 执行。
+托管 MCP 从用户主目录启动，Mac 使用 `$HOME`，Windows 使用 `%USERPROFILE%`。SSH 路由的三个预设工作区也指向目标主目录。文件工具由此可读写主目录内的文件。主目录发起的默认递归扫描跳过点文件、Library 和 AppData，这只减少误扫，显式路径仍可访问。命令沿用用户权限。项目任务应先读取嵌套指令，给命令和 Git 工具指定相对工作目录。独立 stdio 可继续通过 `--root` 限定工作区。复用到其他项目时重新审查主目录授权和预设路径。
 
 ## 发布与回退
 

@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 26);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 27);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -1097,4 +1097,81 @@ test("picker separates official and pool entries even with a shared model name a
     button.click();
     assert.equal(routing.selectedModel(), item.model);
   }
+});
+
+function apiProfile(id) {
+  return { id, name: id, baseUrl: `https://${id}.test/v1`, protocol: "responses", enabled: true, hasApiKey: true, models: [{ modelId: `${id}-model`, displayName: id, visible: true }] };
+}
+
+test("late discovery cannot overwrite another provider or submit its data", async () => {
+  const discovery = deferred(), saved = [], providers = [apiProfile("api-a"), apiProfile("api-b")];
+  const dom = setup(async (path, payload) => {
+    if (path === "/api-providers/list") return { status: "ok", providers };
+    if (path === "/api-providers/discover") return discovery.promise;
+    if (path === "/api-providers/save") { saved.push(payload); return { status: "ok", providers }; }
+    return { status: "ok", models: [] };
+  });
+  dom.window.__codexPlusApi.open(); await flush();
+  dom.window.document.querySelector('[data-api-edit="api-a"]').click();
+  const oldForm = dom.window.document.querySelector("[data-api-form]");
+  dom.window.document.querySelector("[data-api-discover]").click();
+  dom.window.document.querySelector("[data-api-back]").click(); await flush();
+  dom.window.document.querySelector('[data-api-edit="api-b"]').click();
+  discovery.resolve({ status: "ok", models: [{ modelId: "late-a", visible: true }] }); await flush();
+  const form = dom.window.document.querySelector("[data-api-form]");
+  assert.equal(form.elements.name.value, "api-b");
+  assert.equal(form.elements.baseUrl.value, providers[1].baseUrl);
+  oldForm.dispatchEvent(new dom.window.Event("submit", { cancelable: true }));
+  assert.equal(saved.length, 0);
+  form.dispatchEvent(new dom.window.Event("submit", { cancelable: true })); await flush();
+  assert.equal(saved[0].id, "api-b");
+  assert.equal(saved[0].name, "api-b");
+  assert.equal(saved[0].models[0].modelId, "api-b-model");
+  dom.window.close();
+});
+
+test("a closed API view ignores both late discovery failures and old list results", async () => {
+  const discovery = deferred(), firstList = deferred(); let lists = 0;
+  const dom = setup(async (path) => {
+    if (path === "/api-providers/list") return ++lists === 1 ? firstList.promise : { status: "ok", providers: [apiProfile("api-current")] };
+    if (path === "/api-providers/discover") return discovery.promise;
+    return { status: "ok", models: [] };
+  });
+  dom.window.__codexPlusApi.open(); await flush();
+  dom.window.document.querySelector(".cp-api-close").click();
+  dom.window.__codexPlusApi.open(); await flush();
+  firstList.resolve({ status: "ok", providers: [apiProfile("api-old")] }); await flush();
+  assert.equal(dom.window.__codexPlusApi.state.providers[0].id, "api-current");
+  dom.window.document.querySelector('[data-api-edit="api-current"]').click();
+  dom.window.document.querySelector("[data-api-discover]").click();
+  dom.window.document.querySelector(".cp-api-close").click();
+  dom.window.__codexPlusApi.open(); await flush();
+  dom.window.document.querySelector('[data-api-edit="api-current"]').click();
+  discovery.reject(new Error("obsolete error")); await flush();
+  assert.equal(dom.window.document.querySelector("[data-api-form]").elements.name.value, "api-current");
+  assert.equal(dom.window.__codexPlusApi.state.message, "");
+  dom.window.close();
+});
+
+test("catalog loads share pending work and ignore an older response after a forced refresh", async () => {
+  const requests = [];
+  const dom = setup(async (path) => {
+    if (path === "/api-providers/catalog") { const request = deferred(); requests.push(request); return request.promise; }
+    return { status: "ok" };
+  });
+  const routing = dom.window.__codexPlusModelRouting;
+  const old = routing.loadCatalog(), shared = routing.loadCatalog();
+  assert.equal(requests.length, 1);
+  const fresh = routing.loadCatalog(true);
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ status: "ok", models: [] }); await fresh;
+  requests[0].resolve({ status: "ok", models: [{ routeId: "cp-deleted", modelId: "old" }] });
+  await Promise.all([old, shared]);
+  assert.equal(routing.state.catalog.length, 0);
+  assert.equal(routing.state.byRoute.has("cp-deleted"), false);
+  const olderFailure = routing.loadCatalog(true), newest = routing.loadCatalog(true);
+  requests[3].resolve({ status: "ok", models: [{ routeId: "cp-current", modelId: "current" }] }); await newest;
+  requests[2].reject(new Error("obsolete catalog failure")); await olderFailure;
+  assert.equal(routing.state.byRoute.has("cp-current"), true);
+  dom.window.close();
 });

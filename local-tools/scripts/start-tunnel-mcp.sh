@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-ROOT="${1:?workspace root is required}"
+ROOT="${1:-$HOME}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ENTRY="$PROJECT_ROOT/dist/cli.js"
@@ -44,4 +44,5 @@ else
   echo "node is required" >&2
   exit 1
 fi
-exec "$NODE" "$ENTRY" --root "$ROOT" --stdio
+cd -- "$ROOT"
+exec "$NODE" "$ENTRY" --root "$PWD" --stdio

@@ -257,8 +257,8 @@ fn chat_completion_to_response_with_context(
         "usage": chat_usage_to_responses_usage(body.get("usage"))
     });
 
-    if choice.get("finish_reason").and_then(Value::as_str) == Some("length") {
-        response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+    if let Some(reason) = incomplete_reason(choice.get("finish_reason").and_then(Value::as_str)) {
+        response["incomplete_details"] = json!({ "reason": reason });
     }
     copy_response_request_fields(&mut response, original_request);
 
@@ -275,7 +275,7 @@ pub struct UpstreamProxyResponse {
 
 pub struct ProviderProxyResponse {
     pub upstream: UpstreamProxyResponse,
-    pub original_request: Value,
+    pub response_context: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -337,6 +337,9 @@ impl ChatSseToResponsesConverter {
     }
 
     pub fn push_bytes(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.is_finished() {
+            return Vec::new();
+        }
         append_utf8_safe(&mut self.buffer, &mut self.utf8_remainder, bytes);
         let mut output = String::new();
         while let Some(block) = take_sse_block(&mut self.buffer) {
@@ -344,7 +347,7 @@ impl ChatSseToResponsesConverter {
                 continue;
             }
             self.handle_block(&block, &mut output);
-            if self.failed {
+            if self.is_finished() {
                 break;
             }
         }
@@ -352,24 +355,49 @@ impl ChatSseToResponsesConverter {
     }
 
     pub fn finish(&mut self) -> Vec<u8> {
+        if self.is_finished() {
+            return Vec::new();
+        }
         if !self.utf8_remainder.is_empty() {
-            self.buffer
-                .push_str(&String::from_utf8_lossy(&self.utf8_remainder));
-            self.utf8_remainder.clear();
+            return self.fail(
+                "Upstream stream ended inside a UTF-8 character".into(),
+                Some("upstream_stream_incomplete".into()),
+            );
         }
 
         let mut output = String::new();
-        if !self.failed {
+        if !self.buffer.trim().is_empty() {
+            let block = std::mem::take(&mut self.buffer);
+            self.handle_block(&block, &mut output);
+        }
+        if self.is_finished() {
+            return output.into_bytes();
+        }
+        if self.state.finish_reason.is_some() {
             self.state.finalize_into(&mut output);
+        } else {
+            self.state.failed_into(
+                &mut output,
+                "Upstream stream ended before a completion marker".into(),
+                Some("upstream_stream_incomplete".into()),
+            );
+            self.failed = true;
         }
         output.into_bytes()
     }
 
     pub fn fail(&mut self, message: String, error_type: Option<String>) -> Vec<u8> {
+        if self.is_finished() {
+            return Vec::new();
+        }
         let mut output = String::new();
         self.state.failed_into(&mut output, message, error_type);
         self.failed = true;
         output.into_bytes()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.failed || self.state.completed
     }
 
     fn handle_block(&mut self, block: &str, output: &mut String) {
@@ -388,12 +416,21 @@ impl ChatSseToResponsesConverter {
             return;
         }
         let data = data_parts.join("\n");
+        if data.trim().is_empty() {
+            return;
+        }
         if data.trim() == "[DONE]" {
             self.state.finalize_into(output);
             return;
         }
 
         let Ok(chunk) = serde_json::from_str::<Value>(&data) else {
+            self.state.failed_into(
+                output,
+                "Upstream SSE event is not valid JSON".into(),
+                Some("invalid_upstream_stream".into()),
+            );
+            self.failed = true;
             return;
         };
         if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
@@ -418,8 +455,9 @@ pub fn is_responses_compact_proxy_path(path: &str) -> bool {
 }
 
 pub async fn open_provider_responses_request(
+    client: &reqwest::Client,
     profile: &ProviderProfile,
-    body: &str,
+    original_request: Value,
     original_user_agent: Option<&str>,
     request_path: &str,
 ) -> anyhow::Result<ProviderProxyResponse> {
@@ -429,8 +467,6 @@ pub async fn open_provider_responses_request(
     if profile.api_key.trim().is_empty() {
         anyhow::bail!("供应商 API Key 为空");
     }
-    let original_request: Value =
-        serde_json::from_str(body).context("Responses 请求不是有效 JSON")?;
     let is_stream = original_request
         .get("stream")
         .and_then(Value::as_bool)
@@ -439,24 +475,27 @@ pub async fn open_provider_responses_request(
     if compact && profile.protocol == ProviderProtocol::ChatCompletions {
         anyhow::bail!("Chat Completions 供应商不支持 Responses compact 请求");
     }
+    let response_context = match profile.protocol {
+        ProviderProtocol::ChatCompletions => response_request_context(&original_request),
+        ProviderProtocol::Responses => Value::Null,
+    };
     let (endpoint, upstream_body, wire_api) = match profile.protocol {
         ProviderProtocol::Responses if compact => (
             responses_compact_url(&profile.base_url),
-            original_request.clone(),
+            original_request,
             UpstreamWireApi::Responses,
         ),
         ProviderProtocol::Responses => (
             responses_url(&profile.base_url),
-            original_request.clone(),
+            original_request,
             UpstreamWireApi::Responses,
         ),
         ProviderProtocol::ChatCompletions => (
             chat_completions_url(&profile.base_url),
-            responses_to_chat_completions(original_request.clone())?,
+            responses_to_chat_completions(original_request)?,
             UpstreamWireApi::ChatCompletions,
         ),
     };
-    let client = crate::net::external_client()?;
     let mut request = client
         .post(endpoint)
         .bearer_auth(profile.api_key.trim())
@@ -479,12 +518,14 @@ pub async fn open_provider_responses_request(
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-        .unwrap_or(if is_stream {
-            "text/event-stream"
-        } else {
-            "application/json"
-        })
+        .unwrap_or("application/json")
         .to_string();
+    let is_stream = is_stream
+        && response.status().is_success()
+        && content_type
+            .split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
     Ok(ProviderProxyResponse {
         upstream: UpstreamProxyResponse {
             status_code,
@@ -493,7 +534,7 @@ pub async fn open_provider_responses_request(
             wire_api,
             response,
         },
-        original_request,
+        response_context,
     })
 }
 
@@ -655,7 +696,7 @@ impl ChatSseState {
     fn with_request(original_request: &Value) -> Self {
         Self {
             tool_context: build_codex_tool_context(original_request.get("tools")),
-            original_request: Some(original_request.clone()),
+            original_request: Some(response_request_context(original_request)),
             ..Self::default()
         }
     }
@@ -706,7 +747,11 @@ impl ChatSseState {
             }
         }
 
-        if let Some(finish_reason) = choice.get("finish_reason").and_then(Value::as_str) {
+        if let Some(finish_reason) = choice
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.trim().is_empty())
+        {
             self.finish_reason = Some(finish_reason.to_string());
         }
     }
@@ -1020,15 +1065,20 @@ impl ChatSseState {
 
         let status = response_status(self.finish_reason.as_deref());
         let mut response = self.base_response(status, self.completed_output_items());
-        if status == "incomplete" {
-            response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
+        if let Some(reason) = incomplete_reason(self.finish_reason.as_deref()) {
+            response["incomplete_details"] = json!({ "reason": reason });
         }
+        let event = if status == "incomplete" {
+            "response.incomplete"
+        } else {
+            "response.completed"
+        };
         copy_response_request_fields(&mut response, self.original_request.as_ref());
         push_sse(
             output,
-            "response.completed",
+            event,
             json!({
-                "type": "response.completed",
+                "type": event,
                 "response": response
             }),
         );
@@ -2967,9 +3017,17 @@ fn effective_cache_creation_tokens(
     }
 }
 
+fn incomplete_reason(reason: Option<&str>) -> Option<&'static str> {
+    match reason {
+        Some("length") => Some("max_output_tokens"),
+        Some("content_filter") => Some("content_filter"),
+        _ => None,
+    }
+}
+
 fn response_status(finish_reason: Option<&str>) -> &'static str {
     match finish_reason {
-        Some("length") => "incomplete",
+        Some("length" | "content_filter") => "incomplete",
         _ => "completed",
     }
 }
@@ -3318,6 +3376,12 @@ fn build_apply_patch_operation_arguments(
     }
 }
 
+fn response_request_context(request: &Value) -> Value {
+    let mut context = json!({});
+    copy_response_request_fields(&mut context, Some(request));
+    context
+}
+
 fn copy_response_request_fields(response: &mut Value, original_request: Option<&Value>) {
     let Some(original_request) = original_request else {
         return;
@@ -3558,6 +3622,136 @@ mod integration_tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn truncated_streams_fail_without_completing_partial_tool_calls() {
+        for data in [
+            r#"{"choices":[{"delta":{"content":"partial"}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+        ] {
+            let mut converter = ChatSseToResponsesConverter::default();
+            let mut output = converter.push_bytes(format!("data: {data}\n\n").as_bytes());
+            output.extend(converter.finish());
+            let text = String::from_utf8(output).unwrap();
+            assert!(text.contains("response.failed"));
+            assert!(text.contains("upstream_stream_incomplete"));
+            assert!(!text.contains("response.completed"));
+            assert!(!text.contains("response.function_call_arguments.done"));
+            assert!(converter.finish().is_empty());
+        }
+    }
+
+    #[test]
+    fn finish_reasons_and_done_markers_produce_one_correct_terminal_event() {
+        for (reason, event) in [
+            ("stop", "response.completed"),
+            ("tool_calls", "response.completed"),
+            ("length", "response.incomplete"),
+            ("content_filter", "response.incomplete"),
+        ] {
+            let mut converter = ChatSseToResponsesConverter::default();
+            let mut output = converter.push_bytes(
+                format!(
+                    "data: {}\n\n",
+                    json!({"choices":[{"delta":{"content":"answer"},"finish_reason":reason}]})
+                )
+                .as_bytes(),
+            );
+            output.extend(converter.finish());
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.matches(&format!("event: {event}\n")).count(), 1);
+            assert!(!text.contains("response.failed"));
+            if event == "response.incomplete" {
+                assert!(!text.contains("response.completed"));
+            }
+        }
+        let mut converter = ChatSseToResponsesConverter::default();
+        let output = converter.push_bytes(b"data: [DONE]\n\n");
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("response.completed")
+        );
+        assert!(converter.finish().is_empty());
+        assert!(converter.fail("late network error".into(), None).is_empty());
+        assert!(converter.push_bytes(b"data: [DONE]\n\n").is_empty());
+    }
+
+    #[test]
+    fn malformed_events_and_utf8_tails_fail_but_complete_final_frames_are_processed() {
+        let mut malformed = ChatSseToResponsesConverter::default();
+        let output = malformed.push_bytes(b"data: {broken}\n\n");
+        assert!(
+            String::from_utf8(output)
+                .unwrap()
+                .contains("invalid_upstream_stream")
+        );
+        assert!(malformed.finish().is_empty());
+        let mut utf8 = ChatSseToResponsesConverter::default();
+        utf8.push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"\xe4\xb8");
+        assert!(
+            String::from_utf8(utf8.finish())
+                .unwrap()
+                .contains("response.failed")
+        );
+        let mut final_frame = ChatSseToResponsesConverter::default();
+        final_frame.push_bytes(b"data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}");
+        let output = String::from_utf8(final_frame.finish()).unwrap();
+        assert!(output.contains("complete"));
+        assert!(output.contains("response.completed"));
+    }
+
+    #[test]
+    fn response_context_preserves_reconstruction_fields_without_copying_history() {
+        let request = json!({"model":"model","input":"large conversation history", "instructions":"instruction", "tools":[{"type":"function","name":"lookup","parameters":{}}], "reasoning":{"effort":"high"}, "metadata":{"test":true}});
+        let context = response_request_context(&request);
+        assert!(context.get("input").is_none());
+        assert!(context.get("model").is_none());
+        for field in ["instructions", "tools", "reasoning", "metadata"] {
+            assert_eq!(context[field], request[field]);
+        }
+        let converter = ChatSseToResponsesConverter::with_request(&request);
+        assert!(
+            converter
+                .state
+                .original_request
+                .as_ref()
+                .unwrap()
+                .get("input")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn normal_tool_streams_and_split_utf8_preserve_the_complete_output() {
+        let request =
+            json!({"tools":[{"type":"function", "name":"lookup", "parameters":{"type":"object"}}]});
+        let mut converter = ChatSseToResponsesConverter::with_request(&request);
+        let chunk = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}]},"finish_reason":"tool_calls"}]});
+        let mut output =
+            converter.push_bytes(format!("data: {chunk}\n\ndata: [DONE]\n\n").as_bytes());
+        output.extend(converter.finish());
+        let output = String::from_utf8(output).unwrap();
+        assert!(output.contains("response.function_call_arguments.done"));
+        assert!(output.contains("lookup"));
+        assert!(output.contains("response.completed"));
+        assert!(!output.contains("response.failed"));
+
+        let data = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":{"content":"中文"},"finish_reason":"stop"}]})
+        );
+        for split in 0..data.len() {
+            let mut converter = ChatSseToResponsesConverter::default();
+            let mut output = converter.push_bytes(&data.as_bytes()[..split]);
+            output.extend(converter.push_bytes(&data.as_bytes()[split..]));
+            output.extend(converter.finish());
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains("中文"));
+            assert_eq!(output.matches("event: response.completed\n").count(), 1);
+            assert!(!output.contains("response.failed"));
+        }
+    }
+
     fn profile(server: &MockServer, protocol: ProviderProtocol, name: &str) -> ProviderProfile {
         ProviderProfile {
             id: format!("api-{name}"),
@@ -3579,6 +3773,7 @@ mod integration_tests {
 
     #[tokio::test]
     async fn responses_upstream_passes_through() {
+        let client = crate::net::external_client().unwrap();
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/responses"))
@@ -3590,8 +3785,9 @@ mod integration_tests {
             .await;
         let request = json!({"model":"model-a","input":"hello","stream":false});
         let proxy = open_provider_responses_request(
+            &client,
             &profile(&server, ProviderProtocol::Responses, "a"),
-            &request.to_string(),
+            request,
             None,
             "/v1/responses",
         )
@@ -3607,12 +3803,14 @@ mod integration_tests {
 
     #[tokio::test]
     async fn chat_completions_converts_tools_and_response() {
+        let client = crate::net::external_client().unwrap();
         let server = MockServer::start().await;
         Mock::given(method("POST")).and(path("/v1/chat/completions")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"chat-a","choices":[{"message":{"role":"assistant","content":"done","tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{\"q\":1}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}))).mount(&server).await;
         let request = json!({"model":"model-a","input":[{"role":"user","content":"hello"}],"tools":[{"type":"function","name":"lookup","description":"lookup","parameters":{"type":"object"}}],"stream":false});
         let proxy = open_provider_responses_request(
+            &client,
             &profile(&server, ProviderProtocol::ChatCompletions, "a"),
-            &request.to_string(),
+            request,
             None,
             "/v1/responses",
         )
@@ -3621,7 +3819,7 @@ mod integration_tests {
         let status = proxy.upstream.status_code;
         let wire = proxy.upstream.wire_api;
         let content_type = proxy.upstream.content_type.clone();
-        let original = proxy.original_request;
+        let original = proxy.response_context;
         let bytes = proxy.upstream.response.bytes().await.unwrap();
         let (_, converted) =
             provider_non_stream_response(wire, status, &content_type, &bytes, &original).unwrap();
@@ -3657,6 +3855,7 @@ mod integration_tests {
 
     #[tokio::test]
     async fn two_api_streams_are_isolated_and_concurrent() {
+        let client = crate::net::external_client().unwrap();
         let a = MockServer::start().await;
         let b = MockServer::start().await;
         Mock::given(method("POST"))
@@ -3677,13 +3876,13 @@ mod integration_tests {
             )
             .mount(&b)
             .await;
-        let request_a = json!({"model":"model-a","input":"a","stream":true}).to_string();
-        let request_b = json!({"model":"model-b","input":"b","stream":true}).to_string();
+        let request_a = json!({"model":"model-a","input":"a","stream":true});
+        let request_b = json!({"model":"model-b","input":"b","stream":true});
         let profile_a = profile(&a, ProviderProtocol::Responses, "a");
         let profile_b = profile(&b, ProviderProtocol::Responses, "b");
         let (result_a, result_b) = tokio::join!(
-            open_provider_responses_request(&profile_a, &request_a, None, "/v1/responses"),
-            open_provider_responses_request(&profile_b, &request_b, None, "/v1/responses")
+            open_provider_responses_request(&client, &profile_a, request_a, None, "/v1/responses"),
+            open_provider_responses_request(&client, &profile_b, request_b, None, "/v1/responses")
         );
         let body_a = result_a.unwrap().upstream.response.text().await.unwrap();
         let body_b = result_b.unwrap().upstream.response.text().await.unwrap();

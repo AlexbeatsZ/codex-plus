@@ -45,7 +45,10 @@ pub(super) struct QuotaTracker {
     pub(super) temporary: Mutex<HashMap<String, TemporaryProgress>>,
 }
 
+#[derive(Clone)]
 struct Observation {
+    // Distinguish a concurrent update from the age of the complete snapshot.
+    updated_at: Instant,
     usage: Option<Usage>,
     at: Instant,
 }
@@ -78,7 +81,19 @@ pub(super) fn remaining(window: &UsageWindow) -> Option<f64> {
     (used.is_finite() && (0.0..=100.0).contains(&used)).then_some(100.0 - used)
 }
 
+fn near_reserve(usage: &Usage, reserve: &AccountReserve) -> bool {
+    windows(usage).any(|window| {
+        threshold(reserve, window).is_some_and(|(percent, _)| {
+            remaining(window).is_some_and(|value| {
+                value > f64::from(percent) && value <= f64::from(percent) + 5.0
+            })
+        })
+    })
+}
+
 pub(super) fn evaluate(usage: &Usage, reserve: &AccountReserve) -> ReserveStatus {
+    let mut short_seen = false;
+    let mut long_seen = false;
     let mut present = false;
     let mut unknown = false;
     for window in windows(usage) {
@@ -90,6 +105,11 @@ pub(super) fn evaluate(usage: &Usage, reserve: &AccountReserve) -> ReserveStatus
         {
             unknown = true;
             continue;
+        }
+        match window.limit_window_seconds {
+            Some(1..=86400) => short_seen = true,
+            Some(86401..) => long_seen = true,
+            _ => {}
         }
         if let Some((percent, label)) = threshold(reserve, window) {
             match remaining(window) {
@@ -103,7 +123,11 @@ pub(super) fn evaluate(usage: &Usage, reserve: &AccountReserve) -> ReserveStatus
             }
         }
     }
-    if !present || unknown {
+    if !present
+        || unknown
+        || (reserve.short_term_percent.is_some() && !short_seen)
+        || (reserve.long_term_percent.is_some() && !long_seen)
+    {
         ReserveStatus::Unknown
     } else {
         ReserveStatus::Ready
@@ -371,6 +395,36 @@ impl QuotaTracker {
         observation.usage.clone()
     }
 
+    // Called under the activity lock immediately before a request is admitted.
+    pub(super) fn admission(
+        &self,
+        id: &str,
+        reserve: &AccountReserve,
+    ) -> Result<bool, ReserveStatus> {
+        let observations = self.observations.lock().unwrap();
+        let entry = observations.get(id).ok_or(ReserveStatus::Unknown)?;
+        let usage = entry.usage.as_ref().ok_or(ReserveStatus::Unknown)?;
+        let status = evaluate(usage, reserve);
+        if status != ReserveStatus::Ready {
+            return Err(status);
+        }
+        let near = near_reserve(usage, reserve);
+        if entry.at.elapsed() >= if near { NEAR_LIMIT_TTL } else { CACHE_TTL }
+            || !scheduling::available(usage)
+        {
+            return Err(ReserveStatus::Unknown);
+        }
+        Ok(near)
+    }
+
+    pub(super) fn expire_snapshot(&self, id: &str) {
+        if let Some(entry) = self.observations.lock().unwrap().get_mut(id) {
+            // Keep the high-water mark for delayed events, but require a fresh GET.
+            entry.at = Instant::now() - CACHE_TTL;
+            entry.updated_at = Instant::now();
+        }
+    }
+
     fn near_limit(
         &self,
         id: &str,
@@ -378,16 +432,7 @@ impl QuotaTracker {
         reserve: Option<&AccountReserve>,
         temporary: Option<&AccountTemporary>,
     ) -> bool {
-        let near_reserve = reserve.is_some_and(|reserve| {
-            windows(usage).any(|window| {
-                threshold(reserve, window).is_some_and(|(percent, _)| {
-                    remaining(window).is_some_and(|value| {
-                        value > f64::from(percent) && value <= f64::from(percent) + 5.0
-                    })
-                })
-            })
-        });
-        if near_reserve {
+        if reserve.is_some_and(|r| near_reserve(usage, r)) {
             return true;
         }
         if temporary
@@ -440,8 +485,9 @@ impl QuotaTracker {
         reserve: Option<&AccountReserve>,
         temporary: Option<&AccountTemporary>,
     ) -> Option<Option<Usage>> {
-        let observations = self.observations.lock().unwrap();
-        let observation = observations.get(id)?;
+        // near_limit may acquire the temporary ledger. Save and view paths
+        // acquire that ledger before observations, so never nest in reverse.
+        let observation = self.observations.lock().unwrap().get(id)?.clone();
         let ttl = if observation
             .usage
             .as_ref()
@@ -458,7 +504,16 @@ impl QuotaTracker {
         {
             return None;
         }
-        Some(observation.usage.clone())
+        let current = self.observations.lock().unwrap();
+        if current.get(id)?.updated_at != observation.updated_at {
+            return None;
+        }
+        if let (Some(u), Some(r)) = (&observation.usage, reserve)
+            && evaluate(u, r) == ReserveStatus::Unknown
+        {
+            return None;
+        }
+        Some(observation.usage)
     }
 
     fn cached(&self, id: &str, reserve: &AccountReserve) -> Option<ReserveStatus> {
@@ -470,11 +525,13 @@ impl QuotaTracker {
     }
 
     pub(super) fn record(&self, id: &str, usage: Option<Usage>) {
+        let now = Instant::now();
         self.observations.lock().unwrap().insert(
             id.into(),
             Observation {
                 usage,
-                at: Instant::now(),
+                at: now,
+                updated_at: now,
             },
         );
     }
@@ -535,23 +592,53 @@ impl QuotaTracker {
             return None;
         };
         let mut observations = self.observations.lock().unwrap();
+        let now = Instant::now();
+        let mut at = now;
         if let Some(old) = observations
             .get(id)
-            .filter(|o| query_started.is_none_or(|started| o.at > started))
+            .filter(|o| query_started.is_none_or(|started| o.updated_at > started))
             .and_then(|o| o.usage.as_ref())
         {
             // Partial headers must not erase the other window. Delayed concurrent
             // responses must not reopen an account in the same reset window.
             if let (Some(next), Some(previous)) = (&mut usage.rate_limit, &old.rate_limit) {
+                // A partial update cannot renew windows it did not report.
+                // Bound the lifetime even when busy streams keep returning
+                // identical pre-request snapshots. A fresh GET resets the TTL.
+                if query_started.is_none() {
+                    at = observations[id].at;
+                }
+                next.allowed = next.allowed.or(previous.allowed);
+                next.limit_reached = next.limit_reached.or(previous.limit_reached);
+                let duration =
+                    |w: &Option<UsageWindow>| w.as_ref().and_then(|w| w.limit_window_seconds);
+                let (mut first, mut second) =
+                    (&previous.primary_window, &previous.secondary_window);
+                if (duration(&next.primary_window).is_some()
+                    && duration(&next.primary_window) == duration(second)
+                    && duration(&next.primary_window) != duration(first))
+                    || (duration(&next.secondary_window).is_some()
+                        && duration(&next.secondary_window) == duration(first)
+                        && duration(&next.secondary_window) != duration(second))
+                {
+                    std::mem::swap(&mut first, &mut second);
+                }
                 for (new, old) in [
-                    (&mut next.primary_window, &previous.primary_window),
-                    (&mut next.secondary_window, &previous.secondary_window),
+                    (&mut next.primary_window, first),
+                    (&mut next.secondary_window, second),
                 ] {
                     match (new.as_mut(), old) {
                         (Some(new), Some(old))
                             if new.limit_window_seconds == old.limit_window_seconds =>
                         {
                             if new.reset_at.is_none() {
+                                new.reset_at = old.reset_at;
+                            }
+                            // Servers may round a still-active reset by a second.
+                            if let (Some(a), Some(b)) = (new.reset_at, old.reset_at)
+                                && b > unix_now() as i64
+                                && a.abs_diff(b) <= 2
+                            {
                                 new.reset_at = old.reset_at;
                             }
                             if new.reset_at == old.reset_at {
@@ -575,7 +662,8 @@ impl QuotaTracker {
             id.into(),
             Observation {
                 usage: Some(usage),
-                at: Instant::now(),
+                at,
+                updated_at: now,
             },
         );
         Some(result)
@@ -683,8 +771,10 @@ impl SubscriptionApi {
         id: &str,
         reason: String,
     ) -> anyhow::Result<()> {
-        let was_present = config.account_order.iter().any(|item| item == id)
-            || config.account_temporary.contains_key(id);
+        // A concurrent request may have completed this same goal already.
+        if !config.account_temporary.contains_key(id) {
+            return Ok(());
+        }
         let was_priority = config.account_priority.contains(&id.to_string());
         if was_priority {
             config.account_priority.retain(|item| item != id);
@@ -700,9 +790,7 @@ impl SubscriptionApi {
         } else {
             reason
         };
-        if was_present {
-            config.write_unchecked(&self.paths)?;
-        }
+        config.write_unchecked(&self.paths)?;
         {
             let mut ledger = self.quota.temporary.lock().unwrap();
             ledger.insert(
@@ -714,13 +802,11 @@ impl SubscriptionApi {
             );
             self.save_temporary_ledger(&ledger)?;
         }
-        if was_present {
-            crate::runtime::append_log(
-                &self.paths,
-                "subscription.temporary.completed",
-                json!({"recordId": id, "reason": reason}),
-            );
-        }
+        crate::runtime::append_log(
+            &self.paths,
+            "subscription.temporary.completed",
+            json!({"recordId": id, "reason": reason}),
+        );
         Ok(())
     }
 

@@ -47,7 +47,7 @@ npm run local-tools:build
 3. 用该机正常的 Codex Plus 启动入口启动；登录自启模式 `--login-startup` 也会检查 MCP runtime，但不会主动打开 Codex 窗口。健康的 runtime 会被复用，不要另开第二个前台 Tunnel。Windows 用桌面登录会话启动；不要把远程 SSH 会话临时启动的进程当成长期服务。
 4. 在 ChatGPT 中通过支持的[自定义 App 连接入口](https://developers.openai.com/plugins/deploy/connect-chatgpt)按 **Tunnel** 注册 App，并选择对应的 Tunnel；多机连接可以按设备分别命名。先审查工具权限，只启用确实需要的连接。App 列表有旧的工具描述时，刷新连接的工具定义后再验收。
 
-MCP 启动时默认使用当前 Codex Plus 仓库作为工作区。不要为了方便把整个用户目录当作工作区；命令工具仍以登录用户权限运行，不是操作系统沙箱。运行密钥用于 Tunnel，启动脚本会从 MCP 子进程的环境里清掉密钥。不要公开 `.env.local`、`.tunnel-client/`、账户快照、私网地址、SSH 私钥或运行日志。
+托管 MCP 默认把登录用户主目录作为工作区。文件工具可读写该范围，命令以登录用户权限运行。项目操作先核对工作区，再给命令和 Git 工具设置相对路径 `cwd`。如需缩小文件范围，可以使用独立 stdio 的 `--root`。运行密钥用于 Tunnel，启动脚本会从 MCP 子进程的环境里清掉密钥。不要公开 `.env.local`、`.tunnel-client/`、账户快照、私网地址、SSH 私钥或运行日志。
 
 ## 3. 验证本机连接
 
@@ -58,7 +58,7 @@ MCP 启动时默认使用当前 Codex Plus 仓库作为工作区。不要为了�
 只需直接连接各自工作区时，给每台电脑独立配 App 和 Tunnel 即可，不需要这一步。当前代码还兼容由一台机器通过 SSH 把工具请求转给另一台的预置路由；这部分不是任意设备的自动发现。
 
 - `mac`、`omen`、`rog` 是代码里的固定路由槽，不要求你的电脑真的叫这些名字。Windows 未指定时默认用 `omen`。如需把另一台 Windows 主机分到 `rog` 槽，在该机的 `.env.local` 设 `CODEX_PLUS_MACHINE_ID=rog`；本机 stdio 直启则由客户端传入进程环境。
-- 跨机前先在自己的 runtime 中通过进程环境设置 `CODEX_PLUS_{MAC,OMEN,ROG}_SSH_TARGET`、相应的 `_SSH_FALLBACK_TARGET` 和 `_WORKSPACE_ROOT`；不要使用仓库中维护者的默认地址。目标机要有已构建的 `dist/host-rpc.js`，SSH 必须能无交互认证。不要共享 `machine_info` 输出，其中含本地路径与 SSH 目标。
+- 跨机前先在自己的 runtime 中通过进程环境设置 `CODEX_PLUS_{MAC,OMEN,ROG}_SSH_TARGET`、相应的 `_SSH_FALLBACK_TARGET` 、`_INSTALL_ROOT`（源码目录）和 `_WORKSPACE_ROOT`（工作目录）；不要使用仓库中维护者的默认地址。目标机要有已构建的 `dist/host-rpc.js`，SSH 必须能无交互认证。不要共享 `machine_info` 输出，其中含本地路径与 SSH 目标。
 - 验收时只启用一台的 App，先调用 `machine_info` 核对当前 runtime 身份，再调用目标槽的 `mac_workspace_info`、`omen_workspace_info` 或 `rog_workspace_info` 核对远端工作区。无前缀工具只作用于收到请求的本机，不会自动选目标。
 
 ## 4. 排查连接问题

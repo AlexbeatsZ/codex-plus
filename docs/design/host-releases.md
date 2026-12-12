@@ -5,9 +5,9 @@ check that merely skips registration does not satisfy the OMEN component boundar
 
 | Branch | Release | Contents | Deployment |
 | --- | --- | --- | --- |
-| `main` | `0.3.24` | Shared launcher and ordinary local-tools; no AI Decision/Todoist adapter | Common development and macOS base release |
-| `codex/omen` | `0.3.23-omen` | Shared functionality; adapter source, imports, tests and compiled modules are absent | OMEN |
-| `codex/rog` | `0.3.23-rog` | Shared launcher and 41 generic development tools; business connector is independently deployed | ROG |
+| `main` | `0.3.27` | Shared launcher and ordinary local-tools; no AI Decision/Todoist adapter | Common development and macOS base release |
+| `codex/omen` | `0.3.27-omen` | Shared functionality; adapter source, imports, tests and compiled modules are absent | OMEN |
+| `codex/rog` | `0.3.27-rog` | Shared launcher and 41 generic development tools; business connector is independently deployed | ROG |
 
 `release-channel.json` records the branch, version and component inventory.
 Both hosts retain their existing project directory and `codex-plus.exe` entry
@@ -39,12 +39,9 @@ standard release path. Record its version, branch and source commit in ignored
 The 0.3.14 helper endpoint includes a per-process token. Deploy both desktop
 clients with the EXE, including `local-tools/scripts/desktop-helper.mjs` and the
 compiled `local-tools/dist/desktop-mcp.js` with its matching source and declaration
-files. The updated clients also support version 1 endpoint files. OMEN retains
-its existing source worktree and 13 local changes, with these two desktop client
-source files synchronized from the committed release. Its full source worktree
-therefore has 15 modified files while the deployed executable comes from the
-recorded clean channel build. Preserve all 15 changes during later source
-integration.
+files. The updated clients also support version 1 endpoint files. OMEN's earlier local edits have been reviewed and selectively integrated into
+0.3.27. Its original 17-file diff is preserved in a local Git stash. Do not
+apply that old diff to the current autosave editor or the dual-pool scheduler.
 
 For the 2026-10-01 Windows deployment, the user forbids starting, stopping or
 restarting Codex, its launcher and Tunnel. Replacing files does not change a running process; actual
