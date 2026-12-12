@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
+import { exposeNativeTraces } from "./native-fixture-traces.mjs";
 // Native rmSync does not retry Windows EPERM while sqlite/sandbox handles close.
 async function removeFixture(dir) {
   for (let attempt = 0; ; attempt += 1) {
@@ -60,6 +61,7 @@ async function verify() {
   assert.ok(reviewer, "Native catalog must contain its original approval reviewer");
   const catalogFile = path.join(home, "models.json");
   fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...sourceModels[0], slug: model, tool_mode: "direct", use_responses_lite: false }, reviewer] }));
+  const closeTraces = exposeNativeTraces(home, ["gpt-test", "external-test"].map(slug => ({ ...sourceModels[0], slug, tool_mode: "direct", use_responses_lite: false })).concat(reviewer));
   const providerConfig = provider === "openai"
     ? `openai_base_url=${JSON.stringify(baseUrl)}\n`
     : `[model_providers.${provider}]
@@ -154,6 +156,7 @@ apps=false
       else app.kill();
       if (app.exitCode === null) await new Promise(resolve => app.once("exit", resolve));
     }
+    closeTraces();
     await removeFixture(root);
   }
 }

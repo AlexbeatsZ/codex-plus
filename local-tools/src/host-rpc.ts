@@ -61,9 +61,9 @@ async function dispatch(request: HostRpcRequest) {
     case "run_command":
       return operations.runCommand(stringArg(args, "workspace"), stringArg(args, "cwd", "."), stringArg(args, "command"), numberArg(args, "timeoutSeconds", 30));
     case "git_status":
-      return { status: await operations.gitStatus(stringArg(args, "workspace")) };
+      return { status: await operations.gitStatus(stringArg(args, "workspace"), typeof args.cwd === "string" ? args.cwd : ".") };
     case "git_diff":
-      return operations.gitDiff(stringArg(args, "workspace"), booleanArg(args, "staged"), typeof args.path === "string" ? args.path : undefined);
+      return operations.gitDiff(stringArg(args, "workspace"), booleanArg(args, "staged"), typeof args.path === "string" ? args.path : undefined, typeof args.cwd === "string" ? args.cwd : ".");
     default:
       throw new Error(`Unsupported host-rpc operation: ${request.operation}`);
   }

@@ -192,11 +192,11 @@ function registerToolsForMachine(server: McpServer, operations: MachineOperation
     {
       title: `Read ${label} Git status`,
       description: `${route} Reads short Git branch and working-tree status on the ${label}.`,
-      inputSchema: { workspace: workspaceInput },
+      inputSchema: { workspace: workspaceInput, cwd: z.string().default(".").describe("Repository directory relative to the workspace") },
       outputSchema: { status: z.string() },
       annotations: readonlyAnnotations,
     },
-    async ({ workspace }) => textResult(await operations.gitStatus(machine, workspace)),
+    async ({ workspace, cwd }) => textResult(await operations.gitStatus(machine, workspace, cwd)),
   );
 
   server.registerTool(
@@ -205,13 +205,13 @@ function registerToolsForMachine(server: McpServer, operations: MachineOperation
       title: `Read ${label} Git diff`,
       description: `${route} Reads unstaged or staged Git differences on the ${label}.`,
       inputSchema: {
-        workspace: workspaceInput,
+        workspace: workspaceInput, cwd: z.string().default(".").describe("Repository directory relative to the workspace"),
         staged: z.boolean().default(false),
         path: z.string().optional().describe("Optional workspace-relative path to limit the diff"),
       },
       outputSchema: { diff: z.string(), truncated: z.boolean() },
       annotations: readonlyAnnotations,
     },
-    async ({ workspace, staged, path }) => textResult(await operations.gitDiff(machine, workspace, staged, path)),
+    async ({ workspace, staged, path, cwd }) => textResult(await operations.gitDiff(machine, workspace, staged, path, cwd)),
   );
 }

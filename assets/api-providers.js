@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 19;
+  const VERSION = 21;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -224,6 +224,15 @@
   const subscriptionAutosave = createAutosave(saveSubscriptionNow);
   const providerAutosave = createAutosave(saveProviderNow);
 
+  function updateModelStatus() {
+    const node = document.querySelector(`#${ROOT_ID} [data-api-model-status]`);
+    if (!node) return;
+    const pending = window.__codexPlusModelRouting?.pendingModels?.() || [];
+    const text = pending.length ? `等待 Codex 加载模型能力（${pending.length}）。同步完成前暂不可用。` : "";
+    if (node.textContent !== text) node.textContent = text;
+    node.title = pending.map(model => model.displayName).join("、");
+  }
+
   function setSaveState(kind, textValue = "") {
     const labels = { saving: "正在保存…", saved: "已自动保存" };
     state.saveState = { kind, text: textValue || labels[kind] || "" };
@@ -232,6 +241,14 @@
   }
 
   function status() { return state.message ? `<div class="cp-api-status" data-error="${state.error}">${esc(state.message)}</div>` : ""; }
+  let viewGeneration = 0;
+  function currentView() {
+    const generation = viewGeneration;
+    return () => generation === viewGeneration && !!body();
+  }
+  function accountLabel(account) {
+    return [account?.name, account?.email !== account?.name && account?.email].filter(Boolean).join(" · ") || (account ? "ChatGPT 账户" : "账户已删除，请移出");
+  }
   function body() { return document.querySelector(`#${ROOT_ID} [data-api-body]`); }
 
   function usageWindows(usage) {
@@ -423,7 +440,7 @@
             ? '<span class="cp-sub-badge" data-kind="done">已自动移出</span>'
             : '<span class="cp-sub-badge">未加入池</span>';
       const healthHtml = health.map((item) => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
-      return `<div class="cp-api-sub-card"><div class="cp-api-sub-card-head"><span class="cp-api-sub-card-name">${esc(account?.email || account?.name || "ChatGPT 账户")}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span>${badge}</div><div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>${healthHtml}</div>`;
+      return `<div class="cp-api-sub-card"><div class="cp-api-sub-card-head"><span class="cp-api-sub-card-name">${esc(accountLabel(account))}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span>${badge}</div><div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>${healthHtml}</div>`;
     }).join("");
     return `<div class="cp-api-sub-overview" data-api-sub-overview><div class="cp-api-sub-overview-head"><span class="cp-api-sub-overview-title">订阅账户用量额度</span><button type="button" class="cp-api-button" data-api-usage-refresh ${loading || !ids.length ? "disabled" : ""}>${loading ? "刷新中…" : "刷新额度"}</button></div>${cards ? `<div class="cp-api-sub-overview-list">${cards}</div>` : '<div class="cp-sub-note">暂无已导入账户。</div>'}</div>`;
   }
@@ -549,8 +566,9 @@
       const routing = window.__codexPlusModelRouting;
       await routing.loadCatalog(true);
       const threads = await routing.legacyThreads();
+      const pending = new Set(routing.pendingModels?.() || []);
       if (!body() || body() !== root) return;
-      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai").map(m => `<option value="${esc(m.routeId)}">${esc(m.providerName)} · ${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button class="cp-api-button" data-mobile-back>返回</button><button class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
+      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai" && !pending.has(m)).map(m => `<option value="${esc(m.routeId)}">${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button class="cp-api-button" data-mobile-back>返回</button><button class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
       root.querySelector("[data-mobile-back]").onclick = () => { state.view = "list"; renderList(); };
       root.querySelector("[data-mobile-create]").onclick = async () => {
         const button = root.querySelector("[data-mobile-create]"); button.disabled = true;
@@ -566,6 +584,7 @@
   function edit(provider) {
     if (provider?.kind === "subscription") { void openSubscription(); return; }
     state.view = "form";
+    viewGeneration++;
     state.editing = provider || { id: null, name: "", baseUrl: "", protocol: "chatCompletions", enabled: true, hasApiKey: false, models: [] };
     state.models = (provider?.models || []).map((m) => ({ ...m })); state.message = ""; setSaveState("idle", provider ? "" : "填写名称、API URL 和 API Key 后自动保存"); renderForm();
   }
@@ -580,7 +599,7 @@
     const form = root.querySelector("[data-api-form]");
     root.querySelector("[data-api-back]").addEventListener("click", () => void leaveForm());
     root.querySelector("[data-api-discover]").addEventListener("click", () => void discover(form));
-    form.addEventListener("submit", (event) => { event.preventDefault(); providerAutosave.schedule(0); void providerAutosave.flush(); });
+    form.addEventListener("submit", (event) => { event.preventDefault(); if (!form.isConnected) return; providerAutosave.schedule(0); void providerAutosave.flush(); });
     const onEdit = (event) => {
       const target = event.target;
       if (!(target instanceof window.HTMLElement) || target.closest("[data-api-back],[data-api-discover]")) return;
@@ -592,6 +611,7 @@
   }
 
   async function openSubscription() {
+    viewGeneration++;
     state.view = "subscription";
     setSaveState("idle");
     state.subscriptionLoaded = false;
@@ -601,8 +621,10 @@
     state.subscriptionAccounts = [];
     state.models = [];
     renderSubscription();
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/subscription/get");
+      if (!current()) return;
       if (state.view !== "subscription" || !document.getElementById(ROOT_ID)) return;
       state.subscriptionAccounts = result.accounts || [];
       state.subscription = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
@@ -611,8 +633,8 @@
       state.subscriptionStates = subscriptionStates(result);
       state.subscriptionLoaded = true;
       void refreshUsageForAccounts(state.subscriptionAccounts);
-    } catch (error) { state.message = error.message; state.error = true; }
-    finally { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); }
+    } catch (error) { if (!current()) return; state.message = error.message; state.error = true; }
+    finally { if (current()) { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); } }
   }
 
   function subscriptionStates(result) {
@@ -649,9 +671,11 @@
     const reserve = state.subscription?.accountReserves?.[id];
     const health = state.subscriptionStates.filter(item => item.recordId === id);
     const blocked = health.some(item => item.blocked || Number(item.retryAt) > Date.now() / 1000);
-    const known = entry?.status === "ok" && windows.length > 0 && windows.every(w => {
+    const coversReserve = (reserve?.shortTermPercent == null || windows.some(w => windowKind(w) === "short"))
+      && (reserve?.longTermPercent == null || windows.some(w => windowKind(w) === "long"));
+    const known = coversReserve && entry?.status === "ok" && windows.length > 0 && windows.every(w => {
       const resetAt = Number(w.reset_at ?? w.resetAt);
-      return remainingPercent(w) != null && resetAt > Date.now() / 1000;
+      return windowKind(w) != null && remainingPercent(w) != null && resetAt > Date.now() / 1000;
     });
     const exhausted = rate?.allowed === false || rate?.limit_reached === true
       || windows.some(w => remainingPercent(w) === 0);
@@ -677,7 +701,7 @@
     const next = [...priority, ...automatic].find(id => routingInfo(id).ready);
     const account = state.subscriptionAccounts.find(a => a.recordId === next);
     slot.innerHTML = !config.enabled ? "订阅 API 已停用" : next
-      ? `新会话预计使用<strong>${esc(account?.email || account?.name || next)}</strong>来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`
+      ? `新会话预计使用<strong>${esc(account ? accountLabel(account) : next)}</strong>来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`
       : "新会话路由目标：等待可用账户与额度确认";
   }
 
@@ -698,7 +722,7 @@
       const tempActive = isTemporary(config, id);
       const info = routingInfo(id);
       const healthHtml = accountHealthItems(id).map(item => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
-      const label = account?.email || account?.name || "账户已删除，请移出";
+      const label = accountLabel(account);
       return `<div class="cp-sub-row" data-temp="${prioritized}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span></div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && prioritized ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
     };
     const group = (title, ids, hint) => `<section class="cp-sub-group"><div class="cp-api-actions"><strong>${title} <span class="cp-sub-count">${ids.length}</span></strong><span>${hint}</span></div><div class="cp-api-list">${ids.length ? ids.map(row).join("") : '<div class="cp-api-row cp-sub-note">暂无账户</div>'}</div></section>`;
@@ -716,6 +740,7 @@
       const reserve = (config.accountReserves[input.dataset.subReserveAccount] ||= {});
       const value = input.value.trim();
       reserve[input.dataset.subReserve] = value === "" ? null : Number(value);
+      syncRoutingDom();
       saveSoon(TYPING_DELAY);
     }));
     root.querySelectorAll("[data-model-visible], [data-model-name]").forEach(input => {
@@ -794,9 +819,12 @@
     root.querySelectorAll("[data-sub-up]").forEach(b => b.addEventListener("click", () => move(b.dataset.subUp, -1)));
     root.querySelectorAll("[data-sub-down]").forEach(b => b.addEventListener("click", () => move(b.dataset.subDown, 1)));
     root.querySelector("[data-sub-back]").addEventListener("click", async () => {
+      const current = currentView();
       await subscriptionAutosave.flush();
+      if (!current()) return;
       if (state.view !== "subscription") return;
       if (state.saveState.kind === "error" && !confirm(`${state.saveState.text}\n\n仍要返回吗？未保存的改动会丢失。`)) return;
+      viewGeneration++;
       state.subscription = null;
       state.message = "";
       renderList();
@@ -812,14 +840,16 @@
     syncModels(body());
     const config = state.subscription;
     state.subscriptionBusy = true; state.message = ""; renderSubscription();
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/subscription/discover", { ...config, models: state.models.map(m => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })) });
+      if (!current()) return;
       state.models = result.models || [];
       state.message = `读取到 ${state.models.length} 个模型。`;
       state.error = false;
       subscriptionAutosave.schedule(0);
-    } catch (error) { state.message = error.message; state.error = true; }
-    finally { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); }
+    } catch (error) { if (!current()) return; state.message = error.message; state.error = true; }
+    finally { if (current()) { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); } }
   }
 
   // Priority is valid without an exit condition. Empty policies are not persisted.
@@ -844,8 +874,11 @@
     }
     const { payload, pending } = subscriptionPayload(config);
     setSaveState("saving");
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/subscription/save", payload);
+      void refreshProvidersAfterSave(current);
+      if (!current()) return;
       const unchanged = JSON.stringify(subscriptionPayload(config).payload) === JSON.stringify(payload);
       state.subscriptionSaved = clone(result.config || payload);
       let configChanged = false;
@@ -857,23 +890,49 @@
       const previousStates = JSON.stringify(state.subscriptionStates);
       state.subscriptionStates = subscriptionStates(result);
       setSaveState("saved", pending ? "已自动保存；临时加入的账户设置退出条件后才会生效" : "");
-      void refreshProvidersAfterSave();
       const active = document.activeElement;
       const editing = active && body()?.contains(active) && active.matches("input:not([type=checkbox]), select");
       if (state.view === "subscription" && (configChanged || previousStates !== JSON.stringify(state.subscriptionStates)) && !editing) renderSubscription();
-    } catch (error) { setSaveState("error", `未保存：${error.message}`); }
+    } catch (error) { if (!current()) return; setSaveState("error", `未保存：${error.message}`); }
   }
 
-  async function refreshProvidersAfterSave() {
-    try {
-      state.providers = (await invoke("/api-providers/list")).providers || state.providers;
-      await window.__codexPlusModelRouting?.loadCatalog?.(true);
-    } catch {}
+  async function refreshProvidersAfterSave(current) {
+    // A slow or failed settings overview must not delay route invalidation.
+    await Promise.allSettled([
+      window.__codexPlusModelRouting?.loadCatalog?.(true),
+      invoke("/api-providers/list").then(result => { if (current()) state.providers = result.providers || state.providers; }),
+    ]);
   }
 
   function syncModels(root) { state.models.forEach((model, i) => { model.visible = !!root.querySelector(`[data-model-visible="${i}"]`)?.checked; const windowInput = root.querySelector(`[data-model-window="${i}"]`); if (windowInput) model.contextWindow = windowInput.value ? Number(windowInput.value) : null; const toolInput = root.querySelector(`[data-model-tool="${i}"]`); if (toolInput) model.toolMode = toolInput.value || null; model.displayName = root.querySelector(`[data-model-name="${i}"]`)?.value || model.modelId; }); }
   function values(form) { const data = new FormData(form); return { id: state.editing?.id, name: String(data.get("name") || ""), baseUrl: String(data.get("baseUrl") || ""), apiKey: String(data.get("apiKey") || ""), protocol: String(data.get("protocol") || "chatCompletions"), enabled: data.get("enabled") === "on" }; }
-  async function discover(form) { syncModels(form); const draft = values(form); const prior = new Map(state.models.map(m => [m.modelId, m])); try { const result = await invoke("/api-providers/discover", { providerId: draft.id, baseUrl: draft.baseUrl, apiKey: draft.apiKey }); state.models = (result.models || []).map(m => { const p = prior.get(m.modelId); return p ? { ...m, contextWindow: p.contextWindow ?? m.contextWindow, toolMode: p.toolMode ?? m.toolMode } : m; }); state.message = `读取到 ${state.models.length} 个模型。`; state.error = false; renderForm(draft); providerAutosave.schedule(0); return; } catch (e) { state.message = e.message; state.error = true; } renderForm(draft); }
+  async function discover(form) {
+    if (!form.isConnected || form.dataset.pending) return;
+    form.dataset.pending = "true";
+    const draft = values(form);
+    try {
+      const result = await invoke("/api-providers/discover", { providerId: draft.id, baseUrl: draft.baseUrl, apiKey: draft.apiKey });
+      if (!form.isConnected) return;
+      const current = values(form);
+      if (draft.baseUrl !== current.baseUrl || draft.apiKey !== current.apiKey) return;
+      syncModels(form);
+      const prior = new Map(state.models.map(m => [m.modelId, m]));
+      state.models = (result.models || []).map(m => {
+        const p = prior.get(m.modelId);
+        return p ? { ...m, displayName: p.displayName, visible: p.visible, contextWindow: p.contextWindow ?? m.contextWindow, toolMode: p.toolMode ?? m.toolMode } : m;
+      });
+      state.message = `读取到 ${state.models.length} 个模型。`;
+      state.error = false;
+      renderForm(current);
+      providerAutosave.schedule(0);
+    } catch (error) {
+      if (!form.isConnected) return;
+      syncModels(form);
+      state.message = error.message;
+      state.error = true;
+      renderForm(values(form));
+    } finally { delete form.dataset.pending; }
+  }
   async function saveProviderNow() {
     const form = document.querySelector(`#${ROOT_ID} [data-api-form]`);
     if (!form || state.view !== "form" || !state.editing) return;
@@ -887,30 +946,54 @@
     const editing = state.editing;
     const before = new Set(state.providers.map((p) => p.id));
     setSaveState("saving");
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/save", { ...draft, models: state.models.map((m) => ({ ...m })) });
+      void window.__codexPlusModelRouting?.loadCatalog?.(true);
+      if (!current()) return;
       state.providers = result.providers || [];
       if (!editing.id) {
-        const created = state.providers.find((p) => !before.has(p.id) && p.kind !== "subscription");
-        if (created) editing.id = created.id;
+        const created = state.providers.filter(p => !before.has(p.id) && p.kind !== "subscription");
+        editing.id = result.providerId || (created.length === 1 && created[0].id);
+        if (!editing.id) throw Error("无法确认新增的 API，请返回列表检查");
       }
       const saved = state.providers.find((p) => p.id === editing.id);
       if (saved) Object.assign(editing, { name: saved.name, baseUrl: saved.baseUrl, protocol: saved.protocol, enabled: saved.enabled, hasApiKey: saved.hasApiKey });
       setSaveState("saved");
-      void window.__codexPlusModelRouting?.loadCatalog?.(true);
-    } catch (e) { setSaveState("error", `未保存：${e.message}`); }
+    } catch (e) { if (!current()) return; setSaveState("error", `未保存：${e.message}`); }
   }
 
   async function leaveForm() {
+    const current = currentView();
     await providerAutosave.flush();
+    if (!current()) return;
     if (state.view !== "form") return;
     if (state.saveState.kind === "error" && !confirm(`${state.saveState.text}\n\n仍要返回吗？未保存的改动会丢失。`)) return;
+    viewGeneration++;
     state.editing = null; state.message = ""; renderList();
   }
-  async function removeProvider(id) { if (!confirm("删除这个 API 配置？")) return; try { const result = await invoke("/api-providers/delete", { providerId: id }); state.providers = result.providers || []; state.message = "API 配置已删除。"; state.error = false; window.__codexPlusModelRouting?.loadCatalog?.(true); } catch (e) { state.message = e.message; state.error = true; } renderList(); }
+  async function removeProvider(id) {
+    if (!confirm("删除这个 API 配置？")) return;
+    const current = currentView();
+    try {
+      const result = await invoke("/api-providers/delete", { providerId: id });
+      void window.__codexPlusModelRouting?.loadCatalog?.(true);
+      if (!current()) return;
+      state.providers = result.providers || [];
+      state.message = "API 配置已删除。";
+      state.error = false;
+    } catch (error) {
+      if (!current()) return;
+      state.message = error.message;
+      state.error = true;
+    }
+    renderList();
+  }
   async function loadSubscriptionSnapshot() {
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/subscription/get", {});
+      if (!current()) return;
       if (!document.getElementById(ROOT_ID) || state.view !== "list" || !result?.config) return;
       state.subscriptionAccounts = result.accounts || [];
       state.subscription = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
@@ -924,10 +1007,12 @@
     state.loading = true;
     state.subscriptionLoaded = false;
     renderList();
+    const current = currentView();
     try {
       const result = await invoke("/api-providers/list", {});
+      if (!current()) return;
       state.providers = result.providers || [];
-    } catch (e) { state.message = e.message; state.error = true; }
+    } catch (e) { if (!current()) return; state.message = e.message; state.error = true; }
     state.loading = false;
     if (state.view === "list") renderList();
     if (state.view === "list" && state.providers.some(p => p.kind === "subscription")) {
@@ -939,17 +1024,18 @@
     // 关闭前把排队中的改动立刻保存；保存函数在首个 await 之前就读完页面状态。
     void subscriptionAutosave.flush();
     void providerAutosave.flush();
+    viewGeneration++;
     state.usageGeneration += 1;
     document.getElementById(ROOT_ID)?.remove();
   }
   function openModal() {
     close(); installStyle(); state.view = "list"; state.editing = null; state.message = ""; state.error = false;
-    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div></div><button class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
-    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); }); document.body.appendChild(overlay); void load();
+    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div><div class="cp-api-save-state" data-api-model-status role="status"></div></div><button class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
+    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); }); document.body.appendChild(overlay); updateModelStatus(); void load();
   }
   function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
   function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}]`).forEach((node) => node.remove()); close(); document.getElementById(STYLE_ID)?.remove(); }
   async function flushSaves() { await subscriptionAutosave.flush(); await providerAutosave.flush(); }
-  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves };
+  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };
   install();
 })();

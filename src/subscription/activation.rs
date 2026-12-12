@@ -16,11 +16,15 @@ pub(super) struct Activity {
 pub(super) struct ForegroundGuard {
     activity: Arc<Mutex<Activity>>,
     id: String,
+    refresh: Option<Arc<quota::QuotaTracker>>,
 }
 
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
         let mut activity = self.activity.lock().unwrap();
+        if let Some(quota) = &self.refresh {
+            quota.expire_snapshot(&self.id);
+        }
         if let Some(count) = activity.busy.get_mut(&self.id) {
             *count -= 1;
             if *count == 0 {
@@ -60,15 +64,32 @@ fn eligible(usage: &Usage, reserve: Option<&config::AccountReserve>, now: u64) -
 }
 
 impl SubscriptionApi {
+    #[cfg(test)]
     pub(super) fn begin_foreground(&self, id: &str) -> ForegroundGuard {
+        self.try_begin_foreground(id, None).unwrap().unwrap()
+    }
+
+    pub(super) fn try_begin_foreground(
+        &self,
+        id: &str,
+        reserve: Option<&config::AccountReserve>,
+    ) -> Result<Option<ForegroundGuard>, quota::ReserveStatus> {
         let mut activity = self.activity.lock().unwrap();
+        let near = reserve
+            .map(|r| self.quota.admission(id, r))
+            .transpose()?
+            .unwrap_or(false);
+        if near && activity.busy.contains_key(id) {
+            return Ok(None);
+        }
         activity.latest = Some(id.into());
         *activity.busy.entry(id.into()).or_default() += 1;
         self.foreground.notify_waiters();
-        ForegroundGuard {
+        Ok(Some(ForegroundGuard {
+            refresh: near.then(|| self.quota.clone()),
             activity: self.activity.clone(),
             id: id.into(),
-        }
+        }))
     }
 
     fn activation_idle(&self, id: &str) -> anyhow::Result<bool> {
@@ -205,7 +226,9 @@ impl SubscriptionApi {
             mut guard,
         } = prepare_stream(response).await?
         {
-            self.quota.observe_event(id, guard.quota_update.take());
+            for update in guard.quota_updates.drain(..) {
+                self.quota.observe_event(id, Some(update));
+            }
             let mut size = prefix.len();
             while !guard.terminal && size < PRELUDE_LIMIT {
                 let Some(bytes) = tail.next().await else {
@@ -214,7 +237,9 @@ impl SubscriptionApi {
                 let bytes = bytes?;
                 size += bytes.len();
                 guard.push(&bytes);
-                self.quota.observe_event(id, guard.quota_update.take());
+                for update in guard.quota_updates.drain(..) {
+                    self.quota.observe_event(id, Some(update));
+                }
             }
             return Ok(guard.terminal && guard.failure.is_none());
         }

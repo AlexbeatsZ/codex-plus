@@ -101,3 +101,37 @@ test(
     }
   },
 );
+
+test("managed tunnel defaults to the user home rather than the installation directory", async () => {
+  const { homedir } = await import("node:os");
+  const win = process.platform === "win32";
+  const transport = new StdioClientTransport({
+    command: win ? "powershell.exe" : "/bin/bash",
+    args: win ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve("scripts/start-tunnel-mcp.ps1")] : [path.resolve("scripts/start-tunnel-mcp.sh")],
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "managed-home-test", version: "1" });
+  try {
+    await client.connect(transport);
+    const result = await client.callTool({ name: "workspace_info", arguments: {} });
+    const [workspace] = (result.structuredContent as { workspaces: Array<{ id: string; root: string }> }).workspaces;
+    assert.equal(path.relative(homedir(), workspace.root), "");
+    const pwd = await client.callTool({ name: "run_command", arguments: { workspace: workspace.id, command: win ? "(Get-Location).Path" : "pwd" } });
+    assert.equal(path.relative(homedir(), (pwd.structuredContent as { stdout: string }).stdout.trim()), "");
+  } finally {
+    await transport.close();
+  }
+});
+
+test("routed MCP locates scripts independently of workspace overrides", async () => {
+  const { machineDefinition, remoteRpcCommand } = await import("../src/machine-operations.js");
+  for (const host of ["mac", "rog", "omen"] as const) {
+    const target = machineDefinition(host);
+    const args = remoteRpcCommand(target);
+    assert.equal(args.at(-1), host === "mac" ? "/Users/meta" : "C:/Users/Meta");
+    assert.ok(args.some(arg => arg.includes("/codex-plus/local-tools/scripts/host-rpc.")));
+    const alternate = remoteRpcCommand({ ...target, workspaceRoot: target.workspaceRoot + "/Documents" });
+    assert.deepEqual(alternate.slice(0, -1), args.slice(0, -1));
+    assert.equal(alternate.at(-1), target.workspaceRoot + "/Documents");
+  }
+});

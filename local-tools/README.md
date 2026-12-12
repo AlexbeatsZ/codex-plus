@@ -19,13 +19,10 @@ Path-based tools enforce configured workspace roots. `run_command` starts inside
 
 For a private runtime whose operator has pre-authorized all local actions, set `CODEX_PLUS_MCP_APPROVAL_MODE=unrestricted` in the ignored `.env.local`. This suppresses ChatGPT/Codex action-time prompts for `apply_patch` and `run_command` (including `windows_*` / `mac_*` variants) without changing their actual authority. The default is `standard`, which publishes the normal destructive/open-world annotations.
 
-## Windows / Mac routing
+## Optional multi-host routing
 
-Windows and macOS use separate Secure MCP Tunnels by default, so ChatGPT can register and enable them as two independent connections. Both connections expose the same symmetric gateway: use `windows_*` for `Meta-OMEN` (`meta@192.168.31.214`, backup `meta@100.113.70.121`) and `mac_*` for the Mac (`meta@192.168.31.174`, backup `meta@100.64.2.94`). If the selected target is the machine currently serving the MCP request, the operation runs locally. Otherwise the gateway forwards a JSON request over passwordless OpenSSH to the matching host and executes the same `LocalOperations` there. This keeps the target deterministic and lets either online connection reach both hosts when SSH is available.
+See the [Local Tools MCP](../docs/setup/local-tools-mcp.md) for per-machine Tunnel registration, identity and SSH routing. Use `mac_*`, `omen_*` or `rog_*` to name an explicit target. Unprefixed tools run on the host that received the request; `machine_info` can identify it. Do not publish its output: it includes local paths and SSH targets.
 
-`machine_info` reports both targets and which one is local to the current runtime. The unprefixed tools remain for backward compatibility and act on the runtime that happened to receive the request; they should not be used when host identity matters.
-
-The defaults can be overridden with `CODEX_PLUS_WINDOWS_SSH_TARGET`, `CODEX_PLUS_WINDOWS_WORKSPACE_ROOT`, `CODEX_PLUS_MAC_SSH_TARGET`, and `CODEX_PLUS_MAC_WORKSPACE_ROOT`.
 ## Codex context synchronization
 
 The context bridge injects the global and configured workspace-root `AGENTS` chain into the MCP `initialize` response. The payload follows Codex precedence, is deduplicated across workspaces, and is bounded by `project_doc_max_bytes` (32 KiB by default), so the connected AI sees those instructions before choosing or calling a tool.
@@ -51,10 +48,10 @@ Discovery includes `~/.codex/skills`, `~/.agents/skills`, applicable repository 
 ## Build and run
 
 ```powershell
-cd C:\Users\Meta\Project\Workspaces\codex-plus\local-tools
-npm install
+cd C:\path\to\codex-plus\local-tools
+npm ci
 npm run build
-.\scripts\start.ps1 -Root C:\Users\Meta\Project\Workspaces\YourProject
+.\scripts\start.ps1 -Root C:\path\to\YourProject
 ```
 
 The server listens at `http://127.0.0.1:3344/mcp`; `http://127.0.0.1:3344/healthz` is a small local health check. Add more roots by passing an array:
@@ -66,7 +63,7 @@ The server listens at `http://127.0.0.1:3344/mcp`; `http://127.0.0.1:3344/health
 For a client that launches a stdio MCP process directly:
 
 ```powershell
-node .\dist\cli.js --stdio --root C:\Users\Meta\Project\Workspaces\YourProject
+node .\dist\cli.js --stdio --root C:\path\to\YourProject
 ```
 
 Optional context controls:
@@ -82,43 +79,7 @@ The repository includes `.codex-plugin/plugin.json` and `.mcp.json`. The descrip
 
 ## Connect from ChatGPT mode
 
-ChatGPT cannot directly dial a private loopback endpoint. Use OpenAI's Secure MCP Tunnel, which makes an outbound connection from this machine without exposing a public inbound port.
-
-1. Build this project and install the official client into this project's ignored `.tools` directory:
-
-   ```powershell
-   npm run build
-   .\scripts\install-tunnel-client.ps1
-   ```
-
-2. Create a tunnel in [OpenAI Platform tunnel settings](https://platform.openai.com/settings/organization/tunnels). The runtime key principal needs **Tunnels Read + Use**; creating the tunnel needs **Tunnels Read + Manage**.
-3. Save the runtime key as `OPENAI_API_KEY` in the ignored `.env.local` file. The wrapper maps it to `CONTROL_PLANE_API_KEY` for `tunnel-client` and removes both variables before the MCP child starts.
-4. For dual-machine registration, give each host its own `TUNNEL_ID` and `TUNNEL_ALIAS` in `.env.local`. The launcher defaults are `codex-chat-local-tools-win` on Windows and `codex-chat-local-tools-mac` on macOS, but an explicit ID avoids deployment ambiguity.
-5. Initialize a project-local stdio profile, replacing the sample tunnel ID, alias, and workspace root:
-
-   ```powershell
-   # Use forward slashes: tunnel-client parses backslashes as command escapes.
-   $mcpCommand = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/Users/Meta/Project/Workspaces/codex-plus/local-tools/scripts/start-tunnel-mcp.ps1 -Root C:/Users/Meta/Project/Workspaces/codex-plus'
-   $alias = 'codex-chat-local-tools-win'
-   .\scripts\tunnel-client.ps1 init --sample sample_mcp_stdio_local --profile $alias --profile-dir .\.tunnel-client --tunnel-id tunnel_0123456789abcdef0123456789abcdef --mcp-command $mcpCommand
-   ```
-
-6. Validate the profile, then either run it in the foreground or let `codex-plus.exe` register the managed local runtime automatically:
-
-   ```powershell
-   .\scripts\tunnel-client.ps1 doctor --profile $alias --profile-dir .\.tunnel-client --explain
-
-   # Foreground
-   .\scripts\tunnel-client.ps1 run --profile $alias --profile-dir .\.tunnel-client
-
-   # Manual equivalent of the codex-plus startup integration
-   .\scripts\tunnel-client.ps1 runtimes connect --alias $alias --tunnel-id tunnel_0123456789abcdef0123456789abcdef --profile $alias --profile-dir .\.tunnel-client --mcp-command $mcpCommand --runtime-api-key env:CONTROL_PLANE_API_KEY
-   .\scripts\tunnel-client.ps1 runtimes status $alias --json
-   ```
-
-7. In ChatGPT/Codex Chat mode, enable Developer mode under **Settings → Security and login**, then create one app per Tunnel using **Tunnel** under Connection. Use distinct names such as **Codex Local Tools - Windows** and **Codex Local Tools - Mac**, and review the exposed `windows_*`, `mac_*`, and `machine_info` tools before enabling either connection.
-
-The OpenAI API key used by `tunnel-client` is external to this server. Never commit `.env.local`, put the key in a script or profile, or pass it to the MCP process. The parent `codex-plus` launcher starts this managed runtime on explicit, attach, web-login, and platform login-startup paths.
+ChatGPT cannot directly dial a private loopback endpoint. Use the [Local Tools MCP](../docs/setup/local-tools-mcp.md) to configure a distinct Secure MCP Tunnel per machine, then register and verify each ChatGPT connection. The normal setup uses the Codex Plus launcher to manage the runtime. The local HTTP and stdio examples above do not need a Tunnel.
 
 Official references:
 

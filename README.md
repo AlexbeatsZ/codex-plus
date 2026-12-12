@@ -35,23 +35,9 @@
 
 401 最多续期并重试一次；凭据确认失效后跳过，重新导入有效凭据后恢复。额度冷却和模型不可用按账户、模型分别处理，全部参与账户不可用时明确报错。已经输出文本或工具调用后的错误不会透明重放，以免重复执行工具。详情见 [固定订阅 API 设计](docs/design/account-pool.md)。
 
-### Local tools 与 Secure MCP Tunnel
+### Local Tools MCP
 
-`local-tools/` 使用官方 `tunnel-client` 作为本机 sidecar。首次构建或换机时执行：
-
-```powershell
-npm run local-tools:install
-npm run local-tools:build
-.\local-tools\scripts\install-tunnel-client.ps1
-```
-
-把 Tunnel runtime key 保存到未提交的 `local-tools\.env.local`：
-
-```dotenv
-OPENAI_API_KEY=your-runtime-key
-```
-
-正常运行和 Windows 登录自启都会调用幂等的 managed runtime 连接；健康实例已存在时不会产生重复进程。默认 MCP workspace 是本仓库根目录。需要临时使用另一份组件时，可给当前进程设置 `CODEX_PLUS_LOCAL_TOOLS_ROOT`，其值应指向包含 `dist/cli.js`、`.env.local` 和本地 `tunnel-client.exe` 的组件目录。
+[Local Tools MCP](docs/setup/local-tools-mcp.md) 说明 macOS / Windows 的安装、本机 stdio、如何通过 Secure MCP Tunnel 接入 ChatGPT，以及如何验证连接。
 
 MCP `initialize` 响应会按 Codex 优先级直接携带本机全局与已配置工作区根的 `AGENTS` 指令链，并受 `project_doc_max_bytes` 限制；进入嵌套目录或运行中修改指令后，再通过 `codex_instructions` 读取当前链。Skills 仍采用渐进加载：初始化只公开有界的名称/描述目录，匹配后才读取单个 `SKILL.md`，其 references/scripts/assets 继续按需读取。同步范围和安全边界见 `local-tools/docs/design/codex-context-sync.md`。OpenAI 平台内部 system/developer prompt 不属于本机可读数据。
 

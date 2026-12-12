@@ -7,3 +7,6 @@
 * text=auto
 
 *.sh text eol=lf
+
+# Unified patches contain mandatory context prefixes before tabs/blank lines.
+*.patch -whitespace

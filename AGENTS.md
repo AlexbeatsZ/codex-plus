@@ -10,7 +10,12 @@
 
 ## 版本与部署
 
-- 公共源码 `main` 为 0.3.23（内嵌 local-tools 0.3.3）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
+- 0.3.27 修复保留窗口遗漏、缓存过期与同批事件覆盖，接近阈值时限制同机并发。外接 API 按提供方 ID 更新，跨进程串行写入。网页版托管 MCP 默认使用目标用户主目录，安装目录仅定位组件。运行 `--ensure-local-tools` 单独连接 MCP，不重启桌面。独立 stdio 保留显式根。复用其他项目代码时，先重新审查 `docs/design/` 的适用条件和边界。
+
+- 0.3.26 保留隐藏预载，仅在原生 model/list 确认路由后显示并允许选择，发送前再次核对本轮能力。官方 GPT-6.3 Astra、订阅池 Codex/GPT-6.3 Astra、外接 来源/模型。未确认继续本地拒绝，不自动重发。
+
+- 公共源码 `main` 为 0.3.27（内嵌 local-tools 0.3.4）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
+- 0.3.24（2026-12-01，Mac base 已文件发布）：目录失败改为拒绝；普通官方、订阅和外接模型转发前核对本轮 rollout 的实际窗口、模型与 `comp_hash`，补上带 `exec` / 无工具的回退漏网。258400 时上下文圆环本身变红，不增加图标；这只是窗口提醒，不能单凭数值断定回退。本机官方 Astra 目录当前为 272000（有效 258400）、`code_mode_only`、`comp_hash=3000`，已确认的同窗模型仍正常发送。详见 `docs/design/mobile-remote-providers.md` 0.3.24 节；Mac 正式入口已固定证书签名并原子替换，Release `v0.3.24` 已上传（实现源码 ef31eb0）；launcher 80325 / ChatGPT 80330 / Tunnel 99599 未重启，需下次显式启动加载。Windows 本次未更新。
 - 2026-11-23 Mac 源码已迁到 `/Users/meta/Developer/codex-plus`；local-tools 0.3.2 的跨机 Mac 默认根已同步更新，Mac runtime 已在新物理目录重建并通过真实工具调用。仅重载 MCP，不中断当前 Codex/launcher；旧项目兼容链接已按用户授权退役；当前官方 GUI 的活动路径缓存需正常退出后另行收尾。OMEN 已迁 `C:/Users/Meta/source/repos/codex-plus`，跨机 OMEN 默认根同步切换；ROG 默认路由已随授权迁移切到 source/repos/codex-plus；设备实际切换与重启验收由 ROG 目录迁移任务记录。
 - 0.3.23（2026-11-26）：订阅账户改为额外优先池 + 自动分配池。`accountOrder` 仍仅保存用户明确授权参与的账户；`accountPriority` 手动排序，自动池按周剩余百分比 / 距重置天数排序，5h 仅作可用性检查。默认会话绑定优先，`forcePriority` 才覆盖已有绑定；绑定记录在 `subscription-affinity.json`（30 天 / 4096 项）。优先目标完成恢复自动分配，5h 耗尽仅暂停；兼容旧临时条件。现有弹窗 API v19 显示新会话目标、双池、周评分和折叠退出/保留设置。详见 `docs/design/account-pool.md`。已三端文件部署并上传 `v0.3.23` / `v0.3.23-rog` / `v0.3.23-omen`，进程未重启；Windows 来源分别为 ROG d95ae18 / OMEN 39864b8，Mac 为 4dde8fc。发布验收记录见当月日志。
 - 0.3.22（2026-11-26，Mac base）：`spawn_agent` 子代理（`x-openai-subagent: collab_spawn`）跟随父任务的 cp-* 渠道；订阅池父任务优先用池内同一模型，否则用父渠道。此前父模型显式传官方 slug，子代理全部落到登录账户。已部署 Mac 固定入口并上传 Release `v0.3.22`（固定证书签名）。Windows 渠道同日在 ROG 构建并文件部署：ROG 0.3.22-rog（`abd800b`，`v0.3.22-rog`）、OMEN 0.3.22-omen（`8d39e96`，`v0.3.22-omen`）。三端进程均未重启。详见 `docs/design/quota-routing.md`“spawn_agent 子代理”。
@@ -30,6 +35,8 @@
 - 0.3.14 已完成三端文件部署及 GitHub Release 上传（2026-11-14）：Mac 为 0.3.14（源码 c556598），ROG 为 0.3.14-rog（61699a0），OMEN 为 0.3.14-omen（efed103）。OMEN 同步了 `local-tools/src/desktop-mcp.ts`、`local-tools/scripts/desktop-helper.mjs` 及对应 dist 产物，兼容旧固定标记和新版端点令牌。OMEN 原有 13 处修改保留，新增的两个客户端源码差异对应本次文件部署。各端固定入口来源以 `.codex-plus/release.json` 为准，当前会话保留。
 - 0.3.13 及以前的逐版本历史见 `docs/log/`，以及 git 历史中 0.3.14 之前的 AGENTS.md。
 
+- 2026-12-06 Windows Tunnel 隐藏控制台修复：项目固定构建 OpenAI 0.0.13 的 `no-console.1` 组件，覆盖 managed runtime 与 stdio MCP 两层进程创建；安装脚本不能换回官方未补丁二进制。构建入口 `local-tools/scripts/build-windows-tunnel-client.py`，详见 `docs/design/local-tools-lifecycle.md`。组件 Release `tunnel-client-v0.0.13-no-console.1` 已发布，OMEN 实际下载全新/重复安装通过；两层原生无控制台测试、真实 Tunnel 命令与桌面无命令行窗口验收通过，当前 runtime 已加载补丁；launcher 的持续重连尚未实现。
+
 ## 环境
 
 - Windows 11 + Microsoft Store `OpenAI.Codex`（进程名 `ChatGPT.exe`，须经 `IApplicationActivationManager` 以 AUMID 激活）；macOS 26 Apple Silicon，官方应用 `/Applications/ChatGPT.app`。
@@ -44,6 +51,10 @@
 - 多 API CRUD、模型发现、单 broker、Responses/Chat Completions 转换、原生 openai 网关与手机 Remote 兼容目录、订阅账户池（顺序、保留阈值、临时加入达量自动退出、凭据续期、自动激活）、原生 reviewer 归属、登录额度与 API 发送隔离、上下文 Token 浮窗、PDF 预览 CMap、desktop helper 与 local-tools MCP、前端额度展示与 UTC+8 时间换算。
 
 # Active Work
+
+- 0.3.26 Mac 待用户显式启动新版验收选择器名称、同步提示和原任务恢复。当前桌面会话未重启，未产生真实推理。
+
+- 0.3.24 待验收：用户显式启动后，258400 的圆环直接变红，悬停提示不把正常 Astra 误判成回退；窗口/能力版本不匹配、目录或本轮证据不可得时请求在本机拒绝。无持久 rollout 的临时生成请求和独立 CODEX_HOME 不能复用生产 broker；独立 native reviewer 仍保持自身固定策略。
 
 - 0.3.23 待验收：显式启动新版后检查双池分组、周评分、新会话预计账户，已有会话绑定、强制优先、5h 暂停与优先目标完成恢复自动。升级前旧会话没有账户绑定记录，首次经过新版成功发送后才建立；不从历史猜测账户。真实上游缓存收益需自然观察。
 
@@ -62,6 +73,8 @@
 - 本次 OMEN/ROG 的旧映像均位于各机 `C:\Users\Meta\AppData\Local\Temp\.agents\codex-plus-0314\running-previous-codex-plus.exe`，由当前 launcher 持有，待进程自然退出后清理。ROG 更早的占用映像仍见 `...\.agents\codex-plus-upgrade-20261001\`。
 
 # Build / Run / Test
+
+- 修改原生目录/能力拦截后，在常规测试之外设置 `CODEX_PLUS_NATIVE_BIN=<官方内嵌 codex 路径>` 运行 `cargo test --locked`，以启用真实原生客户端的 mock 回归（正常 272k、未知模型、无版本 exec、三渠道、分支、压缩和审批）。全程假凭据、本机 mock，不发真实推理。
 
 - 订阅路由真实验收：`node scripts/verify-account-pool.mjs --binary=target/account-pool-build/debug/codex-plus --auth-dir=.codex-plus/accounts --model=<可用模型> --proxy=<HTTP代理> --app-server=<官方codex可执行文件>`；脚本只运行隔离 broker/app-server，临时凭据在 finally 清理，切勿改成生产 CODEX_HOME。无重启候选构建显式使用 `--target-dir target/account-pool-build`，签名也明确该候选路径，不调用替换正式入口的 release 脚本。
 
@@ -104,8 +117,10 @@ Windows 登录自启：`target\release\codex-plus.exe --login-startup`。该模�
 
 # Durable Lessons
 
+- 258400 不总是未知模型：2026-12-01 本机官方 Astra 的基础窗口本来就是 272000，且实际会话带 `comp_hash=3000`、使用顶层 `exec`。判定应比较本轮实际窗口/能力版本与目录；不能按数值一刀切。原生 0.171.0-alpha.13.2 在请求前已落盘 task_started/turn_context；首轮历史压缩可能只有 task_started，258k 且缺少版本时必须拒绝，不能借别轮证据。
+
 - 原生目录给 cp-* 合成的模型条目决定官方客户端如何组装请求：`tool_mode=direct` / `supports_search_tool=false` 会把全部 MCP/插件工具内联进每次请求（本机约 14 万 token），窗口小于该基线时压缩永远无效、每次工具调用都压缩。排查“新任务也压缩”先看 rollout 的 `token_count.model_context_window` 与首个请求 `input_tokens`，再对照 `~/.codex/models_cache.json` 中该 slug 的条目，不要先怀疑会话串话。官方 `/models` 会在不同列表间切换，能力模板不能只依赖最后一次刷新。
-- 刚在订阅/API 接入中加入模型就立即用它新建任务，app-server 目录可能还没刷新到，renderer 选择器却已显示，任务会按兜底元数据创建且终身不变；0.3.20 起网关会拒绝这种请求。向上游转发时，reqwest `RequestBuilder::header` 是追加不是替换，覆盖客户端头必须先改 `HeaderMap`（`insert`）；本项目 reqwest 未开解压功能，任何需要解析的上游响应都要显式声明并自行解码编码。
+- Mac 内嵌 0.177.1 支持原任务按轮切换模型。前端缓存可能包含自己补出的条目，不能作为客户端已加载能力的证据。须通过原始请求读取各 client 的 model/list，且该查询不会强制刷新上游目录。向上游转发时，reqwest `RequestBuilder::header` 是追加不是替换，覆盖客户端头必须先改 `HeaderMap`（`insert`）；本项目 reqwest 未开解压功能，任何需要解析的上游响应都要显式声明并自行解码编码。
 - Windows 发布构建必须在固定项目源码根目录执行，可另设 Cargo target-dir；不要把临时 worktree 构建的二进制部署后再删除 worktree。`desktop_codex_task` 等运行路径仍使用编译期 `CARGO_MANIFEST_DIR`，仅账户状态发现能从正式 target 路径反推仓库根；它不能保证所有模块都不依赖编译目录。
 - macOS 不能直接在登录任务的固定入口上编译后再补签：这会给登录/手动启动留下 adhoc 身份窗口，签名失败时还会丢失旧入口。先在隔离 target 构建，再签名并同文件系统原子替换；Cargo 的实际 artifact 路径必须作为签名输入，避免 `--target` 构建后误签旧产物。详见 `docs/design/macos-release.md`。
 - CDP 心跳必须要求回包：macOS 睡眠唤醒后旧 WebSocket 可以长期保持 `ESTABLISHED` 却不再处理消息（发送队列与对端接收队列持续增长）。单向写入式 `Runtime.evaluate` 心跳永远拿不到失效信号，watchdog 也就永不重连，UI 会永久卡在加载态。心跳要记录命令 id 并等待同 id 回包，超时即丢弃连接重新发现 target；socket 写入同样要有上限，否则对端停止读取写满缓冲后连失活检测都运行不到。页面侧请求还需要自己的兜底超时，并在脚本重新注入时让上一轮挂起的请求立即失败。

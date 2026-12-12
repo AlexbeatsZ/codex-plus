@@ -29,7 +29,7 @@ async fn fixture() -> Fixture {
     // "读取模型" archives the account catalog; saving relies on that entry.
     crate::native_gateway::archive_official(
         &paths,
-        &json!({"models":[{"slug":"gpt-test","context_window":272000}]}),
+        &json!({"models":[{"slug":"gpt-test","context_window":272000,"comp_hash":"fixture","tool_mode":"code_mode_only"}]}),
     )
     .unwrap();
     let vault = AccountVault::new(paths.clone());
@@ -1105,4 +1105,185 @@ async fn temporary_account_retires_on_short_and_long_window_reset() {
     .unwrap();
     let status = evaluate_temporary_progress(&mut progress, &w2, &long_temp);
     assert!(matches!(status, ReserveStatus::Reserved(ref msg) if msg.contains("周额度")));
+}
+
+fn review_short_50() -> AccountReserve {
+    AccountReserve {
+        short_term_percent: Some(50),
+        long_term_percent: None,
+    }
+}
+
+#[tokio::test]
+async fn review_known_31_blocks_even_bound_session() {
+    let mut f = fixture().await;
+    f.config
+        .account_reserves
+        .insert(f.ids[0].clone(), review_short_50());
+    f.config.save(&f.router.paths).unwrap();
+    f.router.bind_session(Some("thread-id:bound"), &f.ids[0]);
+    mount_usage(&f, 200, serde_json::to_value(usage(69., 12.)).unwrap()).await;
+    mount_response(&f, "b", success()).await;
+    let mut headers = HeaderMap::new();
+    headers.insert("thread-id", "bound".parse().unwrap());
+    let res = f
+        .router
+        .responses(
+            headers,
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(res.headers()["x-codex-plus-account-record"], f.ids[1]);
+}
+
+#[tokio::test]
+async fn review_missing_short_must_not_authorize_short_reserve() {
+    let mut f = fixture().await;
+    f.config
+        .account_reserves
+        .insert(f.ids[0].clone(), review_short_50());
+    f.config.save(&f.router.paths).unwrap();
+    let mut partial = usage(69., 12.);
+    partial.rate_limit.as_mut().unwrap().primary_window = None;
+    mount_usage(&f, 200, serde_json::to_value(partial).unwrap()).await;
+    mount_response(&f, "a", success()).await;
+    mount_response(&f, "b", success()).await;
+    let result = send(&f).await;
+    assert_ne!(
+        result.1, f.ids[0],
+        "weekly-only observation authorized a 50% short reserve"
+    );
+}
+
+#[test]
+fn review_late_event_one_second_jitter() {
+    let tracker = QuotaTracker::default();
+    let before = usage(69., 12.);
+    let mut late = before.clone();
+    let short = late
+        .rate_limit
+        .as_mut()
+        .unwrap()
+        .primary_window
+        .as_mut()
+        .unwrap();
+    short.used_percent = Some(48.);
+    *short.reset_at.as_mut().unwrap() += 1;
+    tracker.record("a", Some(before));
+    tracker.observe_event("a", Some(late));
+    assert_ne!(
+        tracker.cached("a", &review_short_50()),
+        Some(ReserveStatus::Ready)
+    );
+}
+
+#[test]
+fn review_weekly_only_must_not_extend_short_ttl() {
+    let tracker = QuotaTracker::default();
+    let before = usage(49., 12.);
+    let mut week = before.clone();
+    week.rate_limit.as_mut().unwrap().primary_window = None;
+    tracker.record("a", Some(before));
+    tracker
+        .observations
+        .lock()
+        .unwrap()
+        .get_mut("a")
+        .unwrap()
+        .at = Instant::now() - Duration::from_secs(30);
+    tracker.observe_event("a", Some(week));
+    assert_ne!(
+        tracker.cached("a", &review_short_50()),
+        Some(ReserveStatus::Ready)
+    );
+}
+
+#[tokio::test]
+async fn review_two_events_in_one_chunk_must_keep_short_limit() {
+    let mut f = fixture().await;
+    f.config
+        .account_reserves
+        .insert(f.ids[0].clone(), review_short_50());
+    f.config.save(&f.router.paths).unwrap();
+    let initial = usage(10., 12.);
+    mount_usage(&f, 200, serde_json::to_value(&initial).unwrap()).await;
+    let reset = initial.rate_limit.unwrap();
+    let short = json!({"type":"codex.rate_limits","rate_limits":{"primary":{"used_percent":69,"window_minutes":300,"reset_at":reset.primary_window.unwrap().reset_at}}});
+    let week = json!({"type":"codex.rate_limits","rate_limits":{"secondary":{"used_percent":12,"window_minutes":10080,"reset_at":reset.secondary_window.unwrap().reset_at}}});
+    mount_response(
+        &f,
+        "a",
+        format!("data: {short}\n\ndata: {week}\n\n{}", success()),
+    )
+    .await;
+    mount_response(&f, "b", success()).await;
+    assert_eq!(send(&f).await.1, f.ids[0]);
+    assert_eq!(
+        send(&f).await.1,
+        f.ids[1],
+        "second request must skip the reserved account"
+    );
+}
+
+#[tokio::test]
+async fn review_repeated_exit_must_keep_account_in_automatic_pool() {
+    let mut f = fixture().await;
+    let id = f.ids[0].clone();
+    f.config.account_priority = vec![id.clone()];
+    f.config.account_temporary.insert(
+        id.clone(),
+        AccountTemporary {
+            weekly_remaining_percent: Some(10),
+            ..Default::default()
+        },
+    );
+    f.config.save(&f.router.paths).unwrap();
+    for _ in 0..2 {
+        f.router
+            .retire_temporary_account(&id, "same condition".to_string())
+            .unwrap();
+    }
+    assert!(
+        SubscriptionConfig::load(&f.router.paths)
+            .unwrap()
+            .account_order
+            .contains(&id)
+    );
+}
+
+#[tokio::test]
+async fn near_reserve_blocks_parallel_debits_and_refreshes_after_stream_drop() {
+    let mut f = fixture().await;
+    f.config
+        .account_reserves
+        .get_mut(&f.ids[0])
+        .unwrap()
+        .short_term_percent = Some(50);
+    f.config.save(&f.router.paths).unwrap();
+    mount_usage(&f, 200, serde_json::to_value(usage(49.0, 0.0)).unwrap()).await;
+    mount_response(&f, "a", success()).await;
+    mount_response(&f, "b", success()).await;
+    let first = f
+        .router
+        .responses(
+            HeaderMap::new(),
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(first.headers()["x-codex-plus-account-record"], f.ids[0]);
+    assert_eq!(send(&f).await.1, f.ids[1]);
+    drop(first);
+    assert_eq!(send(&f).await.1, f.ids[0]);
+    assert_eq!(
+        f.server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "GET" && r.headers["chatgpt-account-id"] == "a")
+            .count(),
+        2
+    );
 }

@@ -70,8 +70,9 @@ struct RuntimeStart {
     already_running: bool,
 }
 
-pub async fn ensure_runtime(paths: &AccountPaths) {
+pub async fn ensure_runtime(paths: &AccountPaths) -> bool {
     let result = tokio::task::spawn_blocking(ensure_runtime_blocking).await;
+    let ready = matches!(&result, Ok(Ok(_)));
     match result {
         Ok(Ok(start)) => crate::runtime::append_log(
             paths,
@@ -96,6 +97,7 @@ pub async fn ensure_runtime(paths: &AccountPaths) {
             json!({"message": format!("启动任务异常结束: {error}")}),
         ),
     }
+    ready
 }
 
 fn ensure_runtime_blocking() -> anyhow::Result<RuntimeStart> {
@@ -114,9 +116,6 @@ fn ensure_runtime_blocking() -> anyhow::Result<RuntimeStart> {
     let start_script = component_root.join("scripts").join("start-tunnel-mcp.ps1");
     #[cfg(not(windows))]
     let start_script = component_root.join("scripts").join("start-tunnel-mcp.sh");
-    let workspace_root = component_root
-        .parent()
-        .context("local-tools 没有可用的父工作区")?;
     let env_file = component_root.join(".env.local");
     let runtime_key = read_runtime_key(&env_file)?;
     let tunnel_http_proxy = read_optional_env_value(&env_file, "TUNNEL_HTTP_PROXY")?;
@@ -125,16 +124,11 @@ fn ensure_runtime_blocking() -> anyhow::Result<RuntimeStart> {
     let profile_name = runtime_alias.clone();
     #[cfg(windows)]
     let mcp_command = format!(
-        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File {} -Root {}",
+        "powershell.exe -NoProfile -ExecutionPolicy Bypass -File {}",
         command_path(&start_script),
-        command_path(workspace_root),
     );
     #[cfg(not(windows))]
-    let mcp_command = format!(
-        "/bin/bash {} {}",
-        shell_quote(&start_script),
-        shell_quote(workspace_root),
-    );
+    let mcp_command = format!("/bin/bash {}", shell_quote(&start_script),);
 
     let stopped = stop_stray_runtimes(
         &tunnel_client,

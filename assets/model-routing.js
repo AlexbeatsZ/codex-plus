@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 25;
+  const VERSION = 27;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -64,12 +64,90 @@
     return clone;
   }
 
+  // Only unmodified app-server results may establish native readiness. React
+  // queries and the editor catalog can both contain stale or synthetic rows.
+  const nativeLists = new WeakMap();
+  const probes = new WeakMap();
+  let retryTimer = null;
+  let retryDelay = 1000;
+  let loadSequence = 0;
+  const localClient = () => clientsByHost.get("local");
+  const managed = model => model?.nativeProviderId === "openai";
+  function available(model, client = localClient()) {
+    return !managed(model) || nativeLists.get(client)?.has(model.routeId) === true;
+  }
+  function pendingModels() {
+    return state.catalog.filter(model => !available(model));
+  }
+  function scheduleRetry() {
+    if (retryTimer) window.clearTimeout(retryTimer);
+    retryTimer = null;
+    const client = localClient();
+    if (!client || !pendingModels().length) { retryDelay = 1000; return; }
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      if (client === localClient()) void probeNative(client);
+    }, retryDelay);
+    retryDelay = Math.min(15000, retryDelay * 2);
+  }
+
+  function probeNative(client) {
+    if (probes.has(client)) return probes.get(client);
+    const task = (async () => {
+      const rows = new Map(), seen = new Set();
+      let cursor = null;
+      try {
+        do {
+          if (seen.has(cursor) || seen.size >= 50) throw Error("模型目录分页无效");
+          seen.add(cursor);
+          const params = { includeHidden: true, cursor, limit: 100 };
+          const original = clientOriginals.get(client);
+          const page = await original.call(client, "model/list", params, { priority: "background", timeoutMs: 8000 });
+          if (!Array.isArray(page?.data)) throw Error("模型目录格式无效");
+          rememberOfficialModels(page.data);
+          for (const row of page.data) {
+            const id = row?.model || row?.id;
+            if (typeof id === "string" && id.startsWith("cp-")) rows.set(id, { ...row });
+          }
+          cursor = page.nextCursor;
+        } while (cursor != null);
+        nativeLists.set(client, rows);
+      } catch {
+        nativeLists.delete(client);
+        diagnostic("native-model-probe-failed");
+      }
+      if (client === localClient()) {
+        state.modelProbe = nativeLists.has(client);
+        refreshNativeModelQueries();
+        scheduleRetry();
+        window.__codexPlusApi?.updateModelStatus?.();
+      }
+      return nativeLists.has(client);
+    })().finally(() => probes.delete(client));
+    probes.set(client, task);
+    return task;
+  }
+
+  async function requireNative(client, id) {
+    if (typeof id !== "string" || !id.startsWith("cp-")) return;
+    await loadCatalog();
+    const model = state.byRoute.get(id);
+    if (!model) throw Error("该 API 模型已删除、隐藏或停用，请重新选择模型");
+    if (!managed(model)) return;
+    await probeNative(client);
+    if (!state.byRoute.has(id) || !available(model, client)) {
+      throw Error("Codex 尚未加载该模型的能力信息，消息未发送。目录同步完成后可在原任务重试。");
+    }
+  }
+
   function refreshNativeModelQueries() {
     if (!queryClient?.getQueryCache || !queryClient?.setQueryData) return 0;
     let count = 0;
     for (const query of queryClient.getQueryCache().getAll()) {
       const key = query?.queryKey;
       if (!Array.isArray(key) || key[0] !== "models" || key[1] !== "list") continue;
+      if (typeof key[2] === "string" && key[2] !== "local") continue;
+      if (key.some(part => part?.modelProvider && part.modelProvider !== "openai")) continue;
       queryClient.setQueryData(key, (current) => patchModelResult(cloneModelContainer(current)));
       count += 1;
     }
@@ -78,15 +156,45 @@
     return count;
   }
 
-  async function loadCatalog(force = false) {
-    if (state.loaded && !force) return state.catalog;
-    const result = await invoke("/api-providers/catalog", {});
+  let pendingCatalog;
+  function loadCatalog(force = false) {
+    if (!force && pendingCatalog) return pendingCatalog;
+    if (!force && state.loaded) return Promise.resolve(state.catalog);
+    const task = fetchCatalog().finally(() => {
+      if (pendingCatalog === task) pendingCatalog = null;
+    });
+    pendingCatalog = task;
+    return task;
+  }
+
+  async function fetchCatalog() {
+    const sequence = ++loadSequence;
+    let result;
+    try {
+      result = await invoke("/api-providers/catalog", {});
+    } catch (error) {
+      if (sequence !== loadSequence) return state.catalog;
+      state.loaded = false;
+      state.catalog = [];
+      state.byRoute.clear();
+      refreshNativeModelQueries();
+      scheduleRetry();
+      throw error;
+    }
+    if (sequence !== loadSequence) return state.catalog;
     state.catalog = Array.isArray(result?.models) ? result.models : [];
     state.byRoute = new Map(state.catalog.map((model) => [String(model.routeId || ""), model]));
     state.loaded = true;
     window.__codexPlusQuotaRouting?.refreshCatalog?.();
     diagnostic("catalog-loaded", { count: state.catalog.length });
-    refreshNativeModelQueries();
+    if (localClient() && state.catalog.some(managed)) {
+      retryDelay = 1000;
+      await probeNative(localClient());
+    } else {
+      refreshNativeModelQueries();
+      scheduleRetry();
+      window.__codexPlusApi?.updateModelStatus?.();
+    }
     return state.catalog;
   }
 
@@ -155,6 +263,13 @@
     };
   }
 
+  // Older app-server caches can still expose hyphenated release names.
+  function officialLabel(name) {
+    if (typeof name !== "string" || !/^gpt[- ]\d+(?:\.\d+)*(?:[- ][a-z]+)*$/i.test(name)) return name;
+    const [, version, ...words] = name.split(/[- ]/);
+    return [`GPT-${version}`, ...words.map(word => word[0].toUpperCase() + word.slice(1).toLowerCase())].join(" ");
+  }
+
   function rememberOfficialModels(array) {
     if (!Array.isArray(array)) return;
     for (const item of array) {
@@ -163,7 +278,10 @@
       if (!id || /^cp-/.test(id) || state.byRoute.has(id)) continue;
       state.officialModels.add(id);
       const name = String(item.displayName || "").trim();
-      if (name) state.officialNames.set(name, id);
+      if (name) {
+        state.officialNames.set(name, id);
+        state.officialNames.set(officialLabel(name), id);
+      }
     }
   }
 
@@ -173,12 +291,14 @@
     if (!looksLikeModels) return false;
     rememberOfficialModels(array);
     // Replace our descriptors so aliases, visibility and deletions reach cached lists.
-    const official = array.filter((item) => !/^cp-/.test(String(item.model || item.id || "")));
-    const native = new Map(array.map(item => [String(item.model || item.id || ""), item]));
-    const api = state.catalog.map(model => {
-      const original = native.get(model.routeId);
-      if (model.nativeProviderId !== "openai" || !original) return descriptor(model);
-      return { ...original, displayName: model.providerId === "chatgpt-subscription" ? model.displayName : `${model.providerName || "API"} · ${model.displayName}`, description: `${model.providerName || "API"} · ${model.modelId}` };
+    const official = array.filter((item) => !/^cp-/.test(String(item.model || item.id || ""))).map(item => {
+      const displayName = officialLabel(item.displayName);
+      return displayName === item.displayName ? item : { ...item, displayName };
+    });
+    const native = nativeLists.get(localClient());
+    const api = state.catalog.filter(model => available(model)).map(model => {
+      if (!managed(model)) return descriptor(model);
+      return { ...native.get(model.routeId), hidden: false, displayName: model.displayName, description: `${model.providerName || "API"} · ${model.modelId}` };
     });
     array.splice(0, array.length, ...official, ...api);
     return true;
@@ -186,8 +306,11 @@
 
   function patchStringArray(array) {
     if (!Array.isArray(array) || !array.every((item) => typeof item === "string")) return false;
-    let changed = false;
+    const filtered = array.filter(id => !id.startsWith("cp-"));
+    let changed = filtered.length !== array.length;
+    if (changed) array.splice(0, array.length, ...filtered);
     for (const model of state.catalog) {
+      if (!available(model)) continue;
       if (!array.includes(model.routeId)) { array.push(model.routeId); changed = true; }
     }
     return changed;
@@ -197,11 +320,11 @@
     if (!value || typeof value !== "object") return value;
     const candidates = [
       { value: value.models, allowEmpty: true },
-      { value: value.data },
+      { value: value.data, allowEmpty: true },
       { value: value.result },
-      { value: value.result?.data },
+      { value: value.result?.data, allowEmpty: true },
       { value: value.result?.models, allowEmpty: true },
-      { value: value.message?.result?.data },
+      { value: value.message?.result?.data, allowEmpty: true },
       { value: value.message?.result?.models, allowEmpty: true },
     ];
     for (const candidate of candidates) {
@@ -344,6 +467,7 @@
     if (!idle) throw new Error("任务仍在运行，不能切换 provider");
     if (!threadId) throw new Error("缺少任务 ID");
     if (currentProvider === targetProvider) return { status: "ok", inPlace: true };
+    await requireNative(client, targetModel);
     if (ask && !confirmProviderFork(currentProvider, targetProvider)) {
       restoreSelection(currentModel, currentProvider);
       diagnostic("provider-fork-cancelled", { currentProvider, targetProvider });
@@ -446,6 +570,7 @@
     const desiredModel = turnModel(operation?.request || {}) || staged?.model || "";
     const targetProvider = providerForModel(desiredModel);
     if (!desiredModel || !targetProvider) return original.call(manager, threadId, operation, ...args);
+    await requireNative(client, desiredModel);
     const rawRequest = clientOriginals.get(client);
     const read = await rawRequest.call(client, "thread/read", { threadId, includeTurns: false });
     rememberThread(read);
@@ -488,12 +613,24 @@
   function installRequestClient(client) {
     if (!isRequestClient(client) || clientOriginals.has(client)) return false;
     const originalEnqueue = client.enqueueRequest;
-    const rawRequest = function (method, params, options) {
+    const rawRequest = function (method, params, options = {}) {
       return originalEnqueue.call(this, method, params, options);
     };
     clientOriginals.set(client, rawRequest);
-    client.enqueueRequest = async function (method, params, options, dispatch, trace) {
+    const selections = new Map();
+    client.enqueueRequest = async function (method, params, options, ...rest) {
       const normalizedMethod = String(method || "");
+      const explicit = turnModel(params || {});
+      const thread = params?.threadId || params?.thread_id;
+      if (["thread/start", "thread/fork", "thread/settings/update", "turn/start"].includes(normalizedMethod)) {
+        // Only check inherited settings from this client and this thread.
+        // Do not fill in missing request fields or reuse a global selection.
+        const id = explicit || (normalizedMethod === "turn/start" && selections.get(thread));
+        if (typeof id === "string" && id.startsWith("cp-")) {
+          await requireNative(this, id);
+          if (normalizedMethod === "thread/start") params = { ...params, allowProviderModelFallback: false };
+        }
+      }
       if (normalizedMethod === "thread/settings/update" && await stageModelChange(this, rawRequest, params || {})) return {};
       const nextParams = await prepareRequest(this, rawRequest, normalizedMethod, params || {});
       if (["thread/start", "thread/resume", "thread/fork", "turn/start"].includes(normalizedMethod)) {
@@ -505,17 +642,40 @@
           transport: "enqueueRequest",
         });
       }
-      const result = await originalEnqueue.call(this, method, nextParams, options, dispatch, trace);
+      const result = await originalEnqueue.call(this, method, nextParams, options, ...rest);
       if (normalizedMethod === "turn/start" && state.pendingOfficialModel && turnModel(nextParams) === state.pendingOfficialModel) {
         state.pendingOfficialModel = "";
         state.selectedProvider = "";
       }
       rememberThreadResult(normalizedMethod, nextParams, result);
-      if (normalizedMethod === "list-models" || normalizedMethod === "model/list") return patchModelResult(result);
+      if (["thread/start", "thread/fork", "thread/resume", "thread/settings/update", "turn/start"].includes(normalizedMethod)) {
+        const key = result?.thread?.id || thread;
+        const model = explicit || result?.model || result?.thread?.model;
+        if (key && model) {
+          if (managed(state.byRoute.get(model))) selections.set(key, model);
+          else selections.delete(key);
+        }
+      }
+      if (normalizedMethod === "thread/unsubscribe") selections.delete(thread);
+      if ((normalizedMethod === "list-models" || normalizedMethod === "model/list") && this === localClient()
+          && (!params?.modelProvider || params.modelProvider === "openai")) {
+        if (!state.catalog.some(managed)) return patchModelResult(result);
+        await probeNative(this);
+        return patchModelResult(cloneModelContainer(result));
+      }
       return result;
     };
+    if (String(client.hostId || "local") === "local") {
+      state.modelProbe = false;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      retryTimer = null;
+    }
     activeRequestClient = client;
     clientsByHost.set(String(client.hostId || "local"), client);
+    if (client === localClient() && state.catalog.some(managed)) {
+      refreshNativeModelQueries();
+      scheduleRetry();
+    }
     state.requestClients += 1;
     diagnostic("app-server-client-installed", { count: state.requestClients });
     return true;
@@ -628,11 +788,15 @@
       try {
         await loadCatalog();
         if (!state.modelProbe) {
-          const models = await activeRequestClient.sendRequest("model/list", { includeHidden: true, cursor: null, limit: 100 }, { priority: "background", timeoutMs: 8000 });
-          if (!Array.isArray(models?.data)) throw new Error("model/list 返回格式不兼容");
-          rememberOfficialModels(models.data);
-          state.modelProbe = true;
-          diagnostic("model-probe-succeeded", { count: models.data.length });
+          if (state.catalog.some(managed)) {
+            if (!localClient() || retryTimer || !await probeNative(localClient())) return false;
+          } else {
+            const models = await activeRequestClient.sendRequest("model/list", { includeHidden: true, cursor: null, limit: 100 }, { priority: "background", timeoutMs: 8000 });
+            if (!Array.isArray(models?.data)) return false;
+            rememberOfficialModels(models.data);
+            state.modelProbe = true;
+          }
+          diagnostic("model-probe-succeeded");
         }
         await resolveNativeFork();
         refreshNativeModelQueries();
@@ -692,22 +856,29 @@
         if (!option) return;
         const value = String(option.getAttribute("data-value") || "").trim();
         const label = String(option.textContent || "").replace(/\s+/g, " ").trim();
-        const api = state.catalog.find((model) => value === model.routeId || label === String(model.displayName || "").trim() || label.startsWith(`${String(model.displayName || "").trim()} `));
-        if (api) setSelectedModel(api.routeId);
-        else {
-          const officialByLabel = state.officialNames.get(label) || [...state.officialNames].find(([name]) => label.startsWith(`${name} `))?.[1] || "";
-          const official = state.officialModels.has(value) || /^(gpt-|codex-|o[1-9](?:-|$))/i.test(value) ? value : officialByLabel;
-          if (official) setSelectedOfficialModel(official);
-        }
+        // IDs are authoritative. A label may also include a reasoning level,
+        // so match the longest release name (GPT-6 Sol before GPT-6).
+        if (state.byRoute.has(value)) return setSelectedModel(value);
+        if (state.officialModels.has(value) || /^(gpt-|codex-|o[1-9](?:-|$))/i.test(value)) return setSelectedOfficialModel(value);
+        const names = [...state.officialNames, ...state.catalog.filter(model => available(model))
+          .map(model => [String(model.displayName || "").trim(), model.routeId])];
+        const match = names.filter(([name]) => name && (label === name || label.startsWith(`${name} `)))
+          .sort(([a], [b]) => b.length - a.length)[0];
+        if (!match) return;
+        if (state.byRoute.has(match[1])) setSelectedModel(match[1]);
+        else setSelectedOfficialModel(match[1]);
       }, true);
       state.clickListenerInstalled = true;
     }
+    // Modern native-gateway builds can expose the request client without
+    // the legacy fork manager. Keep heartbeat discovery, avoid a 4 Hz loop.
+    const needsDiscovery = () => !localClient() || (!state.modelProbe && !retryTimer);
     return installAppServer().then((installed) => {
-      if (!installed && document.getElementById("root") && !installTimer) {
+      if (!installed && needsDiscovery() && document.getElementById("root") && !installTimer) {
         let attempts = 0;
         installTimer = setInterval(() => {
           attempts += 1;
-          void installAppServer().then((ok) => { if (ok || attempts >= 40) { clearInterval(installTimer); installTimer = null; } });
+          void installAppServer().then((ok) => { if (ok || !needsDiscovery() || attempts >= 40) { clearInterval(installTimer); installTimer = null; } });
         }, 250);
       }
       return installed;
@@ -725,6 +896,7 @@
     selectedModel,
     setSelectedModel,
     experimentalSwitchThread,
+    pendingModels,
     legacyThreads,
     migrateLegacyThread,
     installRequestClientForTest: installRequestClient,

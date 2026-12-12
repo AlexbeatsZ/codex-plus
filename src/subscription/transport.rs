@@ -87,7 +87,7 @@ pub(super) struct SseGuard {
     pub(super) committed: bool,
     pub(super) terminal: bool,
     pub(super) failure: Option<Value>,
-    pub(super) quota_update: Option<crate::accounts::Usage>,
+    pub(super) quota_updates: Vec<crate::accounts::Usage>,
 }
 impl SseGuard {
     pub(super) fn push(&mut self, bytes: &[u8]) {
@@ -105,7 +105,7 @@ impl SseGuard {
             if kind == "codex.rate_limits"
                 && let Some(usage) = quota::usage_event(&value)
             {
-                self.quota_update = Some(usage);
+                self.quota_updates.push(usage);
             }
             if matches!(kind, "response.failed" | "error") {
                 self.failure = Some(value);

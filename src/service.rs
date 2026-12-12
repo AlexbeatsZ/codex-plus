@@ -207,13 +207,16 @@ impl BridgeService {
 
     async fn api_save(&self, payload: Value) -> anyhow::Result<Value> {
         let request: SaveRequest = serde_json::from_value(payload).context("API 保存参数无效")?;
-        let providers = self.apis.save_external(request)?;
-        Ok(json!({"status":"ok", "providers":providers}))
+        let apis = self.apis.clone();
+        let (id, providers) =
+            tokio::task::spawn_blocking(move || apis.save_external(request)).await??;
+        Ok(json!({"status":"ok", "providerId":id, "providers":providers}))
     }
 
     async fn api_delete(&self, payload: Value) -> anyhow::Result<Value> {
         let id = required_provider_id(&payload)?;
-        let providers = self.apis.delete_external(&id)?;
+        let apis = self.apis.clone();
+        let providers = tokio::task::spawn_blocking(move || apis.delete_external(&id)).await??;
         Ok(json!({"status":"ok", "providers":providers}))
     }
 

@@ -49,6 +49,13 @@ impl SubscriptionApi {
         let now = unix_now();
         let mut bindings = self.affinity.lock().unwrap();
         bindings.retain(|_, b| now.saturating_sub(b.touched_at) < AFFINITY_TTL);
+        if let Some(previous) = bindings.get(key).filter(|b| b.record_id != id) {
+            crate::runtime::append_log(
+                &self.paths,
+                "subscription.affinity.changed",
+                json!({"from":previous.record_id.get(..10),"to":id.get(..10)}),
+            );
+        }
         bindings.insert(
             key.into(),
             Binding {

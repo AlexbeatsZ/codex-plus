@@ -52,6 +52,12 @@ test("workspace operations read, search, patch, command, and Git state", async (
     assert.deepEqual(applied.paths, ["hello.txt"]);
     assert.equal((await operations.readText(workspace, "hello.txt", 1, 1)).text, "beta");
 
+    const parent = new WorkspaceRegistry([path.dirname(temporary.directory)]);
+    const nested = new LocalOperations(parent);
+    const cwd = path.basename(temporary.directory);
+    assert.match(await nested.gitStatus(parent.workspaces[0].id, cwd), /hello\.txt/);
+    assert.equal((await nested.gitDiff(parent.workspaces[0].id, false, undefined, cwd)).diff, "");
+    await assert.rejects(nested.gitStatus(parent.workspaces[0].id, ".."));
     const status = await operations.gitStatus(workspace);
     assert.match(status, /hello\.txt/);
   } finally {

@@ -199,6 +199,7 @@ test("native gateway keeps API and subscription changes on the same openai threa
   const calls = [];
   const client = { hostId: "local", requestPromises: new Map(), async enqueueRequest(method, params) {
     calls.push({ method, params });
+    if (method === "model/list") return { data: models.map(m => ({ model: m.routeId })) };
     if (method === "thread/read") return { thread: { id: "source", modelProvider: "openai", status: { type: "idle" } } };
     return {};
   }, sendRequest(...args) { return this.enqueueRequest(...args); } };
@@ -224,6 +225,7 @@ test("explicit legacy migration uses the native history fork and verifies its pr
   const calls = [];
   const client = { hostId: "local", requestPromises: new Map(), async enqueueRequest(method, params) {
     calls.push({ method, params });
+    if (method === "model/list") return { data: models.map(m => ({ model: m.routeId })) };
     if (method === "thread/list") return { data: [{ id: "source", modelProvider: "codex-plus-api" }], nextCursor: null };
     if (method === "thread/read") return { thread: { id: params.threadId, model: "cp-api-other", modelProvider: params.threadId === "source" ? "codex-plus-api" : "openai", status: { type: "idle" } } };
     return {};

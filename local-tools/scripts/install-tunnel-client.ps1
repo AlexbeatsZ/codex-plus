@@ -5,20 +5,21 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $projectRoot ".tools\tunnel-client"
 $clientPath = Join-Path $installRoot "tunnel-client.exe"
+$manifestPath = Join-Path $installRoot "windows-no-console.json"
+$runtimeVersion = "0.0.13-no-console.1"
 
-if (Test-Path -LiteralPath $clientPath -PathType Leaf) {
-    & $clientPath -v
-    exit $LASTEXITCODE
+if ((Test-Path -LiteralPath $clientPath -PathType Leaf) -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+    $installed = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    if ($installed.windowsNoConsole -eq $true -and $installed.version -eq $runtimeVersion) {
+        & $clientPath -v
+        exit $LASTEXITCODE
+    }
 }
 
 $architecture = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 $headers = @{ "User-Agent" = "codex-chat-local-tools" }
-$release = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/openai/tunnel-client/releases/latest"
-$assetName = "tunnel-client-$($release.tag_name)-windows-$architecture.zip"
-$asset = $release.assets | Where-Object { $_.name -eq $assetName } | Select-Object -First 1
-if (-not $asset) {
-    throw "The latest OpenAI tunnel-client release does not include $assetName."
-}
+$assetName = "tunnel-client-v$runtimeVersion-windows-$architecture.zip"
+$assetUrl = "https://github.com/AlexbeatsZ/codex-plus/releases/download/tunnel-client-v$runtimeVersion/$assetName"
 
 $agentsRoot = [IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) ".agents"))
 $temporaryRoot = [IO.Path]::GetFullPath((Join-Path $agentsRoot "codex-chat-local-tools-tunnel-install"))
@@ -31,8 +32,12 @@ $archivePath = Join-Path $temporaryRoot $assetName
 $expandedPath = Join-Path $temporaryRoot "expanded"
 
 try {
-    Invoke-WebRequest -Headers $headers -Uri $asset.browser_download_url -OutFile $archivePath
+    Invoke-WebRequest -Headers $headers -Uri $assetUrl -OutFile $archivePath
     Expand-Archive -LiteralPath $archivePath -DestinationPath $expandedPath
+    $downloadedManifest = Get-Content -LiteralPath (Join-Path $expandedPath "windows-no-console.json") -Raw | ConvertFrom-Json
+    if ($downloadedManifest.windowsNoConsole -ne $true -or $downloadedManifest.version -ne $runtimeVersion -or $downloadedManifest.architecture -ne $architecture) {
+        throw "The downloaded Tunnel runtime does not match the required console-free Windows build."
+    }
     New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
     Copy-Item -Path (Join-Path $expandedPath "*") -Destination $installRoot -Recurse -Force
 } finally {
