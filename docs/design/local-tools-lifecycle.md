@@ -72,6 +72,10 @@ Windows 回归测试在真实子进程中调用 `GetConsoleWindow()`，要求为
 - Tunnel profile 只保存 `env:CONTROL_PLANE_API_KEY` 引用。
 - `scripts/start-tunnel-mcp.ps1` 在启动 Node MCP 前清除 `CONTROL_PLANE_API_KEY`、`OPENAI_API_KEY` 与 tunnel 专用 `HTTPS_PROXY`，防止 MCP 子进程继承凭据或改变用户命令的网络行为。
 
+## Windows 会话管理
+
+2026-12-12 在 OMEN 和 ROG 重建托管连接时，系统中的 tmux.exe 实际调用 psmux。它能通过版本探测，创建会话却返回 no server running，导致启动器没有启动新 runtime。组件 `0.0.13-no-console.2` 保留上述两层无控制台处理，并在 Windows 上让 `TmuxAvailable` 直接返回 false，使用原生进程管理。安装和更新仅涉及项目内的 Windows 组件，保持用户 PATH、其他 tmux 会话及 Tunnel 凭据不变。复用补丁时重新核对上游版本、进程管理和子进程继承规则。
+
 ## 工作区边界
 
 托管 MCP 从用户主目录启动，Mac 使用 `$HOME`，Windows 使用 `%USERPROFILE%`。SSH 路由的三个预设工作区也指向目标主目录。文件工具由此可读写主目录内的文件。主目录发起的默认递归扫描跳过点文件、Library 和 AppData，这只减少误扫，显式路径仍可访问。命令沿用用户权限。项目任务应先读取嵌套指令，给命令和 Git 工具指定相对工作目录。独立 stdio 可继续通过 `--root` 限定工作区。复用到其他项目时重新审查主目录授权和预设路径。

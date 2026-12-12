@@ -61,7 +61,7 @@
 +func configureStdioCommand(*exec.Cmd) {}
 --- /dev/null
 +++ b/pkg/codexplugin/session/no_console_windows_test.go
-@@ -0,0 +1,18 @@
+@@ -0,0 +1,24 @@
 +//go:build windows
 +
 +package session
@@ -70,6 +70,12 @@
 +	"os/exec"
 +	"testing"
 +)
++
++func TestWindowsRuntimeUsesNativeProcess(t *testing.T) {
++	if ok, err := TmuxAvailable(Runtime{}); ok || err != nil {
++		t.Fatalf("unexpected Windows tmux probe: %v %v", ok, err)
++	}
++}
 +
 +func TestWindowsChildHasNoConsole(t *testing.T) {
 +	script := `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; if ([ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { throw 'Background child owns a console window' }; Write-Output 'no-console'`
@@ -101,3 +107,25 @@
 +		t.Fatalf("background child acquired a console: %v: %s", err, output)
 +	}
 +}
+--- a/pkg/codexplugin/session/session.go
++++ b/pkg/codexplugin/session/session.go
+@@ -14,6 +14,7 @@
+ 	"os/exec"
+ 	"path/filepath"
+ 	"regexp"
++	"runtime"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -448,6 +449,11 @@
+ }
+ 
+ func TmuxAvailable(rt Runtime) (bool, error) {
++	// Windows tmux shims can pass -V but fail session startup. Use the
++	// native background process path with our no-console flags.
++	if runtime.GOOS == "windows" {
++		return false, nil
++	}
+ 	result, err := rt.Run([]string{"tmux", "-V"}, nil)
+ 	if err != nil {
+ 		var execErr *exec.Error
