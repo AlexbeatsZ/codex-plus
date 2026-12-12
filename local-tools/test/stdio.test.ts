@@ -106,7 +106,11 @@ test("managed tunnel defaults to the user home rather than the installation dire
   const { homedir } = await import("node:os");
   const win = process.platform === "win32";
   const transport = new StdioClientTransport({
-    command: win ? "powershell.exe" : "/bin/bash",
+    command: win ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "/bin/bash",
+    // The SDK's allowlist omits Windows shell/module lookup variables.
+    env: win ? Object.fromEntries(Object.entries(process.env).filter(
+      ([name]) => ["path", "pathext", "psmodulepath", "comspec"].includes(name.toLowerCase())
+    )) : undefined,
     args: win ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.resolve("scripts/start-tunnel-mcp.ps1")] : [path.resolve("scripts/start-tunnel-mcp.sh")],
     stderr: "pipe",
   });
