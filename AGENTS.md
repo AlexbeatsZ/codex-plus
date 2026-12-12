@@ -35,7 +35,7 @@
 - 0.3.14 已完成三端文件部署及 GitHub Release 上传（2026-11-14）：Mac 为 0.3.14（源码 c556598），ROG 为 0.3.14-rog（61699a0），OMEN 为 0.3.14-omen（efed103）。OMEN 同步了 `local-tools/src/desktop-mcp.ts`、`local-tools/scripts/desktop-helper.mjs` 及对应 dist 产物，兼容旧固定标记和新版端点令牌。OMEN 原有 13 处修改保留，新增的两个客户端源码差异对应本次文件部署。各端固定入口来源以 `.codex-plus/release.json` 为准，当前会话保留。
 - 0.3.13 及以前的逐版本历史见 `docs/log/`，以及 git 历史中 0.3.14 之前的 AGENTS.md。
 
-- 2026-12-06 Windows Tunnel 隐藏控制台修复：项目固定构建 OpenAI 0.0.13 的 `no-console.1` 组件，覆盖 managed runtime 与 stdio MCP 两层进程创建；安装脚本不能换回官方未补丁二进制。构建入口 `local-tools/scripts/build-windows-tunnel-client.py`，详见 `docs/design/local-tools-lifecycle.md`。组件 Release `tunnel-client-v0.0.13-no-console.1` 已发布，OMEN 实际下载全新/重复安装通过；两层原生无控制台测试、真实 Tunnel 命令与桌面无命令行窗口验收通过，当前 runtime 已加载补丁；launcher 的持续重连尚未实现。
+- 2026-12-12 Windows Tunnel 固定构建 0.0.13 的 `no-console.2` 组件，保留两层隐藏控制台并固定原生 process 模式。两台 Windows 的 tmux.exe 指向 psmux，旧版探测成功但创建会话失败。构建入口 `local-tools/scripts/build-windows-tunnel-client.py`，详见 `docs/design/local-tools-lifecycle.md`。启动器仅在启动时检查连接，持续重连尚未实现。
 
 ## 环境
 

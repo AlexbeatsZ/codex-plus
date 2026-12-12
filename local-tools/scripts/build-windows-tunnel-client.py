@@ -16,7 +16,7 @@ import zipfile
 
 
 UPSTREAM_REVISION = "4b5267f823be0b046bb883aacb51603cfde3a0ea"
-BUILD_VERSION = "0.0.13-no-console.1"
+BUILD_VERSION = "0.0.13-no-console.2"
 ROOT = Path(__file__).resolve().parents[1]
 
 
