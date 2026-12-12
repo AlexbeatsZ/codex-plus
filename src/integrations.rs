@@ -58,7 +58,7 @@ impl ApiIntegrations {
     pub fn catalog_checked(&self) -> anyhow::Result<Vec<CatalogModel>> {
         let mut catalog = ProviderStore::load(&self.paths)?.catalog();
         catalog.extend(SubscriptionConfig::load(&self.paths)?.catalog());
-        self.mark_native(&mut catalog);
+        self.prepare_catalog(&mut catalog);
         Ok(catalog)
     }
 
@@ -76,20 +76,27 @@ impl ApiIntegrations {
             Ok(config) => catalog.extend(config.catalog()),
             Err(error) => failures.push(format!("{error:#}")),
         }
-        self.mark_native(&mut catalog);
+        self.prepare_catalog(&mut catalog);
         report_catalog_failures(&self.paths, failures);
         catalog
     }
 
-    fn mark_native(&self, catalog: &mut [CatalogModel]) {
-        if crate::native_gateway::Settings::load(&self.paths)
+    fn prepare_catalog(&self, catalog: &mut [CatalogModel]) {
+        let native = crate::native_gateway::Settings::load(&self.paths)
             .ok()
             .flatten()
-            .is_some()
-        {
-            for model in catalog {
+            .is_some();
+        for model in catalog {
+            if native {
                 model.native_provider_id = "openai".into();
             }
+            let source = if model.provider_id == SUBSCRIPTION_ID {
+                "Codex"
+            } else {
+                &model.provider_name
+            };
+            let name = crate::providers::model_label(&model.display_name);
+            model.display_name = format!("{source}/{name}");
         }
     }
 
@@ -102,7 +109,7 @@ impl ApiIntegrations {
             .map(|(p, m)| ModelRoute::External(p, m))
             .ok_or_else(|| anyhow::anyhow!("unknown or disabled API model route"))
     }
-    pub fn save_external(&self, request: SaveRequest) -> anyhow::Result<Vec<Value>> {
+    pub fn save_external(&self, request: SaveRequest) -> anyhow::Result<(String, Vec<Value>)> {
         if request.id.as_deref() == Some(SUBSCRIPTION_ID) {
             bail!("固定订阅 API 不接受外部 URL 或 Key");
         }
@@ -132,10 +139,8 @@ impl ApiIntegrations {
                 );
             }
         }
-        let mut store = ProviderStore::load(&self.paths)?;
-        store.upsert(request)?;
-        store.save(&self.paths)?;
-        self.list()
+        let (id, _) = ProviderStore::save_provider(&self.paths, request)?;
+        Ok((id, self.list()?))
     }
     pub async fn discover_external(&self, request: DiscoverRequest) -> anyhow::Result<Value> {
         let store = ProviderStore::load(&self.paths)?;
@@ -156,13 +161,7 @@ impl ApiIntegrations {
         if id == SUBSCRIPTION_ID {
             bail!("固定订阅 API 只能停用，不能删除");
         }
-        let mut store = ProviderStore::load(&self.paths)?;
-        let before = store.providers.len();
-        store.providers.retain(|p| p.id != id);
-        if before == store.providers.len() {
-            bail!("API 配置不存在");
-        }
-        store.save(&self.paths)?;
+        ProviderStore::delete_provider(&self.paths, id)?;
         self.list()
     }
 }
@@ -268,11 +267,12 @@ mod tests {
         assert!(error.to_string().contains("odd（上下文窗口）"));
         assert!(!apis.paths.providers_path().exists());
         // Hidden models need nothing; declared ones are accepted and marked for the editor.
-        let listed = save(
+        let (id, listed) = save(
             "responses",
             json!([{"modelId":"known","visible":true,"toolMode":"deferred"},{"modelId":"odd","visible":false}]),
         )
         .unwrap();
+        assert_eq!(listed[1]["id"], id);
         assert_eq!(listed[1]["models"][0]["matched"], true);
         assert_eq!(listed[1]["models"][1]["matched"], false);
         assert_eq!(listed[1]["models"][0]["toolMode"], "deferred");

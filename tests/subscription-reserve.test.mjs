@@ -235,8 +235,8 @@ test("external API edits save automatically once required fields are filled", as
     if (path === "/api-providers/save") {
       saves.push(structuredClone(payload));
       const id = payload.id || "p1";
-      providers = [{ id, name: payload.name, baseUrl: payload.baseUrl, protocol: payload.protocol, enabled: payload.enabled, hasApiKey: true, models: [] }];
-      return { status: "ok", providers };
+      providers = [{ id: "concurrent", name: "Other" }, { id, name: payload.name, baseUrl: payload.baseUrl, protocol: payload.protocol, enabled: payload.enabled, hasApiKey: true, models: [] }];
+      return { status: "ok", providerId: id, providers };
     }
     return { status: "ok", models: [] };
   };
@@ -294,4 +294,21 @@ test("automatic pool ranks weekly quotas, previews new sessions and keeps exhaus
     assert.match(exhausted.dom.window.document.querySelector('[data-sub-routing="b"]').textContent, /额度耗尽，恢复后继续参与/);
     assert.ok(exhausted.dom.window.document.querySelector('[data-sub-temp-toggle="b"]').textContent.includes("恢复自动"));
   } finally { exhausted.dom.window.close(); }
+});
+
+test("short reserve excludes a weekly-only account from the next-session preview", async () => {
+  const week = { used_percent: 12, limit_window_seconds: 604800, reset_at: Math.floor(Date.now()/1000) + 86400 };
+  const { dom, set } = await setup({}, [], {
+    a: { rate_limit: { primary_window: week } },
+    b: { rate_limit: { primary_window: week } },
+  });
+  try {
+    const next = () => dom.window.document.querySelector("[data-sub-next]").textContent;
+    assert.match(next(), /a@example.test/);
+    set("a", "shortTermPercent", "50");
+    assert.match(next(), /b@example.test/);
+    assert.match(dom.window.document.querySelector('[data-sub-routing="a"]').textContent, /额度待确认/);
+    set("a", "shortTermPercent", "");
+    assert.match(next(), /a@example.test/);
+  } finally { dom.window.close(); }
 });

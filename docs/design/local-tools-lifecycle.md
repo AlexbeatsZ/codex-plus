@@ -13,12 +13,8 @@ OpenAI `tunnel-client` 作为本机 sidecar，把 OpenAI 托管 Tunnel 的请求
 - `windows_*` / `mac_*` 语义路由和双向 SSH 仍作为协议层保证：无论用户只启用其中一个连接器，还是以后显式改回共享 Tunnel，请求都能到达指定主机，不能把“当前 runtime 所在机器”等同于“用户想操作的机器”。
 - MCP 0.3.0 为主要 workspace/file/Git/command 操作同时注册 `windows_*` 与 `mac_*` 工具。模型根据用户语义直接选择目标机器，不增加机器选择 UI。
 - 若工具目标就是当前 runtime 所在主机，直接复用 `LocalOperations`；若目标是另一台主机，则通过 OpenSSH `BatchMode=yes` 把 JSON 请求从 stdin 转发到对端 `dist/host-rpc.js`。对端仍复用相同的 `WorkspaceRegistry` 与 `LocalOperations`，所以路径边界、patch 检查、命令超时和输出限制不因 SSH 转发而改变。
-- `machine_info` 仅用于目标不清楚时查看两台主机及当前 runtime。旧的无前缀工具继续保留兼容性，但它们只作用于实际接到请求的 runtime；只要机器身份会影响结果，就必须使用 `windows_*` / `mac_*`。
-- 默认 SSH 地址与工作区根可分别用 `CODEX_PLUS_WINDOWS_SSH_TARGET`、`CODEX_PLUS_WINDOWS_WORKSPACE_ROOT`、`CODEX_PLUS_MAC_SSH_TARGET`、`CODEX_PLUS_MAC_WORKSPACE_ROOT` 覆盖，不需要重新编译。
-- local-tools 0.3.1 起 Mac 默认根为 `/Users/meta/Developer/codex-plus`。迁移必须先停止对应 MCP runtime，再更新入口/profile 与跨机路由，重建后用真实 `mac_workspace_info` / `mac_run_command` 验证物理目录；当前 Codex/launcher 的正常退出与重启另行协调。
-- local-tools 0.3.2 起 OMEN 默认根为 `C:/Users/Meta/source/repos/codex-plus`，对应 history MCP 为 `source/repos/agent-bridge`。ROG 保持其当前物理根，须等 ROG 自己完成迁移后单独切换；不能因一台 Windows 迁移而批量改两台。
-
-- local-tools 0.3.3 起 ROG 默认根也为 `C:/Users/Meta/source/repos/codex-plus`。ROG 迁移在用户授权关闭后实施；物理迁移、登录启动入口与实际 runtime 必须一起切换，旧根不保留兼容链接。
+- 通过 `machine_info` 确认接入点后，用 `mac_*`、`omen_*` 或 `rog_*` 指定目标。0.3.4 将对端源码目录 `CODEX_PLUS_{MAC,OMEN,ROG}_INSTALL_ROOT` 与工作目录 `_WORKSPACE_ROOT` 分开，SSH 地址与回退地址保持独立。现有自定义安装须显式配置安装目录。
+- 本地托管命令仅传 wrapper 路径。旧 profile 需停止对应 alias 后用 `codex-plus --ensure-local-tools` 重新连接，并验证工作区和实际命令目录。该参数在启动桌面和获取启动器锁之前返回。
 
 这一层使两个独立连接器都成为对称 gateway：显式目标工具始终路由到正确主机；即使某台机器暂时离线，另一台在线主机仍可通过 SSH 代为执行。
 
@@ -40,6 +36,16 @@ MCP 同时提供只读 Codex 上下文桥接：Node MCP 进程启动时读取本
 - 0.3.17 起从源头关闭它：`runtimes connect` 的进程环境带 `TUNNEL_CLIENT_CODEX_APP_SERVER_CMD=codex-plus-disabled-codex-bridge`（并清除 `_ARGS`）。2026-11-19 三端 `processes.yaml` 均为 `mode: process`，`run` 直接继承 connect 的环境（早先记录的 tmux 模式已不适用）；实测该命令无法解析时桥保持不可用、不重试、不再产生 codex 子进程。已 ready 的 runtime 若其进程树中仍有 `codex app-server`，先 `runtimes stop <alias>` 再结束整棵子树（Windows 下 Scoop shim 还会再拉起真正的 codex.exe 作为孙进程），然后由 `connect` 重建；日志 `local_tools.runtime.ready` 记 `codexBridgeStopped`。
 - MCP 启动在后台进行，失败只写入仓库 `.codex-plus/codex-plus.log`，不阻止也不延迟账户、broker 或 Codex 注入功能。
 - `run_command` 超时必须终止整个子进程树并在短暂宽限期后强制关闭继承管道；不能只杀 shell 父进程后继续等待 `close`，否则 Tunnel health/ready 仍为 200 时 stdio 也可能永久阻塞。
+
+### Windows 控制台窗口
+
+所有后台链路必须在创建进程时禁止控制台窗口，包括 launcher → Tunnel manager → Tunnel runtime → MCP PowerShell → Node，以及工具执行的子进程。只给 launcher 的直接子进程设置 `CREATE_NO_WINDOW` 不会覆盖后续进程创建。`-WindowStyle Hidden` 也不能保证窗口创建前没有闪烁。
+
+OpenAI `tunnel-client` 0.0.13（源码 `4b5267f823be0b046bb883aacb51603cfde3a0ea`）的 Windows `configureDetachedProcess` 是空函数，stdio MCP 启动也没有设置 Windows 创建标志。项目使用同一官方版本的最小补丁构建 `0.0.13-no-console.1`：仅为这两条启动路径设置 `CREATE_NO_WINDOW` 与 `HideWindow`，非 Windows 行为保持原样。补丁保存在 `local-tools/patches/tunnel-client-windows-no-console.patch`；`local-tools/scripts/build-windows-tunnel-client.py --output <临时目录> --with-tests` 从固定官方源码构建运行文件与 Windows 原生回归测试。Windows 安装脚本下载项目 Release 中的这份组件，并通过组件清单识别，避免重新装回会创建控制台的官方原始包。
+
+Windows 回归测试在真实子进程中调用 `GetConsoleWindow()`，要求为零；两层启动分别验证。部署后还要经过真实 Tunnel 工具调用，并确认桌面没有新增的 ConsoleWindowClass/CASCADIA_HOSTING_WINDOW_CLASS 窗口。不得通过关闭所有 PowerShell/Node 进程清理窗口，其他组件可能使用同一运行时。
+
+2026-12-06 OMEN 故障记录：2026-12-05 21:20:19 America/Los_Angeles，MCP PowerShell 以 `0xffffffff` 退出，Tunnel 随后因 stdio 子进程退出而停止。用户指出可能关闭过显式命令行窗口；退出日志与该场景相容，但没有证据唯一确定最初触发者。launcher 当前只在启动时 ensure runtime，尚无持续重连；控制台修复不等于补上持续恢复。
 
 ## 组件发现
 
@@ -68,9 +74,7 @@ MCP 同时提供只读 Codex 上下文桥接：Node MCP 进程启动时读取本
 
 ## 工作区边界
 
-合并部署默认把 `codex-plus` 仓库根目录作为 MCP 的唯一 workspace root；这使本地工具能同时维护启动器和内嵌 `local-tools`，同时不会自动扩大到整个 `Workspaces` 或用户目录。
-
-跨机器工具也只把对端 `codex-plus` 根注册为 workspace。`run_command` 与本地版本一样，shell 虽从 workspace 内启动但仍拥有目标用户权限；需要修改 workspace 外的系统配置时必须继续遵守目标机 `AGENTS.md` 权限规则。Windows 命令由 PowerShell 执行，Mac 命令由 Bash 执行。
+托管 MCP 从用户主目录启动，Mac 使用 `$HOME`，Windows 使用 `%USERPROFILE%`。SSH 路由的三个预设工作区也指向目标主目录。文件工具由此可读写主目录内的文件。主目录发起的默认递归扫描跳过点文件、Library 和 AppData，这只减少误扫，显式路径仍可访问。命令沿用用户权限。项目任务应先读取嵌套指令，给命令和 Git 工具指定相对工作目录。独立 stdio 可继续通过 `--root` 限定工作区。复用到其他项目时重新审查主目录授权和预设路径。
 
 ## 发布与回退
 

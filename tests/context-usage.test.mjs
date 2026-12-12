@@ -145,3 +145,54 @@ test("reinjection and tooltip removal dispose the old blocks and polling timers"
     dom.window.__codexPlusContextUsage.destroy();
   } finally { close(dom); }
 });
+
+test("258400 turns the ring itself red without opening a tooltip, and restores it when usage changes", () => {
+  const { dom, hook, panel, tick, timers } = fixture();
+  try {
+    const ring = dom.window.document.createElement("span");
+    ring.setAttribute("role", "img");
+    ring.setAttribute("aria-label", "上下文用量：13%");
+    ring.setAttribute("title", "original");
+    ring.innerHTML = '<svg><circle stroke="currentColor"></circle><circle stroke="currentColor"></circle></svg>';
+    ring.__reactFiber$test = panel.__reactFiber$test;
+    dom.window.document.body.append(ring);
+    hook.memoizedState = { ...usage(), modelContextWindow: 258400 };
+    panel.parentElement.remove(); // warning must not depend on hovering
+    dom.window.eval(script);
+    assert.ok(ring.hasAttribute("data-codex-plus-context-warning"));
+    assert.equal(dom.window.getComputedStyle(ring).color, "rgb(239, 68, 68)");
+    assert.match(ring.title, /默认回退/);
+    assert.match(ring.title, /Astra/);
+    assert.equal(ring.querySelectorAll("circle").length, 2);
+    hook.memoizedState = usage(); tick();
+    assert.equal(ring.hasAttribute("data-codex-plus-context-warning"), false);
+    assert.equal(ring.title, "original");
+    hook.memoizedState = { ...usage(), modelContextWindow: 258400 }; tick();
+    dom.window.__codexPlusContextUsage.destroy();
+    assert.equal(ring.hasAttribute("data-codex-plus-context-warning"), false);
+    assert.equal(ring.title, "original");
+    assert.equal(timers.size, 0);
+  } finally { close(dom); }
+});
+
+test("warning rings do not borrow another conversation's window or treat rounded nearby values as fallback", () => {
+  const { dom, panel, hook, tick } = fixture();
+  try {
+    const add = (fiber) => {
+      const ring = dom.window.document.createElement("span");
+      ring.setAttribute("role", "img"); ring.setAttribute("aria-label", "Context usage: 10%");
+      ring.innerHTML = '<svg><circle></circle></svg>';
+      ring.__reactFiber$test = fiber; dom.window.document.body.append(ring); return ring;
+    };
+    hook.memoizedState = { ...usage(), modelContextWindow: 258400 };
+    const affected = add(panel.__reactFiber$test);
+    const normal = add({ memoizedProps: { threadId: "other", hostId: "remote" }, memoizedState: { memoizedState: { ...usage(), modelContextWindow: 258000 } } });
+    const unknown = add({ memoizedProps: { threadId: "unknown" } });
+    dom.window.eval(script);
+    assert.ok(affected.hasAttribute("data-codex-plus-context-warning"));
+    assert.equal(normal.hasAttribute("data-codex-plus-context-warning"), false);
+    assert.equal(unknown.hasAttribute("data-codex-plus-context-warning"), false);
+    hook.memoizedState = null; tick();
+    assert.equal(affected.hasAttribute("data-codex-plus-context-warning"), false);
+  } finally { close(dom); }
+});

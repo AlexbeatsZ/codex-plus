@@ -25,6 +25,8 @@ const THREAD_ROUTES: &str = "native-thread-routes.json";
 const THREAD_ROUTE_TTL_SECS: u64 = 90 * 24 * 60 * 60;
 const THREAD_ROUTE_LIMIT: usize = 5000;
 
+pub(crate) mod client_metadata;
+
 #[cfg(test)]
 mod tests;
 
@@ -245,6 +247,34 @@ pub fn find_template<'a>(templates: &'a [Value], model_id: &str) -> Option<&'a V
         .or_else(|| templates.iter().find(|m| m["slug"] == bare))
 }
 
+// A name alone cannot establish a subscription model's capabilities.
+// A relay may have a vendor prefix, but a subscription needs the exact slug.
+fn native_metadata_ready(model: &Value) -> bool {
+    let Some(window) = model["context_window"].as_u64().filter(|w| *w > 0) else {
+        return false;
+    };
+    let percent = model["effective_context_window_percent"]
+        .as_u64()
+        .unwrap_or(95);
+    let effective = window.saturating_mul(percent) / 100;
+    (1..=100).contains(&percent)
+        && matches!(
+            model["tool_mode"].as_str(),
+            Some("code_mode_only" | "direct")
+        )
+        && (effective != 258400
+            || model["comp_hash"]
+                .as_str()
+                .is_some_and(|v| !v.trim().is_empty()))
+}
+
+pub(crate) fn subscription_template_ready(templates: &[Value], id: &str) -> bool {
+    templates
+        .iter()
+        .find(|m| m["slug"] == id)
+        .is_some_and(native_metadata_ready)
+}
+
 /// What the user must still declare before a route can be offered. Nothing is
 /// guessed: a matched official template supplies a model's window, the
 /// subscription backend is the official one, and Chat conversion can only
@@ -257,16 +287,15 @@ pub fn missing_configuration(
     window: Option<u64>,
     tool_mode: Option<ToolMode>,
 ) -> Vec<&'static str> {
-    let known = find_template(templates, model_id).is_some();
     if subscription {
-        return if known {
+        return if subscription_template_ready(templates, model_id) {
             Vec::new()
         } else {
             vec!["官方能力信息"]
         };
     }
     let mut missing = Vec::new();
-    if window.is_none() && !known {
+    if window.is_none() && find_template(templates, model_id).is_none() {
         missing.push("上下文窗口");
     }
     if tool_mode.is_none() && protocol != Some(ProviderProtocol::ChatCompletions) {
@@ -306,6 +335,11 @@ fn catalog_with(
     let mut templates = official.clone();
     merge_templates(paths, settings, &mut templates);
     let mut models = official;
+    for model in &mut models {
+        if let Some(name) = model["display_name"].as_str() {
+            model["display_name"] = json!(crate::providers::model_label(name));
+        }
+    }
     for route in apis.catalog() {
         let subscription = route.provider_id == crate::integrations::SUBSCRIPTION_ID;
         if !missing_configuration(
@@ -325,11 +359,7 @@ fn catalog_with(
         // capability below comes from the user or is switched off.
         let mut model = exact.unwrap_or(&templates[0]).clone();
         model["slug"] = json!(route.route_id);
-        model["display_name"] = if subscription {
-            json!(route.display_name)
-        } else {
-            json!(format!("{} · {}", route.provider_name, route.display_name))
-        };
+        model["display_name"] = json!(route.display_name);
         model["description"] = json!(format!("{} · {}", route.provider_name, route.model_id));
         model["visibility"] = json!("list");
         model["supported_in_api"] = json!(true);
@@ -370,6 +400,41 @@ fn catalog_with(
         models.push(model);
     }
     Ok(json!({"models": models}))
+}
+
+// The renderer can select a newly enabled route before app-server refreshes.
+// Only augment the wire catalog, never the gateway's set of allowed routes.
+fn preload_subscription_metadata(client: &mut Value) {
+    let Some(models) = client["models"].as_array_mut() else {
+        return;
+    };
+    for index in 0..models.len() {
+        let source = &models[index];
+        let Some(id) = source["slug"].as_str() else {
+            continue;
+        };
+        if is_managed_route(id)
+            || source["visibility"] != "list"
+            || source["tool_mode"] != "code_mode_only"
+            || !native_metadata_ready(source)
+        {
+            continue;
+        }
+        let alias = crate::subscription::route_id(id);
+        if models.iter().any(|model| model["slug"] == alias) {
+            continue;
+        }
+        let mut hidden = source.clone();
+        hidden["slug"] = json!(alias);
+        let name = crate::providers::model_label(source["display_name"].as_str().unwrap_or(id));
+        hidden["display_name"] = json!(format!("Codex/{name}"));
+        hidden["visibility"] = json!("hide");
+        hidden["upgrade"] = Value::Null;
+        hidden["availability_nux"] = Value::Null;
+        hidden["use_responses_lite"] = json!(false);
+        hidden["supported_in_api"] = json!(true);
+        models.push(hidden);
+    }
 }
 
 // Only the fixed prompt is checked: conversation history can be compacted,
@@ -435,12 +500,18 @@ fn check_client_metadata(
         return Ok(());
     }
     bail!(
-        "模型 {} 的能力信息在本任务创建时尚未加载到 Codex，客户端按未知模型处理（窗口 258k、全部工具内联，每次请求约 15～20 万 token），请求未发送。模型目录现已更新：请新建任务，或从此任务分支后再发送。",
+        "模型 {} 本轮请求缺少代码模式工具 exec，可能导致大量工具定义内联，请求未发送。若刚切换模型，请等目录刷新后在原任务重试。",
         entry.display_name
     )
 }
 
-pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> anyhow::Result<()> {
+pub fn request_preflight(
+    apis: &ApiIntegrations,
+    route: &str,
+    headers: &HeaderMap,
+    body: &Value,
+    client_model: Option<&str>,
+) -> anyhow::Result<()> {
     let paths = apis.paths();
     let settings = Settings::load(paths)?.unwrap_or_default();
     let entries = apis.catalog();
@@ -453,9 +524,11 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
     }; // routing owns unknown/disabled errors
     // Budget against the exact entry the client was given, so the guard can
     // never disagree with the window and compaction point it is enforcing.
-    let Ok(catalog) = catalog(paths, apis, &settings) else {
-        return Ok(());
-    };
+    let catalog = catalog(paths, apis, &settings).map_err(|_| {
+        anyhow::anyhow!(
+            "模型能力目录尚未就绪，无法确认上下文窗口和工具策略，请求未发送。请刷新模型目录后重试。"
+        )
+    })?;
     let Some(model) = catalog["models"]
         .as_array()
         .and_then(|models| models.iter().find(|m| m["slug"] == entry.route_id.as_str()))
@@ -474,8 +547,13 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
         );
     };
     check_client_metadata(entry, model, body)?;
+    let allowed = match client_model {
+        Some(model) if model != entry.route_id && model != entry.model_id => vec![model],
+        _ => vec![entry.route_id.as_str(), entry.model_id.as_str()],
+    };
+    verify_client_capabilities(paths, &catalog, headers, body, &allowed)?;
     let Some(window) = model["context_window"].as_u64() else {
-        return Ok(()); // the official template leaves sizing to the native client
+        bail!("模型能力目录缺少上下文窗口，请求未发送");
     };
     let default_limit = window.saturating_mul(9) / 10;
     let limit = model["auto_compact_token_limit"]
@@ -484,6 +562,63 @@ pub fn request_preflight(apis: &ApiIntegrations, route: &str, body: &Value) -> a
         .unwrap_or(default_limit)
         .min(default_limit);
     check_fixed_prompt_at_limit(body, window, limit)
+}
+
+fn verify_client_capabilities(
+    paths: &AccountPaths,
+    catalog: &Value,
+    headers: &HeaderMap,
+    body: &Value,
+    allowed: &[&str],
+) -> anyhow::Result<()> {
+    let models = catalog["models"]
+        .as_array()
+        .context("模型目录无效，请求未发送")?;
+    client_metadata::verify(paths, models, headers, body, allowed).map_err(|error| anyhow::anyhow!(
+        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请等待客户端同步模型目录后重试。"
+    ))
+}
+
+/// Bare official inference used to bypass every metadata guard. Keep account
+/// ownership, but require the same evidence before forwarding a normal turn.
+pub fn official_preflight(
+    apis: &ApiIntegrations,
+    headers: &HeaderMap,
+    body: &Value,
+) -> anyhow::Result<()> {
+    // The native private reviewer has its own fixed policy and ephemeral runtime.
+    // It is not a generation route and must not inherit its parent's model info.
+    if body["model"] == crate::subscription::AUTO_REVIEW_MODEL {
+        return Ok(());
+    }
+    let paths = apis.paths();
+    let settings = Settings::load(paths)?.unwrap_or_default();
+    let catalog = catalog(paths, apis, &settings)
+        .map_err(|_| anyhow::anyhow!("模型能力目录尚未就绪，请求未发送"))?;
+    let model = catalog["models"]
+        .as_array()
+        .and_then(|models| models.iter().find(|m| m["slug"] == body["model"]))
+        .context("模型不在已确认的能力目录中，请求未发送")?;
+    anyhow::ensure!(
+        native_metadata_ready(model),
+        "官方模型缺少可确认的窗口、工具策略或能力版本，请求未发送。"
+    );
+    if model["tool_mode"] == "code_mode_only"
+        && body["tools"].as_array().is_some_and(|tools| {
+            !tools.is_empty() && !tools.iter().any(|t| t["name"] == CODE_MODE_TOOL)
+        })
+    {
+        bail!(
+            "客户端工具形态与已确认的模型能力不一致，请求未发送。请等待客户端同步模型目录后重试。"
+        )
+    }
+    verify_client_capabilities(
+        paths,
+        &catalog,
+        headers,
+        body,
+        &[body["model"].as_str().unwrap_or("")],
+    )
 }
 
 pub async fn models(
@@ -542,9 +677,9 @@ pub async fn models(
                 }
             }
         };
-        Ok(serde_json::to_vec(&catalog_with(
-            &paths, &apis, &settings, official,
-        )?)?)
+        let mut client = catalog_with(&paths, &apis, &settings, official)?;
+        preload_subscription_metadata(&mut client);
+        Ok(serde_json::to_vec(&client)?)
     })
     .await??;
     let etag = format!("\"{:x}\"", Sha256::digest(&body));

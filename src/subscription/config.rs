@@ -197,14 +197,11 @@ impl SubscriptionConfig {
             .map(|model| CatalogModel {
                 route_id: route_id(&model.model_id),
                 model_id: model.model_id.clone(),
-                display_name: format!(
-                    "订阅 · {}",
-                    if model.display_name.is_empty() {
-                        &model.model_id
-                    } else {
-                        &model.display_name
-                    }
-                ),
+                display_name: if model.display_name.is_empty() {
+                    model.model_id.clone()
+                } else {
+                    model.display_name.clone()
+                },
                 provider_id: crate::integrations::SUBSCRIPTION_ID.into(),
                 provider_name: "ChatGPT 订阅".into(),
                 native_provider_id: crate::config::POOL_PROVIDER_ID.into(),

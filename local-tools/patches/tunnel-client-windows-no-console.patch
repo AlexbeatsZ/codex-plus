@@ -1,0 +1,103 @@
+--- a/pkg/codexplugin/session/process_windows.go
++++ b/pkg/codexplugin/session/process_windows.go
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"os/exec"
++	"syscall"
+ 
+ 	"golang.org/x/sys/windows"
+ )
+@@ -54,4 +55,9 @@
+ 	return nil
+ }
+ 
+-func configureDetachedProcess(*exec.Cmd) {}
++func configureDetachedProcess(cmd *exec.Cmd) {
++	cmd.SysProcAttr = &syscall.SysProcAttr{
++		HideWindow:    true,
++		CreationFlags: windows.CREATE_NO_WINDOW,
++	}
++}
+--- a/pkg/mcpclient/stdio_command.go
++++ b/pkg/mcpclient/stdio_command.go
+@@ -83,6 +83,7 @@
+ 	}
+ 
+ 	cmd := exec.Command(cfg.CommandArgs[0], cfg.CommandArgs[1:]...)
++	configureStdioCommand(cmd)
+ 	stdin, err := cmd.StdinPipe()
+ 	if err != nil {
+ 		return nil, fmt.Errorf("mcpclient: stdio command stdin pipe: %w", err)
+--- /dev/null
++++ b/pkg/mcpclient/stdio_command_windows.go
+@@ -0,0 +1,17 @@
++//go:build windows
++
++package mcpclient
++
++import (
++	"os/exec"
++	"syscall"
++
++	"golang.org/x/sys/windows"
++)
++
++func configureStdioCommand(cmd *exec.Cmd) {
++	cmd.SysProcAttr = &syscall.SysProcAttr{
++		HideWindow:    true,
++		CreationFlags: windows.CREATE_NO_WINDOW,
++	}
++}
+--- /dev/null
++++ b/pkg/mcpclient/stdio_command_other.go
+@@ -0,0 +1,7 @@
++//go:build !windows
++
++package mcpclient
++
++import "os/exec"
++
++func configureStdioCommand(*exec.Cmd) {}
+--- /dev/null
++++ b/pkg/codexplugin/session/no_console_windows_test.go
+@@ -0,0 +1,18 @@
++//go:build windows
++
++package session
++
++import (
++	"os/exec"
++	"testing"
++)
++
++func TestWindowsChildHasNoConsole(t *testing.T) {
++	script := `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; if ([ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { throw 'Background child owns a console window' }; Write-Output 'no-console'`
++	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
++	configureDetachedProcess(cmd)
++	output, err := cmd.CombinedOutput()
++	if err != nil {
++		t.Fatalf("background child acquired a console: %v: %s", err, output)
++	}
++}
+--- /dev/null
++++ b/pkg/mcpclient/no_console_windows_test.go
+@@ -0,0 +1,18 @@
++//go:build windows
++
++package mcpclient
++
++import (
++	"os/exec"
++	"testing"
++)
++
++func TestWindowsChildHasNoConsole(t *testing.T) {
++	script := `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); }'; if ([ConsoleProbe]::GetConsoleWindow() -ne [IntPtr]::Zero) { throw 'Background child owns a console window' }; Write-Output 'no-console'`
++	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
++	configureStdioCommand(cmd)
++	output, err := cmd.CombinedOutput()
++	if err != nil {
++		t.Fatalf("background child acquired a console: %v: %s", err, output)
++	}
++}

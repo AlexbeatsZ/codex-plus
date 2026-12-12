@@ -206,6 +206,9 @@ fn catalog_uses_real_capabilities_and_keeps_same_name_channels_distinct() {
     let result = catalog(&paths, &apis, &settings).unwrap();
     let models = result["models"].as_array().unwrap();
     assert_eq!(models.len(), 4);
+    for name in ["one/alias", "two/alias", "one/unknown"] {
+        assert!(models.iter().any(|m| m["display_name"] == name));
+    }
     assert!(!result.to_string().contains("PRIVATE"));
     assert!(models.iter().all(|m| m["slug"] != "cp-stale"));
     assert_eq!(
@@ -269,6 +272,7 @@ fn subscription_keeps_deferred_tools_and_routes_never_shrink_to_fallback() {
     fs::remove_file(paths.codex_home.join("models_cache.json")).unwrap();
     let result = catalog_with(&paths, &apis, &settings, vec![native("small", 272000)]).unwrap();
     let subscription = find(&result, &pool);
+    assert_eq!(subscription["display_name"], "Codex/big");
     assert_eq!(subscription["context_window"], 500000);
     assert_eq!(subscription["tool_mode"], "code_mode_only");
     assert_eq!(subscription["supports_search_tool"], true);
@@ -499,6 +503,12 @@ async fn native_gateway_auth_routing_and_official_credentials_are_separate() {
     }
     fs::create_dir_all(&paths.codex_home).unwrap();
     fs::write(
+        paths.codex_home.join("models_cache.json"),
+        json!({"models":[{"slug":"same","context_window":500000,"tool_mode":"direct"}]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
         paths.codex_config(),
         format!("openai_base_url='{}'\n", official.uri()),
     )
@@ -519,11 +529,13 @@ async fn native_gateway_auth_routing_and_official_credentials_are_separate() {
     );
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let send = |model: String| {
+        let thread = "00000000-0000-4000-8000-000000000001";
+        let metadata = client_metadata::fixture(&paths, thread, &model, 475000, None);
         client
             .post(format!("{base}/responses"))
             .bearer_auth("official-secret")
-            .header("thread-id", "fixture-thread")
-            .json(&json!({"model":model,"stream":false,"input":[]}))
+            .header("thread-id", thread)
+            .json(&json!({"model":model,"stream":false,"input":[],"client_metadata":metadata}))
             .send()
     };
     assert_eq!(send("same".into()).await.unwrap().status(), StatusCode::OK);
@@ -806,7 +818,7 @@ fn fallback_metadata_requests_are_refused_before_inlining_every_tool() {
     let error = check_client_metadata(&entry, &code_mode, &json!({"tools":[inlined.clone()]}))
         .unwrap_err()
         .to_string();
-    assert!(error.contains("请求未发送") && error.contains("新建任务"));
+    assert!(error.contains("请求未发送") && error.contains("原任务重试"));
     // A real code-mode turn always carries exec, possibly beside other tools.
     assert!(
         check_client_metadata(
@@ -949,8 +961,262 @@ async fn fallback_shaped_pool_requests_never_leave_the_broker() {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{endpoint}");
-        assert!(response.text().await.unwrap().contains("新建任务"));
+        assert!(response.text().await.unwrap().contains("原任务重试"));
     }
     assert!(upstream.received_requests().await.unwrap().is_empty());
     broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn unknown_client_capabilities_are_refused_even_with_exec_or_without_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let upstream = MockServer::start().await;
+    let mut store = ProviderStore::default();
+    store.upsert(serde_json::from_value(json!({"name":"fixture","baseUrl":upstream.uri(),"apiKey":"fake","protocol":"responses","models":[{"modelId":"gpt-x","visible":true,"toolMode":"deferred"}]})).unwrap()).unwrap();
+    let external = store.catalog()[0].route_id.clone();
+    store.save(&paths).unwrap();
+    fs::create_dir_all(&paths.codex_home).unwrap();
+    fs::write(paths.codex_home.join("models_cache.json"), json!({"models":[{"slug":"gpt-x","context_window":500000,"comp_hash":"3000","tool_mode":"code_mode_only"}]}).to_string()).unwrap();
+    fs::write(paths.state_dir.join("subscription.json"), json!({"enabled":true,"accountOrder":["fake"],"models":[{"modelId":"gpt-x","visible":true}]}).to_string()).unwrap();
+    let mut broker = crate::broker::start_on_port(paths.clone(), 0)
+        .await
+        .unwrap();
+    let mut config = DocumentMut::new();
+    config["openai_base_url"] = value(upstream.uri());
+    Settings::reconcile(&paths, &mut config, broker.port()).unwrap();
+    let settings = Settings::load(&paths).unwrap().unwrap();
+    let native = format!("/native/{}/backend-api/codex", settings.capability);
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let thread = "00000000-0000-4000-8000-000000000001";
+    for (endpoint, model) in [
+        (format!("{native}/responses"), external.clone()),
+        ("/v1/responses".into(), external),
+        ("/subscription/v1/responses".into(), "gpt-x".into()),
+        (format!("{native}/responses"), "gpt-x".into()),
+        (format!("{native}/responses/compact"), "gpt-x".into()),
+    ] {
+        for tools in [json!([]), json!([{"type":"custom","name":"exec"}])] {
+            let metadata = client_metadata::fixture(&paths, thread, &model, 258400, None);
+            let response = client
+                .post(format!("http://127.0.0.1:{}{endpoint}", broker.port()))
+                .bearer_auth(broker.token())
+                .json(&json!({"model":model,"input":[],"tools":tools,"client_metadata":metadata}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{endpoint}");
+            assert!(response.text().await.unwrap().contains("请求未发送"));
+        }
+    }
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    // A lost catalog is also a hard failure, not permission to send.
+    fs::remove_file(paths.codex_home.join("models_cache.json")).unwrap();
+    let response = client
+        .post(format!(
+            "http://127.0.0.1:{}/subscription/v1/responses",
+            broker.port()
+        ))
+        .bearer_auth(broker.token())
+        .json(&json!({"model":"gpt-x","input":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("目录尚未就绪"));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    broker.shutdown().await;
+}
+
+#[test]
+fn client_evidence_distinguishes_real_astra_window_from_fallback_and_stale_turns() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let models = vec![json!({"slug":"gpt-astra","context_window":272000,"comp_hash":"3000"})];
+    let thread = "00000000-0000-4000-8000-000000000001";
+    let metadata = client_metadata::fixture(&paths, thread, "gpt-astra", 258400, Some("3000"));
+    let body = json!({"model":"gpt-astra","client_metadata":metadata});
+    let verify = |body: &Value| {
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), body, &["gpt-astra"])
+    };
+    assert!(
+        verify(&body).is_ok(),
+        "official 272k with matching capabilities is legitimate"
+    );
+    let mut stale = body.clone();
+    stale["client_metadata"]["turn_id"] = json!(uuid::Uuid::new_v4().to_string());
+    assert!(
+        verify(&stale).is_err(),
+        "another turn cannot borrow prior evidence"
+    );
+    assert!(verify(&json!({"model":"gpt-astra","tools":[{"name":"exec"}]})).is_err());
+    let wrong = client_metadata::fixture(&paths, thread, "gpt-astra", 258400, None);
+    assert!(
+        verify(&json!({"client_metadata":wrong})).is_err(),
+        "matching window alone cannot prove recognition"
+    );
+    let wrong = client_metadata::fixture(&paths, thread, "gpt-astra", 475000, Some("3000"));
+    assert!(verify(&json!({"client_metadata":wrong})).is_err());
+    let wrong = client_metadata::fixture(&paths, thread, "another-model", 258400, Some("3000"));
+    assert!(verify(&json!({"client_metadata":wrong})).is_err());
+}
+
+#[test]
+fn client_evidence_skips_large_image_records_and_rechecks_changed_catalogs() {
+    use std::io::Write;
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = "00000000-0000-4000-8000-000000000001";
+    let metadata = client_metadata::fixture(&paths, thread, "gpt-x", 475000, Some("3000"));
+    let file = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{thread}.jsonl"));
+    let mut log = fs::OpenOptions::new().append(true).open(file).unwrap();
+    // The evidence sits before a single multi-megabyte input/image JSON line.
+    write!(
+        log,
+        "{{\"type\":\"response_item\",\"payload\":{{\"image\":\"{}\"}}}}\n",
+        "a".repeat(5 * 1024 * 1024)
+    )
+    .unwrap();
+    let body = json!({"model":"gpt-x","client_metadata":metadata});
+    let mut models = vec![json!({"slug":"gpt-x","context_window":500000,"comp_hash":"3000"})];
+    assert!(client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["gpt-x"]).is_ok());
+    models[0]["comp_hash"] = json!("changed");
+    assert!(
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["gpt-x"]).is_err(),
+        "cached client evidence cannot bypass a changed catalog"
+    );
+}
+
+#[test]
+fn subscription_metadata_precedes_activation_without_shadowing_visible_routes() {
+    let id = crate::subscription::route_id("gpt-6.3-astra");
+    let mut client = json!({"models":[
+        {"slug":"gpt-6.3-astra","visibility":"list","tool_mode":"code_mode_only","comp_hash":"3000","context_window":272000,"use_responses_lite":true},
+        {"slug":"private","visibility":"hide","tool_mode":"code_mode_only"}
+    ]});
+    assert_eq!(official_entries(&client).len(), 2);
+    preload_subscription_metadata(&mut client);
+    let alias = &client["models"][2];
+    assert_eq!(alias["slug"], id);
+    assert_eq!(alias["display_name"], "Codex/GPT-6.3 Astra");
+    assert_eq!(alias["visibility"], "hide");
+    assert_eq!(alias["comp_hash"], "3000");
+    assert_eq!(alias["context_window"], 272000);
+    assert_eq!(alias["tool_mode"], "code_mode_only");
+    assert_eq!(alias["use_responses_lite"], false);
+    assert_eq!(official_entries(&client).len(), 2);
+    client["models"][2]["visibility"] = json!("list");
+    preload_subscription_metadata(&mut client);
+    assert_eq!(client["models"].as_array().unwrap().len(), 3);
+    assert_eq!(client["models"][2]["visibility"], "list");
+}
+
+#[test]
+fn subscription_requires_real_tool_and_window_metadata_even_before_activation() {
+    for invalid in [
+        json!({"slug":"astra"}),
+        json!({"slug":"astra","context_window":500000}),
+        json!({"slug":"astra","tool_mode":"code_mode_only"}),
+        json!({"slug":"astra","context_window":272000,"tool_mode":"code_mode_only"}),
+        json!({"slug":"astra","context_window":500000,"tool_mode":"unexpected"}),
+    ] {
+        let mut client = json!({"models":[invalid.clone()]});
+        client["models"][0]["visibility"] = json!("list");
+        preload_subscription_metadata(&mut client);
+        assert_eq!(client["models"].as_array().unwrap().len(), 1);
+        assert!(!missing_configuration(&[invalid], true, "astra", None, None, None).is_empty());
+    }
+    let known = [
+        json!({"slug":"astra","context_window":272000,"tool_mode":"code_mode_only","comp_hash":"3000"}),
+    ];
+    assert!(subscription_template_ready(&known, "astra"));
+    assert!(!subscription_template_ready(&known, "vendor/astra"));
+}
+
+#[test]
+fn standalone_compaction_cannot_reuse_a_stale_or_unverified_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let models = vec![
+        json!({"slug":"astra","context_window":272000,"comp_hash":"3000","tool_mode":"code_mode_only"}),
+    ];
+    let first = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let trace = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{thread}.jsonl"));
+    let initial = fs::read_to_string(&trace).unwrap();
+    let turn = uuid::Uuid::new_v4().to_string();
+    let complete =
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":first["turn_id"]}});
+    let started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"model_context_window":258400}});
+    fs::write(&trace, format!("{initial}{complete}\n{started}\n")).unwrap();
+    let verify = |body: Value| {
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"])
+    };
+    let compact = |trigger: &str| json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":trigger,"phase":"standalone_turn"},"thread_id":thread,"turn_id":turn}).to_string()}});
+    assert!(verify(compact("manual")).is_err());
+    verify(json!({"model":"astra","client_metadata":first})).unwrap();
+    verify(compact("manual")).unwrap();
+    assert!(verify(compact("auto")).is_err());
+    let mut no_tools = compact("manual");
+    no_tools["tools"] = json!([]);
+    assert!(verify(no_tools).is_err());
+    let changed = json!({"type":"event_msg","payload":{"type":"thread_settings_applied"}});
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{changed}\n{started}\n"),
+    )
+    .unwrap();
+    assert!(verify(compact("manual")).is_err());
+}
+
+#[test]
+fn picker_names_keep_versions_and_custom_spelling() {
+    use crate::providers::model_label;
+    for (raw, label) in [
+        ("gpt-6.3-astra", "GPT-6.3 Astra"),
+        ("GPT-6.2-Sol", "GPT-6.2 Sol"),
+        ("gpt-6.1 terra", "GPT-6.1 Terra"),
+        ("gpt-6-luna", "GPT-6 Luna"),
+        ("GPT-4o", "GPT-4o"),
+        ("My Alias", "My Alias"),
+        ("vendor/GLM-5.3-Flash", "vendor/GLM-5.3-Flash"),
+        ("gpt-reserve", "gpt-reserve"),
+    ] {
+        assert_eq!(model_label(raw), label);
+    }
+}
+
+#[test]
+fn native_and_desktop_catalogs_agree_without_renaming_saved_models() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    fs::create_dir_all(&paths.codex_home).unwrap();
+    let mut config = DocumentMut::new();
+    Settings::reconcile(&paths, &mut config, 1).unwrap();
+    let settings = Settings::load(&paths).unwrap().unwrap();
+    let slug = "gpt-6.3-astra";
+    let official = json!({"slug":slug,"display_name":"GPT-6.3-Astra","context_window":272000,
+        "tool_mode":"code_mode_only","comp_hash":"3000","visibility":"list"});
+    fs::write(
+        paths.state_dir.join("subscription.json"),
+        json!({"enabled":true,"accountOrder":["seat"],"models":[
+            {"modelId":slug,"displayName":slug,"visible":true}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let apis = ApiIntegrations::new(paths.clone());
+    let mut result = catalog_with(&paths, &apis, &settings, vec![official]).unwrap();
+    preload_subscription_metadata(&mut result);
+    let desktop = apis.catalog_checked().unwrap();
+    assert_eq!(result["models"].as_array().unwrap().len(), 2);
+    assert_eq!(result["models"][0]["display_name"], "GPT-6.3 Astra");
+    assert_eq!(result["models"][1]["display_name"], "Codex/GPT-6.3 Astra");
+    assert_eq!(result["models"][1]["display_name"], desktop[0].display_name);
+    assert_eq!(result["models"][1]["slug"], desktop[0].route_id);
+    assert_eq!(apis.list().unwrap()[0]["models"][0]["displayName"], slug);
 }

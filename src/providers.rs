@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::fs;
 
 use anyhow::{Context as _, bail};
+use fs2::FileExt as _;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -147,6 +149,31 @@ pub struct CatalogModel {
     pub protocol: Option<ProviderProtocol>,
 }
 
+// Keep route IDs, user aliases and non-GPT product spelling separate from
+// the picker label. Only format numeric GPT releases and simple suffixes.
+pub(crate) fn model_label(name: &str) -> String {
+    let mut parts = name.split(['-', ' ']);
+    let family = parts.next().unwrap_or_default();
+    let version = parts.next().unwrap_or_default();
+    if !family.eq_ignore_ascii_case("gpt")
+        || !version
+            .split('.')
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return name.to_owned();
+    }
+    let mut label = format!("GPT-{version}");
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return name.to_owned();
+        }
+        label.push(' ');
+        label.push_str(&part[..1].to_ascii_uppercase());
+        label.push_str(&part[1..].to_ascii_lowercase());
+    }
+    label
+}
+
 impl ProviderStore {
     pub fn load(paths: &AccountPaths) -> anyhow::Result<Self> {
         let mut store: Self = crate::store::load(&paths.providers_path(), " providers.json ")?;
@@ -156,6 +183,53 @@ impl ProviderStore {
 
     pub fn save(&self, paths: &AccountPaths) -> anyhow::Result<()> {
         crate::store::save(&paths.providers_path(), self)
+    }
+
+    fn update<T>(
+        paths: &AccountPaths,
+        change: impl FnOnce(&mut Self) -> anyhow::Result<T>,
+    ) -> anyhow::Result<(T, Self)> {
+        fs::create_dir_all(&paths.state_dir).context("无法创建 API 配置目录")?;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(paths.state_dir.join("providers.lock"))
+            .context("无法打开 API 配置锁")?;
+        lock.lock_exclusive().context("无法锁定 API 配置")?;
+        // Keep the lock across the entire read/modify/replace transaction.
+        // Dropping the file releases it on both success and failure.
+        let mut store = Self::load(paths)?;
+        let result = change(&mut store)?;
+        store.save(paths)?;
+        Ok((result, store))
+    }
+
+    pub fn save_provider(
+        paths: &AccountPaths,
+        request: SaveRequest,
+    ) -> anyhow::Result<(String, Self)> {
+        Self::update(paths, move |store| {
+            if let Some(id) = request.id.as_deref()
+                && !store.providers.iter().any(|provider| provider.id == id)
+            {
+                bail!("API 配置已被删除，请重新添加");
+            }
+            store.upsert(request)
+        })
+    }
+
+    pub fn delete_provider(paths: &AccountPaths, id: &str) -> anyhow::Result<Self> {
+        let (_, store) = Self::update(paths, |store| {
+            let before = store.providers.len();
+            store.providers.retain(|provider| provider.id != id);
+            if store.providers.len() == before {
+                bail!("API 配置不存在");
+            }
+            Ok(())
+        })?;
+        Ok(store)
     }
 
     pub fn summaries(&self) -> Vec<ProviderSummary> {
@@ -534,6 +608,113 @@ mod tests {
     use super::*;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn test_paths(temp: &tempfile::TempDir) -> AccountPaths {
+        AccountPaths {
+            codex_home: temp.path().join("codex"),
+            state_dir: temp.path().join("state"),
+            usage_endpoint: String::new(),
+        }
+    }
+
+    fn save_request(name: &str) -> SaveRequest {
+        SaveRequest {
+            id: None,
+            name: name.into(),
+            base_url: "https://example.test/v1".into(),
+            api_key: "test-key".into(),
+            protocol: ProviderProtocol::Responses,
+            enabled: true,
+            models: vec![SaveModel {
+                model_id: "test-model".into(),
+                display_name: name.into(),
+                visible: true,
+                context_window: None,
+                tool_mode: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn concurrent_saves_preserve_every_independent_provider() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let start = std::sync::Barrier::new(12);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..12)
+                .map(|index| {
+                    let paths = &paths;
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        ProviderStore::save_provider(
+                            paths,
+                            save_request(&format!("provider-{index}")),
+                        )
+                        .unwrap();
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap();
+            }
+        });
+        let store = ProviderStore::load(&paths).unwrap();
+        assert_eq!(store.providers.len(), 12);
+        assert_eq!(
+            store
+                .providers
+                .iter()
+                .map(|p| &p.name)
+                .collect::<HashSet<_>>()
+                .len(),
+            12
+        );
+    }
+
+    #[test]
+    fn concurrent_save_and_delete_preserve_both_changes() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let (deleted, _) = ProviderStore::save_provider(&paths, save_request("deleted")).unwrap();
+        let (kept, _) = ProviderStore::save_provider(&paths, save_request("kept")).unwrap();
+        let mut edit = save_request("updated");
+        edit.id = Some(kept.clone());
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let save = scope.spawn(|| {
+                start.wait();
+                ProviderStore::save_provider(&paths, edit).unwrap();
+            });
+            let delete = scope.spawn(|| {
+                start.wait();
+                ProviderStore::delete_provider(&paths, &deleted).unwrap();
+            });
+            save.join().unwrap();
+            delete.join().unwrap();
+        });
+        let store = ProviderStore::load(&paths).unwrap();
+        assert_eq!(store.providers.len(), 1);
+        assert_eq!(store.providers[0].id, kept);
+        assert_eq!(store.providers[0].name, "updated");
+    }
+
+    #[test]
+    fn an_edit_cannot_recreate_a_deleted_provider_and_errors_release_the_lock() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let (id, _) = ProviderStore::save_provider(&paths, save_request("deleted")).unwrap();
+        ProviderStore::delete_provider(&paths, &id).unwrap();
+        let mut stale = save_request("stale");
+        stale.id = Some(id);
+        assert!(ProviderStore::save_provider(&paths, stale).is_err());
+        assert!(ProviderStore::load(&paths).unwrap().providers.is_empty());
+        ProviderStore::save_provider(&paths, save_request("new")).unwrap();
+        assert_eq!(
+            ProviderStore::load(&paths).unwrap().providers[0].name,
+            "new"
+        );
+    }
 
     #[test]
     fn normalizes_model_and_version_urls() {

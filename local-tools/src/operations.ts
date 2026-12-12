@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile, readdir, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { runProcess, shellInvocation, type ProcessResult } from "./process.js";
 import { WorkspaceRegistry } from "./workspaces.js";
@@ -28,6 +29,16 @@ export interface SearchMatch {
   text: string;
 }
 
+function atHome(cwd: string) {
+  return path.relative(homedir(), cwd) === "";
+}
+
+function scanArgs(cwd: string) {
+  return atHome(cwd)
+    ? ["--glob", "!**/.*", "--glob", "!/Library/**", "--glob", "!/AppData/**"]
+    : ["--hidden", "--glob", "!.git/**"];
+}
+
 export class LocalOperations {
   constructor(readonly registry: WorkspaceRegistry) {}
 
@@ -36,7 +47,7 @@ export class LocalOperations {
     const targetStat = await stat(cwd);
     if (!targetStat.isDirectory()) throw new Error("list_files path must be a directory.");
 
-    const args = ["--files", "--hidden", "--glob", "!.git/**"];
+    const args = ["--files", ...scanArgs(cwd)];
     if (glob) args.push("--glob", glob);
     let result: ProcessResult;
     try {
@@ -64,7 +75,7 @@ export class LocalOperations {
     limit: number,
   ) {
     const cwd = this.registry.resolveExisting(workspace, relativePath);
-    const args = ["--json", "--hidden", "--glob", "!.git/**"];
+    const args = ["--json", ...scanArgs(cwd)];
     if (fixed) args.push("--fixed-strings");
     if (glob) args.push("--glob", glob);
     args.push("--", query, ".");
@@ -174,15 +185,15 @@ export class LocalOperations {
     return { applied: true, paths };
   }
 
-  async gitStatus(workspace: string) {
-    const root = this.registry.get(workspace).root;
+  async gitStatus(workspace: string, cwd = ".") {
+    const root = this.registry.resolveExisting(workspace, cwd);
     const result = await runProcess("git", ["status", "--short", "--branch"], { cwd: root, timeoutMs: 30_000 });
     if (result.exitCode !== 0) throw processFailure("git status", result);
     return result.stdout.trimEnd();
   }
 
-  async gitDiff(workspace: string, staged: boolean, relativePath: string | undefined) {
-    const root = this.registry.get(workspace).root;
+  async gitDiff(workspace: string, staged: boolean, relativePath: string | undefined, cwd = ".") {
+    const root = this.registry.resolveExisting(workspace, cwd);
     const args = ["diff", "--no-ext-diff", "--no-color"];
     if (staged) args.push("--cached");
     if (relativePath) {
@@ -261,6 +272,7 @@ async function walkFiles(
     const entries = await readdir(directory, { withFileTypes: true });
     entries.sort((left, right) => left.name.localeCompare(right.name));
     for (const entry of entries) {
+      if (atHome(root) && (entry.name.startsWith(".") || (directory === root && ["Library", "AppData"].includes(entry.name)))) continue;
       if (entry.name === ".git" || entry.isSymbolicLink()) continue;
       const absolutePath = path.join(directory, entry.name);
       if (entry.isDirectory()) {

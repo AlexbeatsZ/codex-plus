@@ -74,6 +74,12 @@ async fn main() {
 async fn main_impl() -> anyhow::Result<()> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let paths = AccountPaths::discover()?;
+    if args == ["--ensure-local-tools"] {
+        if !local_tools::ensure_runtime(&paths).await {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // Isolated developer smoke tests: no CDP, helper, launcher lock, process
     // discovery or Tunnel lifecycle. Config generation is explicitly opt-in.
     #[cfg(debug_assertions)]

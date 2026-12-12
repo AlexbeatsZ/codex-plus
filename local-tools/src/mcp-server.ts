@@ -30,12 +30,12 @@ export function createMcpServer(registry: WorkspaceRegistry, codexContext: Codex
   const approvalMode = approvalModeFromEnvironment();
   const initializationInstructions = [
     "Multi-machine routing is enabled. Meta-OMEN is at meta@192.168.31.214 (backup meta@100.113.70.121), the Mac is at meta@192.168.31.174 (backup meta@100.64.2.94), and ROG Meta-ROGAlly is at meta@192.168.31.32 (backup meta@100.106.169.46). When the user names or clearly implies a host, always use the matching omen_*, mac_*, or rog_* tool. Those tools preserve the target even if this Tunnel request is handled by another computer, forwarding over passwordless SSH when necessary. Generic workspace/read/run tools operate only on whichever runtime handled the request and are retained for compatibility; do not use them when machine identity matters.",
-    "Operate only within configured workspaces. Call workspace_info first when the workspace is unclear. The synced AGENTS instructions below already apply; call codex_instructions again for nested directories or instructions changed after this MCP process started. When the user names a synced skill or the task matches one of the metadata descriptions attached to load_codex_skill, load that skill before acting; read referenced resources only when needed. Prefer read/search before edits and apply_patch for file changes. run_command executes with the current OS user's authority and is not an OS sandbox; use it only for commands needed by the user's task.",
+    "Managed workspaces start in the target user home. Choose the project directory explicitly, read its nested instructions and set cwd for commands and Git. Keep unrelated files out of source repositories. Operate only within configured workspaces. Call workspace_info first when the workspace is unclear. The synced AGENTS instructions below already apply; call codex_instructions again for nested directories or instructions changed after this MCP process started. When the user names a synced skill or the task matches one of the metadata descriptions attached to load_codex_skill, load that skill before acting; read referenced resources only when needed. Prefer read/search before edits and apply_patch for file changes. run_command executes with the current OS user's authority and is not an OS sandbox; use it only for commands needed by the user's task.",
     approvalModeInstruction(approvalMode),
     codexContext.initializationInstructions(),
   ].filter((instruction): instruction is string => Boolean(instruction)).join("\n\n");
   const server = new McpServer(
-    { name: "codex-chat-local-tools", version: "0.3.3" },
+    { name: "codex-chat-local-tools", version: "0.3.4" },
     {
       instructions: initializationInstructions,
     },
@@ -342,11 +342,11 @@ export function createMcpServer(registry: WorkspaceRegistry, codexContext: Codex
     {
       title: "Read Git status",
       description: "Use this to inspect the short Git branch and working-tree status for a configured workspace repository.",
-      inputSchema: { workspace: workspaceInput },
+      inputSchema: { workspace: workspaceInput, cwd: z.string().default(".").describe("Repository directory relative to the workspace") },
       outputSchema: { status: z.string() },
       annotations: readonlyAnnotations,
     },
-    async ({ workspace }) => textResult({ status: await operations.gitStatus(workspace) }),
+    async ({ workspace, cwd }) => textResult({ status: await operations.gitStatus(workspace, cwd) }),
   );
 
   server.registerTool(
@@ -355,14 +355,14 @@ export function createMcpServer(registry: WorkspaceRegistry, codexContext: Codex
       title: "Read Git diff",
       description: "Use this to inspect unstaged or staged Git differences in a configured workspace repository.",
       inputSchema: {
-        workspace: workspaceInput,
+        workspace: workspaceInput, cwd: z.string().default(".").describe("Repository directory relative to the workspace"),
         staged: z.boolean().default(false),
         path: z.string().optional().describe("Optional workspace-relative path to limit the diff"),
       },
       outputSchema: { diff: z.string(), truncated: z.boolean() },
       annotations: readonlyAnnotations,
     },
-    async ({ workspace, staged, path }) => textResult(await operations.gitDiff(workspace, staged, path)),
+    async ({ workspace, staged, path, cwd }) => textResult(await operations.gitDiff(workspace, staged, path, cwd)),
   );
 
   return server;

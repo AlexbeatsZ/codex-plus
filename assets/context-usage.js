@@ -3,8 +3,16 @@
   window.__codexPlusContextUsage?.destroy?.();
 
   const ATTR = "data-codex-plus-context-usage";
+  const WARNING = "data-codex-plus-context-warning";
+  const RING_LABEL = /context (?:usage|window)|上下文用量|背景信息用量|背景資訊用量/i;
+  const warningText = "上下文窗口为 258k。这个值也可能来自默认回退，请核对模型能力；部分 Astra 模型的官方窗口本来就是 258k。";
   const LABEL = /^(?:Context window|背景信息窗口|上下文窗口|上下文視窗|背景資訊視窗)\s*[:：]?$/i;
   const panels = new Set();
+  const rings = new Set();
+  const originals = new Map();
+  const style = document.createElement("style");
+  style.textContent = `[${WARNING}] { color: #ef4444 !important; }`;
+  document.head.append(style);
   let destroyed = false;
   let queued = false;
   let timer = null;
@@ -58,6 +66,28 @@
     return Number.isSafeInteger(value) && value >= 0 ? value : null;
   }
 
+  function restoreRing(ring) {
+    ring.removeAttribute(WARNING);
+    const previous = originals.get(ring);
+    if (previous) {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value == null) ring.removeAttribute(key);
+        else ring.setAttribute(key, value);
+      }
+      originals.delete(ring);
+    }
+  }
+
+  function renderRing(ring) {
+    if (!ring.isConnected) { restoreRing(ring); rings.delete(ring); return; }
+    const { info } = context(ring);
+    if (count(info?.modelContextWindow) !== 258400) { restoreRing(ring); return; }
+    if (!originals.has(ring)) originals.set(ring, { title: ring.getAttribute("title"), "aria-description": ring.getAttribute("aria-description") });
+    ring.setAttribute(WARNING, "");
+    if (ring.getAttribute("title") !== warningText) ring.setAttribute("title", warningText);
+    if (ring.getAttribute("aria-description") !== warningText) ring.setAttribute("aria-description", warningText);
+  }
+
   function render(panel) {
     if (!panel.isConnected) { panels.delete(panel); return; }
     const { ref, info } = context(panel);
@@ -78,7 +108,8 @@
     const lines = zh
       ? [["会话累计", ""], ["输入", format(input)], ["缓存输入", format(cached)], ["缓存命中", hit], ["输出", format(output)], ...(reasoning == null ? [] : [["其中推理", format(reasoning)]])]
       : [["Conversation total", ""], ["Input", format(input)], ["Cached input", format(cached)], ["Cache hit", hit], ["Output", format(output)], ...(reasoning == null ? [] : [["Reasoning", format(reasoning)]])];
-    const signature = JSON.stringify([ref, lines]);
+    const warning = count(info?.modelContextWindow) === 258400;
+    const signature = JSON.stringify([ref, lines, warning]);
     if (block.dataset.signature === signature) return;
     block.dataset.signature = signature;
     block.replaceChildren(...lines.map(([label, value], index) => {
@@ -90,12 +121,21 @@
       row.append(name, number);
       return row;
     }));
+    if (warning) {
+      const note = document.createElement("div");
+      note.textContent = warningText;
+      note.style.cssText = "color:#ef4444;max-width:280px;white-space:normal;margin-top:6px";
+      block.append(note);
+    }
     panel.style.minWidth = "220px";
   }
 
   function scan() {
     if (destroyed) return;
     queued = false;
+    for (const ring of document.querySelectorAll('[role="img"][aria-label]')) {
+      if (RING_LABEL.test(ring.getAttribute("aria-label")) && ring.querySelector("svg circle")) rings.add(ring);
+    }
     for (const tooltip of document.querySelectorAll('[role="tooltip"], [data-radix-popper-content-wrapper]')) {
       for (const label of tooltip.querySelectorAll("span")) {
         if (!LABEL.test(label.textContent.trim())) continue;
@@ -104,25 +144,30 @@
       }
     }
     for (const panel of panels) render(panel);
-    if (panels.size && !timer) timer = setInterval(() => {
+    for (const ring of rings) renderRing(ring);
+    if ((panels.size || rings.size) && !timer) timer = setInterval(() => {
       for (const panel of panels) render(panel);
-      if (!panels.size) { clearInterval(timer); timer = null; }
+      for (const ring of rings) renderRing(ring);
+      if (!panels.size && !rings.size) { clearInterval(timer); timer = null; }
     }, 750);
   }
 
   const observer = new MutationObserver((changes) => {
-    if (queued || !changes.some((change) => [...change.addedNodes].some((node) => node.nodeType === 1 && !node.closest?.(`[${ATTR}]`)))) return;
+    if (queued || !changes.some((change) => change.type === "attributes" || [...change.addedNodes].some((node) => node.nodeType === 1 && !node.closest?.(`[${ATTR}]`)))) return;
     queued = true;
     queueMicrotask(scan);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-label"] });
   window.__codexPlusContextUsage = {
     destroy() {
       destroyed = true;
       observer.disconnect();
       if (timer) clearInterval(timer);
       for (const block of document.querySelectorAll(`[${ATTR}]`)) block.remove();
+      for (const ring of rings) restoreRing(ring);
+      style.remove();
       panels.clear();
+      rings.clear();
     },
   };
   scan();
