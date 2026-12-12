@@ -6,7 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $installRoot = Join-Path $projectRoot ".tools\tunnel-client"
 $clientPath = Join-Path $installRoot "tunnel-client.exe"
 $manifestPath = Join-Path $installRoot "windows-no-console.json"
-$runtimeVersion = "0.0.13-no-console.1"
+$runtimeVersion = "0.0.13-no-console.2"
 
 if ((Test-Path -LiteralPath $clientPath -PathType Leaf) -and (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
     $installed = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
