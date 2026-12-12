@@ -15,7 +15,7 @@ fs.mkdirSync(path.join(os.tmpdir(), ".agents"), { recursive: true });
 for (const mode of ["recognized-272k", "unknown", "unversioned-exec"]) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), ".agents/codex-plus-native-metadata-"));
   const known = { ...template, slug: "gpt-test" };
-  const clientModel = { ...template, slug: route };
+  const clientModel = { ...template, slug: route, visibility: "hide" };
   if (mode === "unversioned-exec") delete clientModel.comp_hash;
   const catalog = path.join(home, "catalog.json");
   fs.writeFileSync(catalog, JSON.stringify({ models: mode === "unknown" ? [known] : [known, clientModel] }));

@@ -1084,3 +1084,26 @@ fn client_evidence_skips_large_image_records_and_rechecks_changed_catalogs() {
         "cached client evidence cannot bypass a changed catalog"
     );
 }
+
+#[test]
+fn subscription_metadata_precedes_activation_without_shadowing_visible_routes() {
+    let id = crate::subscription::route_id("gpt-6.3-astra");
+    let mut client = json!({"models":[
+        {"slug":"gpt-6.3-astra","visibility":"list","tool_mode":"code_mode_only","comp_hash":"3000","context_window":272000,"use_responses_lite":true},
+        {"slug":"private","visibility":"hide","tool_mode":"code_mode_only"}
+    ]});
+    assert_eq!(official_entries(&client).len(), 2);
+    preload_subscription_metadata(&mut client);
+    let alias = &client["models"][2];
+    assert_eq!(alias["slug"], id);
+    assert_eq!(alias["visibility"], "hide");
+    assert_eq!(alias["comp_hash"], "3000");
+    assert_eq!(alias["context_window"], 272000);
+    assert_eq!(alias["tool_mode"], "code_mode_only");
+    assert_eq!(alias["use_responses_lite"], false);
+    assert_eq!(official_entries(&client).len(), 2);
+    client["models"][2]["visibility"] = json!("list");
+    preload_subscription_metadata(&mut client);
+    assert_eq!(client["models"].as_array().unwrap().len(), 3);
+    assert_eq!(client["models"][2]["visibility"], "list");
+}

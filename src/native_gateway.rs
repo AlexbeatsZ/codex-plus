@@ -374,6 +374,38 @@ fn catalog_with(
     Ok(json!({"models": models}))
 }
 
+// The renderer can select a newly enabled route before app-server refreshes.
+// Only augment the wire catalog, never the gateway's set of allowed routes.
+fn preload_subscription_metadata(client: &mut Value) {
+    let Some(models) = client["models"].as_array_mut() else {
+        return;
+    };
+    for index in 0..models.len() {
+        let source = &models[index];
+        let Some(id) = source["slug"].as_str() else {
+            continue;
+        };
+        if is_managed_route(id)
+            || source["visibility"] != "list"
+            || source["tool_mode"] != "code_mode_only"
+        {
+            continue;
+        }
+        let alias = crate::subscription::route_id(id);
+        if models.iter().any(|model| model["slug"] == alias) {
+            continue;
+        }
+        let mut hidden = source.clone();
+        hidden["slug"] = json!(alias);
+        hidden["visibility"] = json!("hide");
+        hidden["upgrade"] = Value::Null;
+        hidden["availability_nux"] = Value::Null;
+        hidden["use_responses_lite"] = json!(false);
+        hidden["supported_in_api"] = json!(true);
+        models.push(hidden);
+    }
+}
+
 // Only the fixed prompt is checked: conversation history can be compacted,
 // tools and instructions cannot. o200k is a local estimate, not quota billing
 // and not a promise about a third-party tokenizer. Never truncate user data.
@@ -437,7 +469,7 @@ fn check_client_metadata(
         return Ok(());
     }
     bail!(
-        "模型 {} 的能力信息在本任务创建时尚未加载到 Codex，客户端按未知模型处理（窗口 258k、全部工具内联，每次请求约 15～20 万 token），请求未发送。模型目录现已更新：请新建任务，或从此任务分支后再发送。",
+        "模型 {} 本轮请求缺少代码模式工具 exec，可能导致大量工具定义内联，请求未发送。若刚切换模型，请等目录刷新后在原任务重试。仍失败时可新建任务或分支。",
         entry.display_name
     )
 }
@@ -610,9 +642,9 @@ pub async fn models(
                 }
             }
         };
-        Ok(serde_json::to_vec(&catalog_with(
-            &paths, &apis, &settings, official,
-        )?)?)
+        let mut client = catalog_with(&paths, &apis, &settings, official)?;
+        preload_subscription_metadata(&mut client);
+        Ok(serde_json::to_vec(&client)?)
     })
     .await??;
     let etag = format!("\"{:x}\"", Sha256::digest(&body));

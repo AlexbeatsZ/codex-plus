@@ -8,7 +8,9 @@
 
 ## 版本与部署
 
-- 公共源码 `main` 为 0.3.24（内嵌 local-tools 0.3.3）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
+- 0.3.25 预载公开代码模式模型的隐藏订阅别名，避免保存配置后立刻切换时缺失能力。Mac 需重新启动 launcher 并刷新目录。
+
+- 公共源码 `main` 为 0.3.25（内嵌 local-tools 0.3.3）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
 - 0.3.24（2026-12-01，Mac base 已文件发布）：目录失败改为拒绝；普通官方、订阅和外接模型转发前核对本轮 rollout 的实际窗口、模型与 `comp_hash`，补上带 `exec` / 无工具的回退漏网。258400 时上下文圆环本身变红，不增加图标；这只是窗口提醒，不能单凭数值断定回退。本机官方 Astra 目录当前为 272000（有效 258400）、`code_mode_only`、`comp_hash=3000`，已确认的同窗模型仍正常发送。详见 `docs/design/mobile-remote-providers.md` 0.3.24 节；Mac 正式入口已固定证书签名并原子替换，Release `v0.3.24` 已上传（实现源码 ef31eb0）；launcher 80325 / ChatGPT 80330 / Tunnel 99599 未重启，需下次显式启动加载。Windows 本次未更新。
 - 2026-11-23 Mac 源码已迁到 `/Users/meta/Developer/codex-plus`；local-tools 0.3.2 的跨机 Mac 默认根已同步更新，Mac runtime 已在新物理目录重建并通过真实工具调用。仅重载 MCP，不中断当前 Codex/launcher；旧项目兼容链接已按用户授权退役；当前官方 GUI 的活动路径缓存需正常退出后另行收尾。OMEN 已迁 `C:/Users/Meta/source/repos/codex-plus`，跨机 OMEN 默认根同步切换；ROG 默认路由已随授权迁移切到 source/repos/codex-plus；设备实际切换与重启验收由 ROG 目录迁移任务记录。
 - 0.3.23（2026-11-26）：订阅账户改为额外优先池 + 自动分配池。`accountOrder` 仍仅保存用户明确授权参与的账户；`accountPriority` 手动排序，自动池按周剩余百分比 / 距重置天数排序，5h 仅作可用性检查。默认会话绑定优先，`forcePriority` 才覆盖已有绑定；绑定记录在 `subscription-affinity.json`（30 天 / 4096 项）。优先目标完成恢复自动分配，5h 耗尽仅暂停；兼容旧临时条件。现有弹窗 API v19 显示新会话目标、双池、周评分和折叠退出/保留设置。详见 `docs/design/account-pool.md`。已三端文件部署并上传 `v0.3.23` / `v0.3.23-rog` / `v0.3.23-omen`，进程未重启；Windows 来源分别为 ROG d95ae18 / OMEN 39864b8，Mac 为 4dde8fc。发布验收记录见当月日志。
