@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const core = window.__codexPlusCore;
-  const VERSION = 2;
+  const VERSION = 3;
   if (window.__codexPlusAutoContinue?.version === VERSION) return;
   window.__codexPlusAutoContinue?.destroy?.();
 
@@ -11,13 +11,14 @@
   const POLL_MS = 15000;
   const STAGGER_MS = 3000;
   const MAX_CONSECUTIVE_FAILURES = 5;
-  const QUOTA_ERROR_RE = /usage.?limit|rate.?limit|subscription_exhausted|subscription_reserve_reached|额度已达|额度耗尽|没有可用账户|保留或临时使用额度|limit_reached/i;
+  const QUOTA_ERROR_RE = /usage.?limit|rate.?limit|subscription_exhausted|subscription_reserve_reached|subscription_reserve_busy|subscription_quota_unknown|额度已达|额度耗尽|没有可用账户|保留或临时使用额度|账户接近保留额度|保留额度暂无法确认|limit_reached/i;
   const MODEL_TEXT_RE = /^(?:GPT-\d|Codex\/|o[1-9](?:\b|-)|Claude\b|Gemini\b)/i;
   const MODEL_LABEL_RE = /select\s+model|model\s+picker|切换模型|选择模型|模型/i;
 
   const enabledThreads = new Set();
   // threadId -> { channel, failedAt, lastResetVersion, attempts, nextCheckAt }
   const waitingThreads = new Map();
+  const consecutiveFailures = new Map();
   const recentAutoDispatches = new Map();
   const inFlightDispatches = new Set();
   const buttons = new Map();
@@ -201,16 +202,17 @@
       return;
     }
     const now = Date.now();
-    const previous = waitingThreads.get(threadId);
     const lastAuto = recentAutoDispatches.get(threadId) || 0;
     const immediateRefail = lastAuto > 0 && now - lastAuto < 90_000;
-    const attempts = immediateRefail ? (previous?.attempts || 0) + 1 : 0;
+    const attempts = immediateRefail ? (consecutiveFailures.get(threadId) || 0) + 1 : 0;
     if (attempts >= MAX_CONSECUTIVE_FAILURES) {
       waitingThreads.delete(threadId);
+      consecutiveFailures.delete(threadId);
       diagnostic("auto-continue-max-retries-reached", { threadId, attempts });
       refreshButtons();
       return;
     }
+    consecutiveFailures.set(threadId, attempts);
     const backoffMs = attempts === 0 ? 5000 : Math.min(600_000, 60_000 * Math.pow(2, attempts - 1));
     waitingThreads.set(threadId, {
       channel: resolvedChannel,
@@ -225,6 +227,7 @@
   }
 
   function clearWaiting(threadId, reason) {
+    consecutiveFailures.delete(threadId);
     if (waitingThreads.delete(threadId)) {
       diagnostic("auto-continue-cleared", { threadId, reason });
       refreshButtons();
@@ -242,6 +245,7 @@
     } else {
       enabledThreads.delete(threadId);
       waitingThreads.delete(threadId);
+      consecutiveFailures.delete(threadId);
     }
     refreshButtons();
     try {
@@ -331,6 +335,9 @@
         );
         diagnostic("auto-continue-manager-bound");
       }
+    }
+    if (!getRequestClient() && typeof window.__codexPlusModelRouting?.install === "function") {
+      try { void window.__codexPlusModelRouting.install(); } catch {}
     }
     return !!subscribedManager || !!getRequestClient();
   }

@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 29;
+  const VERSION = 30;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -733,27 +733,36 @@
     return !!activeRequestClient;
   }
 
+  function inspectFamilyBindings(bindings) {
+    if (!(bindings instanceof Map)) return;
+    for (const map of bindings.values()) {
+      if (!(map instanceof Map)) continue;
+      for (const entry of map.values()) {
+        const raw = entry?.value;
+        const obj = typeof raw?.latest === "function"
+          ? (() => { try { return raw.latest(); } catch { return raw; } })()
+          : raw;
+        installRequestClient(obj);
+        installConversationManager(obj);
+      }
+    }
+  }
+
   function inspectRuntimeValue(value) {
     if (!value || typeof value !== "object") return;
     installRequestClient(value);
     installConversationManager(value);
+    // Codex 0.177.3+ Signal Graph scope nodes expose `node.familyBindings` and
+    // `node.queryClient` without a `.get()` method; inspect them before the
+    // legacy host `.get()` guard so the `local` requestClient is always bound.
+    inspectFamilyBindings(value.node?.familyBindings);
+    inspectFamilyBindings(value.familyBindings);
     const cache = value.node?.queryClient || value.queryClient;
+    if (!queryClient && cache?.getQueryCache && cache?.setQueryData) {
+      queryClient = cache;
+    }
     if (typeof value.get !== "function" || !cache?.getQueryCache || !cache?.setQueryData) return;
     if (!appServerHost) { appServerHost = value; queryClient = cache; }
-    const bindings = value.node?.familyBindings;
-    if (bindings instanceof Map) {
-      for (const map of bindings.values()) {
-        if (!(map instanceof Map)) continue;
-        for (const entry of map.values()) {
-          const raw = entry?.value;
-          const obj = typeof raw?.latest === "function"
-            ? (() => { try { return raw.latest(); } catch { return raw; } })()
-            : raw;
-          installRequestClient(obj);
-          installConversationManager(obj);
-        }
-      }
-    }
     if (installedHosts.has(value)) return;
     installedHosts.add(value);
     const originalGet = value.get;

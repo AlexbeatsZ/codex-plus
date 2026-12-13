@@ -311,3 +311,84 @@ test("supports deeply nested 0.177.3 reasoning picker and requestClient-only thr
     dom.window.close();
   }
 });
+
+test("retries 503 subscription_reserve_busy failures via thread/read and nudges model-routing discovery when client binds late", async () => {
+  const threadId = "01a26f56-77c3-7402-8694-c934060031b0";
+  const dom = new JSDOM(
+    `<!doctype html><body>
+      <div class="composer">
+        <textarea></textarea>
+        <button id="picker" type="button" data-composer-navigation-target="reasoning">Codex/GPT-6.3 Astra 高</button>
+      </div>
+    </body>`,
+    { runScripts: "dangerously", url: "http://localhost/index.html" },
+  );
+  dom.window.document.getElementById("picker").__reactFiber$live = { memoizedProps: { conversationId: threadId }, return: null };
+
+  const rpcCalls = [];
+  let clientReady = false;
+  let installCalls = 0;
+  let poolReady = false;
+  let resetVersion = 0;
+  const fakeClient = {
+    async sendRequest(method, params) {
+      rpcCalls.push({ method, params });
+      if (method === "thread/read") {
+        return {
+          thread: {
+            id: threadId,
+            model: "cp-pool-Z3B0LTYuMy1hc3RyYQ",
+            status: { type: "idle", activeFlags: [] },
+            turns: [{
+              status: "failed",
+              error: {
+                message: "unexpected status 503 Service Unavailable: 账户接近保留额度且仍有请求进行中，请稍后重试, url: http://127.0.0.1:43121/native/abc/backend-api/codex/responses",
+                codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+              },
+            }],
+          },
+        };
+      }
+      return {};
+    },
+  };
+
+  dom.window.codexPlusInvoke = async (path) => {
+    if (path === "/automation/auto-continue/get") return { status: "ok", threads: { [threadId]: true } };
+    if (path === "/automation/status") {
+      return { status: "ok", resetCreditVersion: resetVersion, officialReady: null, poolReady, threadFailures: {} };
+    }
+    return { status: "ok" };
+  };
+  dom.window.__codexPlusModelRouting = {
+    state: { officialNames: new Map(), catalog: [] },
+    conversationManager: () => null,
+    requestClient: () => (clientReady ? fakeClient : null),
+    install: () => { installCalls += 1; clientReady = true; return Promise.resolve(true); },
+    threadModel: () => "",
+  };
+
+  dom.window.eval(coreScript);
+  dom.window.eval(script);
+  try {
+    await flush();
+    assert.ok(installCalls >= 1, "should nudge model-routing install when local requestClient is missing");
+    assert.equal(dom.window.__codexPlusAutoContinue.health().clientBound, true);
+
+    // Poll detects 503 subscription_reserve_busy via thread/read -> arms waiting
+    await dom.window.__codexPlusAutoContinue.pollOnce();
+    assert.equal(dom.window.__codexPlusAutoContinue.state.waitingThreads.has(threadId), true);
+    assert.equal(rpcCalls.filter((c) => c.method === "turn/start").length, 0);
+
+    // Pool becomes ready -> sends turn/start
+    poolReady = true;
+    resetVersion = 1;
+    await dom.window.__codexPlusAutoContinue.pollOnce();
+    const starts = rpcCalls.filter((c) => c.method === "turn/start");
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].params.threadId, threadId);
+  } finally {
+    dom.window.__codexPlusAutoContinue?.destroy();
+    dom.window.close();
+  }
+});

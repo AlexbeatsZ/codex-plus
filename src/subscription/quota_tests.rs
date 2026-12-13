@@ -1287,3 +1287,67 @@ async fn near_reserve_blocks_parallel_debits_and_refreshes_after_stream_drop() {
         2
     );
 }
+
+#[tokio::test]
+async fn zero_reserve_allows_parallel_requests_near_zero_and_still_blocks_at_zero() {
+    let mut f = fixture().await;
+    f.config.account_order.truncate(1);
+    f.config
+        .account_reserves
+        .get_mut(&f.ids[0])
+        .unwrap()
+        .short_term_percent = Some(0);
+    f.config.save(&f.router.paths).unwrap();
+    // 3% remaining (> 0%, <= 5%): 0% reserve has nothing below it to protect, so parallel requests succeed.
+    mount_usage(&f, 200, serde_json::to_value(usage(97.0, 0.0)).unwrap()).await;
+    mount_response(&f, "a", success()).await;
+    let first = f
+        .router
+        .responses(
+            HeaderMap::new(),
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["x-codex-plus-account-record"], f.ids[0]);
+    let second = send(&f).await;
+    assert_eq!(second.0, StatusCode::OK);
+    assert_eq!(second.1, f.ids[0]);
+    drop(first);
+
+    // At 0% remaining, evaluate() still blocks the account.
+    assert!(matches!(
+        evaluate(&usage(100.0, 0.0), &f.config.account_reserves[&f.ids[0]]),
+        ReserveStatus::Reserved(_)
+    ));
+}
+
+#[tokio::test]
+async fn pool_has_available_account_waits_while_near_reserve_account_is_busy() {
+    let mut f = fixture().await;
+    f.config.account_order.truncate(1);
+    f.config
+        .account_reserves
+        .get_mut(&f.ids[0])
+        .unwrap()
+        .short_term_percent = Some(50);
+    f.config.save(&f.router.paths).unwrap();
+    mount_usage(&f, 200, serde_json::to_value(usage(49.0, 0.0)).unwrap()).await;
+    mount_response(&f, "a", success()).await;
+
+    let first = f
+        .router
+        .responses(
+            HeaderMap::new(),
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    // While the near-reserve account has an in-flight stream, pool is NOT ready for auto-continue.
+    assert!(!f.router.pool_has_available_account().await);
+    // Once the stream completes, pool becomes available again.
+    drop(first);
+    assert!(f.router.pool_has_available_account().await);
+}

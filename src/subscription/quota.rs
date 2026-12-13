@@ -81,12 +81,13 @@ pub(super) fn remaining(window: &UsageWindow) -> Option<f64> {
     (used.is_finite() && (0.0..=100.0).contains(&used)).then_some(100.0 - used)
 }
 
-fn near_reserve(usage: &Usage, reserve: &AccountReserve) -> bool {
+pub(super) fn near_reserve(usage: &Usage, reserve: &AccountReserve) -> bool {
     windows(usage).any(|window| {
         threshold(reserve, window).is_some_and(|(percent, _)| {
-            remaining(window).is_some_and(|value| {
-                value > f64::from(percent) && value <= f64::from(percent) + 5.0
-            })
+            percent > 0
+                && remaining(window).is_some_and(|value| {
+                    value > f64::from(percent) && value <= f64::from(percent) + 5.0
+                })
         })
     })
 }

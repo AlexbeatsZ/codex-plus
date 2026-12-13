@@ -114,7 +114,7 @@ UI 显示的历史不直接读 rollout，而是读 `$CODEX_HOME/thread_history_1
   - 每张可用卡独立提供“5h 耗尽自动用”与“周额度耗尽自动用”两个分开的复选框（严格按各自窗口 `used_percent` 判断，不混淆 5h 与周窗口）。
   - 任一条件启用且该卡有 `expires_at` 时，后端常驻调度器保证在**卡片到期前 5 分钟（`expires_at - 300s`）无论额度百分比如何强制尝试使用**；遇到 `nothing_to_reset` 时在最后 5 分钟内节流重试。
   - 规则创建时生成并持久化固定 `redeem_request_id`，网络失败置 `uncertain=true` 并沿用同一 ID 重试，绝不重复扣卡；一旦成功消耗（或手动消耗该卡、或卡已过期/不可用），规则自动删除取消；成功后立刻清理 `SubscriptionApi` 额度冷却并刷新额度、递增 `resetCreditVersion` 以唤醒等待中的自动继续任务。
-- 0.3.28（`assets/auto-continue.js` + `/automation/*`）在 Composer 模型选择器旁注入单任务「自动继续」开关（持久化在 `.codex-plus/auto-continue.json`，新草稿开启会在首轮 `turn/started` 时自动转移到新 `threadId`）。当该任务因额度不足（`usageLimitExceeded` 或网关 429，排除 `image_gen`）中断且处于空闲无待审批状态时，等待官方账户或订阅池额度恢复（含重置卡触发恢复），恢复后自动发送固定续跑提示并防止连续报错死循环。
+- 0.3.28（`assets/auto-continue.js` + `/automation/*`）在 Composer 模型选择器旁注入单任务「自动继续」开关（持久化在 `.codex-plus/auto-continue.json`，新草稿开启会在首轮 `turn/started` 时自动转移到新 `threadId`）。当该任务因额度不足（`usageLimitExceeded`、网关 429 或订阅池可重试 503 `subscription_reserve_busy` / `subscription_quota_unknown`，排除 `image_gen` 与主动停用 `pool_disabled`）中断且处于空闲无待审批状态时，等待官方账户或订阅池额度恢复（含重置卡触发恢复及临界繁忙释放），恢复后自动发送固定续跑提示并按独立失败计数防止连续报错死循环。0.3.30 修复 `0.177.3` Signal Graph 作用域节点缺少 `.get()` 导致 `local` `requestClient` 未绑定问题。
 - 文件选择接受任意文本扩展名，只填入 textarea；“导入”负责最终解析和保存。失败保留原文，成功清空并返回账户页。
 
 2026-10-23 隔离原生登录页审查：正式 0.3.3 与运行中 renderer v9 均已含未登录入口，但新页面 h1 为“登录 ChatGPT”、按钮为“继续登录”，旧规则匹配不到。v11 已在同一隔离官方页面显示唯一入口，并监听 React 原地更新的文字与 aria-label；无关聊天文字变化不触发菜单扫描。新源码未注入当前生产实例。订阅账户轮换见 [account-pool.md](account-pool.md)，不通过手动切换事务完成。

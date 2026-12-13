@@ -191,6 +191,12 @@ impl SubscriptionApi {
                     continue;
                 }
             }
+            if let Some(reserve) = reserve
+                && quota::near_reserve(&usage, reserve)
+                && self.is_foreground_busy(id)
+            {
+                continue;
+            }
             return true;
         }
         false
