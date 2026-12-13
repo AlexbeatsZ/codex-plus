@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const core = window.__codexPlusCore;
-  const VERSION = 1;
+  const VERSION = 2;
   if (window.__codexPlusAutoContinue?.version === VERSION) return;
   window.__codexPlusAutoContinue?.destroy?.();
 
@@ -47,10 +47,11 @@
       .cp-auto-continue-btn {
         display: inline-flex;
         align-items: center;
+        flex: 0 0 auto;
         gap: 5px;
         height: 26px;
         padding: 0 9px;
-        margin-left: 4px;
+        margin: 0 4px;
         border: 1px solid rgba(128, 128, 136, 0.28);
         border-radius: 999px;
         background: transparent;
@@ -61,6 +62,7 @@
         line-height: 1;
         white-space: nowrap;
         cursor: pointer;
+        pointer-events: auto;
         transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
       }
       .cp-auto-continue-btn:hover {
@@ -102,13 +104,18 @@
     return window.__codexPlusModelRouting?.conversationManager?.("local") || null;
   }
 
+  function getRequestClient() {
+    return window.__codexPlusModelRouting?.requestClient?.("local") || getManager()?.requestClient || null;
+  }
+
   function threadIdForElement(element) {
+    if (!element) return null;
     const key = Object.getOwnPropertyNames(element).find((name) => name.startsWith("__reactFiber$"));
     if (key) {
-      for (let fiber = element[key], depth = 0; fiber && depth < 120; fiber = fiber.return, depth += 1) {
+      for (let fiber = element[key], depth = 0; fiber && depth < 150; fiber = fiber.return, depth += 1) {
         const props = fiber.memoizedProps;
         if (!props || typeof props !== "object") continue;
-        const id = props.conversationId || props.threadId;
+        const id = props.conversationId || props.threadId || props.value?.conversationId;
         if (typeof id === "string" && id) return id;
       }
     }
@@ -132,40 +139,63 @@
     return QUOTA_ERROR_RE.test(text);
   }
 
-  function channelForThread(threadId, fallbackChannel = "") {
-    const manager = getManager();
-    const conv = manager?.getConversation?.(threadId);
-    const model = String(
-      conv?.latestModel
-      || conv?.latestCollaborationMode?.settings?.model
-      || window.__codexPlusModelRouting?.threadModel?.(threadId)
-      || "",
-    );
-    if (model.startsWith("cp-pool-")) return "subscription";
-    if (model.startsWith("cp-")) return "external";
+  function channelForModel(model, fallbackChannel = "") {
+    const id = String(model || "");
+    if (id.startsWith("cp-pool-")) return "subscription";
+    if (id.startsWith("cp-")) return "external";
     if (fallbackChannel === "subscription" || fallbackChannel === "official") return fallbackChannel;
     return "official";
   }
 
-  function isThreadIdle(manager, threadId) {
-    if (!manager || !threadId) return false;
-    const conv = manager.getConversation?.(threadId);
-    if (!conv) return true;
-    const status = String(conv.status?.type || conv.status || "idle").toLowerCase();
+  function channelForThread(threadId, fallbackChannel = "", threadRecord = null) {
+    const manager = getManager();
+    const conv = manager?.getConversation?.(threadId);
+    const model = String(
+      threadRecord?.model
+      || conv?.latestModel
+      || conv?.latestCollaborationMode?.settings?.model
+      || window.__codexPlusModelRouting?.threadModel?.(threadId)
+      || "",
+    );
+    return channelForModel(model, fallbackChannel);
+  }
+
+  function isThreadObjectIdle(thread) {
+    if (!thread) return true;
+    const status = String(thread.status?.type || thread.status || "idle").toLowerCase();
     if (["inprogress", "in_progress", "running", "active", "streaming"].includes(status)) return false;
-    if (conv.hasActiveTurn === true || conv.isStreaming === true) return false;
-    if (Array.isArray(conv.pendingApprovals) && conv.pendingApprovals.length > 0) return false;
-    if (Array.isArray(conv.turns) && conv.turns.length > 0) {
-      const last = conv.turns[conv.turns.length - 1];
+    if (Array.isArray(thread.status?.activeFlags) && thread.status.activeFlags.length > 0) return false;
+    if (thread.hasActiveTurn === true || thread.isStreaming === true) return false;
+    if (Array.isArray(thread.pendingApprovals) && thread.pendingApprovals.length > 0) return false;
+    if (Array.isArray(thread.turns) && thread.turns.length > 0) {
+      const last = thread.turns[thread.turns.length - 1];
       const lastStatus = String(last?.status || "").toLowerCase();
       if (["inprogress", "in_progress", "running", "pending"].includes(lastStatus)) return false;
     }
     return true;
   }
 
-  function armWaiting(threadId, channel, source) {
+  function isThreadIdle(manager, threadId) {
+    if (!threadId) return false;
+    const conv = manager?.getConversation?.(threadId);
+    if (!conv) return true;
+    return isThreadObjectIdle(conv);
+  }
+
+  async function readThreadLive(threadId, includeTurns = true) {
+    const client = getRequestClient();
+    if (!client || typeof client.sendRequest !== "function") return null;
+    try {
+      const res = await client.sendRequest("thread/read", { threadId, includeTurns }, { priority: "background", timeoutMs: 8000 });
+      return res?.thread || res || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function armWaiting(threadId, channel, source, threadRecord = null) {
     if (!threadId || !enabledThreads.has(threadId)) return;
-    const resolvedChannel = channelForThread(threadId, channel);
+    const resolvedChannel = channelForThread(threadId, channel, threadRecord);
     if (resolvedChannel === "external") {
       diagnostic("auto-continue-external-unsupported", { threadId, source });
       return;
@@ -237,7 +267,10 @@
         }
       }
       refreshButtons();
-      if (enabledThreads.size > 0) void pollOnce();
+      if (enabledThreads.size > 0) {
+        ensurePolling();
+        void pollOnce();
+      }
     } catch (error) {
       stateLoaded = false;
       diagnostic("auto-continue-load-failed", { message: String(error?.message || error) });
@@ -283,39 +316,48 @@
 
   function bindManager() {
     const manager = getManager();
-    if (!manager || manager === subscribedManager) return !!subscribedManager;
-    if (unsubscribeManager) {
-      try { unsubscribeManager(); } catch {}
-      unsubscribeManager = null;
+    if (manager && manager !== subscribedManager) {
+      if (unsubscribeManager) {
+        try { unsubscribeManager(); } catch {}
+        unsubscribeManager = null;
+      }
+      subscribedManager = manager;
+      const addCb = manager.events?.addNotificationCallback;
+      if (typeof addCb === "function") {
+        unsubscribeManager = addCb.call(
+          manager.events,
+          ["error", "turn/completed", "turn/started"],
+          handleNotification,
+        );
+        diagnostic("auto-continue-manager-bound");
+      }
     }
-    subscribedManager = manager;
-    const addCb = manager.events?.addNotificationCallback;
-    if (typeof addCb === "function") {
-      unsubscribeManager = addCb.call(
-        manager.events,
-        ["error", "turn/completed", "turn/started"],
-        handleNotification,
-      );
-      diagnostic("auto-continue-manager-bound");
-    }
-    return true;
+    return !!subscribedManager || !!getRequestClient();
   }
 
   async function dispatchContinue(threadId) {
     if (inFlightDispatches.has(threadId) || !enabledThreads.has(threadId)) return false;
     const manager = getManager();
-    if (!manager) return false;
-    if (!isThreadIdle(manager, threadId)) {
+    const client = getRequestClient();
+    if (!manager && !client) return false;
+    if (manager && !isThreadIdle(manager, threadId)) {
       diagnostic("auto-continue-deferred-busy", { threadId });
       return false;
+    }
+    if (!manager && client) {
+      const live = await readThreadLive(threadId, false);
+      if (live && !isThreadObjectIdle(live)) {
+        diagnostic("auto-continue-deferred-busy", { threadId, source: "thread/read" });
+        return false;
+      }
     }
     inFlightDispatches.add(threadId);
     recentAutoDispatches.set(threadId, Date.now());
     try {
-      if (typeof manager.sendFollowUpMessage === "function") {
+      if (typeof manager?.sendFollowUpMessage === "function") {
         await manager.sendFollowUpMessage(threadId, { prompt: CONTINUE_PROMPT });
-      } else if (typeof manager.requestClient?.sendRequest === "function") {
-        await manager.requestClient.sendRequest("turn/start", {
+      } else if (typeof client?.sendRequest === "function") {
+        await client.sendRequest("turn/start", {
           threadId,
           input: [{ type: "text", text: CONTINUE_PROMPT }],
         });
@@ -323,7 +365,7 @@
         throw new Error("当前客户端缺少发送续跑消息接口");
       }
       waitingThreads.delete(threadId);
-      diagnostic("auto-continue-sent", { threadId });
+      diagnostic("auto-continue-sent", { threadId, transport: manager ? "manager" : "requestClient" });
       refreshButtons();
       return true;
     } catch (error) {
@@ -336,6 +378,39 @@
       return false;
     } finally {
       inFlightDispatches.delete(threadId);
+    }
+  }
+
+  async function inspectEnabledThreadsViaClient(failures) {
+    const manager = getManager();
+    const client = getRequestClient();
+    for (const threadId of enabledThreads) {
+      if (inFlightDispatches.has(threadId)) continue;
+      // Check backend-recorded 429 failure first (cheap).
+      const failure = failures[threadId];
+      if (failure && !waitingThreads.has(threadId)) {
+        const failedAtMs = Number(failure.at || 0) * 1000;
+        const lastAuto = recentAutoDispatches.get(threadId) || 0;
+        if (failedAtMs > lastAuto) {
+          const live = manager ? null : await readThreadLive(threadId, false);
+          const idle = manager ? isThreadIdle(manager, threadId) : isThreadObjectIdle(live);
+          if (idle) {
+            armWaiting(threadId, failure.channel, "backend-429", live);
+            continue;
+          }
+        }
+      }
+      // When ConversationManager notifications are unavailable (e.g. 0.177.3+),
+      // inspect the enabled thread directly via thread/read to catch quota-failed turns.
+      if (!subscribedManager && client && !waitingThreads.has(threadId)) {
+        const live = await readThreadLive(threadId, true);
+        if (!live || !isThreadObjectIdle(live)) continue;
+        const turns = Array.isArray(live.turns) ? live.turns : [];
+        const lastTurn = turns[turns.length - 1];
+        if (String(lastTurn?.status || "").toLowerCase() === "failed" && isQuotaError(lastTurn?.error)) {
+          armWaiting(threadId, "", "thread-read-failed", live);
+        }
+      }
     }
   }
 
@@ -357,23 +432,11 @@
       if (Number.isFinite(resetVer) && resetVer > lastKnownResetVersion) {
         lastKnownResetVersion = resetVer;
       }
-      // Absorb backend-recorded 429 quota failures for enabled threads that are currently idle.
       const failures = status.threadFailures && typeof status.threadFailures === "object"
         ? status.threadFailures
         : {};
-      const manager = getManager();
-      for (const threadId of enabledThreads) {
-        if (waitingThreads.has(threadId) || inFlightDispatches.has(threadId)) continue;
-        const failure = failures[threadId];
-        if (!failure) continue;
-        const failedAtMs = Number(failure.at || 0) * 1000;
-        const lastAuto = recentAutoDispatches.get(threadId) || 0;
-        if (failedAtMs > lastAuto && isThreadIdle(manager, threadId)) {
-          armWaiting(threadId, failure.channel, "backend-429");
-        }
-      }
+      await inspectEnabledThreadsViaClient(failures);
 
-      // If we newly detected a waiting thread, refresh readiness immediately on next cycle.
       const now = Date.now();
       const readyIds = [];
       for (const [threadId, entry] of waitingThreads.entries()) {
@@ -402,7 +465,7 @@
       diagnostic("auto-continue-poll-failed", { message: String(error?.message || error) });
     } finally {
       polling = false;
-      if (waitingThreads.size === 0 && pollTimer) {
+      if (waitingThreads.size === 0 && enabledThreads.size === 0 && pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
@@ -434,6 +497,7 @@
   function isModelPickerButton(button, modelNames) {
     if (!button || button.hasAttribute(ATTR) || button.closest(`[${ATTR}]`)) return false;
     if (button.closest(".cp-account-dialog, .cp-api-dialog")) return false;
+    if (button.getAttribute("data-composer-navigation-target") === "reasoning") return true;
     const text = core.text(button);
     const label = `${button.getAttribute("aria-label") || ""} ${button.getAttribute("title") || ""}`.trim();
     const hasPopup = button.hasAttribute("aria-haspopup")
@@ -441,7 +505,7 @@
       || button.hasAttribute("data-state");
     if (!hasPopup && !MODEL_LABEL_RE.test(label)) return false;
     if (MODEL_LABEL_RE.test(label)) return true;
-    if (!text || text.length > 64) return false;
+    if (!text || text.length > 80) return false;
     if (MODEL_TEXT_RE.test(text)) return true;
     for (const name of modelNames) {
       if (name && (text === name || text.startsWith(`${name} `))) return true;
@@ -451,14 +515,41 @@
 
   function hasComposerSibling(button) {
     let cur = button.parentElement;
-    for (let depth = 0; cur && depth < 8; depth += 1, cur = cur.parentElement) {
+    // Modern Codex wraps the model picker inside nested @container and display:contents
+    // elements (depth ~11 to ComposerLayoutFooter), so allow up to 20 levels.
+    for (let depth = 0; cur && depth < 20; depth += 1, cur = cur.parentElement) {
       if (cur.querySelector('textarea, [contenteditable="true"], [role="textbox"]')) return cur;
     }
     return null;
   }
 
-  function updateButton(button, anchor) {
-    const threadId = threadIdForElement(anchor) || threadIdForElement(button);
+  function insertionAnchorForPicker(button) {
+    // In 0.177+, the reasoning/model picker button sits inside an `absolute inset-0`
+    // span inside an `@container/composer-control` wrapper inside a `relative flex`
+    // slot. Step out of those internal layout spans so the injected toggle sits cleanly
+    // in the Composer footer flex row right beside the model picker.
+    let anchor = button;
+    let cur = button.parentElement;
+    for (let depth = 0; cur && depth < 4; depth += 1, cur = cur.parentElement) {
+      const cls = String(cur.className || "");
+      const isInternalWrapper =
+        cur.tagName === "SPAN"
+        && (cls.includes("absolute") || cls.includes("@container") || cls.includes("min-w-token-button-composer"));
+      if (isInternalWrapper) {
+        anchor = cur;
+      } else {
+        break;
+      }
+    }
+    return anchor;
+  }
+
+  function updateButton(button, picker) {
+    const threadId = threadIdForElement(picker) || threadIdForElement(button);
+    if (pendingDraftArmed && threadId && !enabledThreads.has(threadId)) {
+      pendingDraftArmed = false;
+      void setThreadEnabled(threadId, true);
+    }
     button.dataset.threadId = threadId || "";
     const active = threadId ? enabledThreads.has(threadId) : pendingDraftArmed;
     const waiting = !!(threadId && waitingThreads.has(threadId));
@@ -479,13 +570,13 @@
   }
 
   function refreshButtons() {
-    for (const [anchor, button] of buttons.entries()) {
-      if (!anchor.isConnected || !button.isConnected) {
+    for (const [picker, button] of buttons.entries()) {
+      if (!picker.isConnected || !button.isConnected) {
         button.remove();
-        buttons.delete(anchor);
+        buttons.delete(picker);
         continue;
       }
-      updateButton(button, anchor);
+      updateButton(button, picker);
     }
   }
 
@@ -495,14 +586,13 @@
     installStyle();
     const modelNames = knownModelNames();
     const seenComposers = new Set();
-    for (const button of document.querySelectorAll("button")) {
-      if (!isModelPickerButton(button, modelNames)) continue;
-      const composer = hasComposerSibling(button);
+    for (const picker of document.querySelectorAll("button")) {
+      if (!isModelPickerButton(picker, modelNames)) continue;
+      const composer = hasComposerSibling(picker);
       if (!composer || seenComposers.has(composer)) continue;
       seenComposers.add(composer);
-      let toggle = buttons.get(button);
+      let toggle = buttons.get(picker);
       if (!toggle || !toggle.isConnected) {
-        // Avoid duplicates inside the same composer toolbar.
         const existing = composer.querySelector(`button[${ATTR}]`);
         if (existing && existing !== toggle) existing.remove();
         toggle = document.createElement("button");
@@ -513,14 +603,15 @@
         toggle.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
-          const threadId = threadIdForElement(button) || threadIdForElement(toggle);
+          const threadId = threadIdForElement(picker) || threadIdForElement(toggle);
           const next = threadId ? !enabledThreads.has(threadId) : !pendingDraftArmed;
           void setThreadEnabled(threadId, next);
         });
-        button.insertAdjacentElement("afterend", toggle);
-        buttons.set(button, toggle);
+        const anchor = insertionAnchorForPicker(picker);
+        anchor.insertAdjacentElement("afterend", toggle);
+        buttons.set(picker, toggle);
       }
-      updateButton(toggle, button);
+      updateButton(toggle, picker);
     }
     refreshButtons();
   }
@@ -536,7 +627,7 @@
     installStyle();
     void loadPersistedState();
     bindManager();
-    if (!subscribedManager && !managerTimer) {
+    if (!managerTimer) {
       let attempts = 0;
       managerTimer = setInterval(() => {
         attempts += 1;
@@ -575,6 +666,7 @@
     health: () => ({
       installed: !destroyed,
       managerBound: !!subscribedManager,
+      clientBound: !!getRequestClient(),
       enabledCount: enabledThreads.size,
       waitingCount: waitingThreads.size,
       buttonCount: buttons.size,

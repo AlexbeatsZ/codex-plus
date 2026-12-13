@@ -211,3 +211,103 @@ test("draft toggle transfers automatically to the new thread on first turn/start
     f.close();
   }
 });
+
+test("supports deeply nested 0.177.3 reasoning picker and requestClient-only thread/read + turn/start flow", async () => {
+  const threadId = "01a26f56-77c3-7402-8694-c934060031b0";
+  const dom = new JSDOM(
+    `<!doctype html><body>
+      <div class="ComposerLayoutFooter">
+        <div contenteditable="true" role="textbox"></div>
+        <div class="col-span-full row-start-2 flex min-w-0 items-center">
+          <div class="contents col-start-3 row-start-2">
+            <div class="contents">
+              <div class="contents">
+                <div class="contents">
+                  <span class="contents">
+                    <span class="contents">
+                      <span id="picker-outer" class="relative flex min-w-token-button-composer items-center flex-row-reverse">
+                        <span class="@container/composer-control h-token-button-composer w-px min-w-0 grow">
+                          <span class="pointer-events-none absolute inset-0 flex items-center">
+                            <button id="reasoning-btn" type="button" data-composer-navigation-target="reasoning" aria-haspopup="menu">Codex/GPT-6.3 Astra 高</button>
+                          </span>
+                        </span>
+                      </span>
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <button aria-label="听写"></button>
+        </div>
+      </div>
+    </body>`,
+    { runScripts: "dangerously", url: "http://localhost/index.html" },
+  );
+  const picker = dom.window.document.getElementById("reasoning-btn");
+  const outer = dom.window.document.getElementById("picker-outer");
+  picker.__reactFiber$live = { memoizedProps: { conversationId: threadId }, return: null };
+
+  const rpcCalls = [];
+  let poolReady = false;
+  let resetVersion = 0;
+  const fakeClient = {
+    async sendRequest(method, params) {
+      rpcCalls.push({ method, params });
+      if (method === "thread/read") {
+        return {
+          thread: {
+            id: threadId,
+            model: "cp-pool-Z3B0LTYuMy1hc3RyYQ",
+            status: { type: "idle", activeFlags: [] },
+            turns: [{ status: "failed", error: { codexErrorInfo: "usageLimitExceeded" } }],
+          },
+        };
+      }
+      return {};
+    },
+  };
+
+  dom.window.codexPlusInvoke = async (path, payload) => {
+    if (path === "/automation/auto-continue/get") return { status: "ok", threads: { [threadId]: true } };
+    if (path === "/automation/auto-continue/set") return { status: "ok", ...payload };
+    if (path === "/automation/status") {
+      return { status: "ok", resetCreditVersion: resetVersion, officialReady: null, poolReady, threadFailures: {} };
+    }
+    return { status: "ok" };
+  };
+  dom.window.__codexPlusModelRouting = {
+    state: { officialNames: new Map(), catalog: [] },
+    conversationManager: () => null,
+    requestClient: () => fakeClient,
+    threadModel: () => "",
+  };
+
+  dom.window.eval(coreScript);
+  dom.window.eval(script);
+  try {
+    await flush();
+    const toggle = dom.window.document.querySelector("button[data-codex-plus-auto-continue]");
+    assert.ok(toggle, "toggle should be injected even when picker is nested 11 levels deep");
+    assert.equal(toggle.previousElementSibling, outer, "toggle should be placed outside internal absolute/@container spans");
+    assert.equal(toggle.getAttribute("data-active"), "true");
+    assert.equal(dom.window.__codexPlusAutoContinue.health().clientBound, true);
+
+    // First poll detects quota failure via thread/read -> waiting
+    await dom.window.__codexPlusAutoContinue.pollOnce();
+    assert.equal(dom.window.__codexPlusAutoContinue.state.waitingThreads.has(threadId), true);
+    assert.equal(rpcCalls.filter((c) => c.method === "turn/start").length, 0);
+
+    // Pool recovers + reset credit consumed -> dispatches turn/start via requestClient
+    poolReady = true;
+    resetVersion = 1;
+    await dom.window.__codexPlusAutoContinue.pollOnce();
+    const starts = rpcCalls.filter((c) => c.method === "turn/start");
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0].params.threadId, threadId);
+    assert.equal(starts[0].params.input[0].text, dom.window.__codexPlusAutoContinue.CONTINUE_PROMPT);
+  } finally {
+    dom.window.__codexPlusAutoContinue?.destroy();
+    dom.window.close();
+  }
+});

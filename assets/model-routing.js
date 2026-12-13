@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 27;
+  const VERSION = 28;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -906,6 +906,7 @@
     setNativeForkForTest: (fork, host = {}) => { nativeFork = fork; appServerHost = host; },
     state,
     conversationManager: (hostId = "local") => managersByHost.get(hostId) || null,
+    requestClient: (hostId = "local") => clientsByHost.get(hostId) || null,
     threadModel: (threadId) => threadModels.get(threadId) || "",
     tokenUsage: (threadId, hostId = "local") => managersByHost.get(hostId)?.getConversation?.(threadId)?.latestTokenUsageInfo || null,
   };
