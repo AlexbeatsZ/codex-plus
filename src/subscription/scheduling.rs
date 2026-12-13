@@ -114,6 +114,12 @@ impl SubscriptionApi {
                     {
                         let _ = self.retire_temporary_account(id, reason);
                     }
+                    if config.account_priority.contains(id)
+                        && let Some(exit) = config.account_priority_exit.get(id)
+                        && let Some(reason) = self.check_priority_exit_time_only(id, exit)
+                    {
+                        let _ = self.retire_priority_exit_account(id, reason);
+                    }
                     if self.cooling(id, model) || self.is_rejected_current(id) {
                         return (index, id.clone(), None, false);
                     }
@@ -125,21 +131,28 @@ impl SubscriptionApi {
                         .unwrap_or(&default_reserve);
                     let current =
                         SubscriptionConfig::load(&self.paths).unwrap_or_else(|_| config.clone());
-                    let temp = current.account_temporary.get(id).filter(|t| t.enabled());
-                    let mut status = self
-                        .check_policies(id, Some(reserve), temp, client, deadline)
-                        .await;
-                    // Completed priority goals return to automatic scheduling in this request.
-                    if matches!(status, ReserveStatus::Reserved(_))
-                        && temp.is_some()
-                        && let Ok(current) = SubscriptionConfig::load(&self.paths)
-                        && current.account_order.contains(id)
-                        && !current.account_temporary.contains_key(id)
-                    {
-                        status = self
-                            .check_policies(id, Some(reserve), None, client, deadline)
-                            .await;
+                    if !current.account_order.contains(id) {
+                        return (
+                            index,
+                            id.clone(),
+                            Some(ReserveStatus::Reserved(String::new())),
+                            false,
+                        );
                     }
+                    let temp = current.account_temporary.get(id).filter(|t| t.enabled());
+                    let priority_exit = current
+                        .account_priority
+                        .contains(id)
+                        .then(|| {
+                            current
+                                .account_priority_exit
+                                .get(id)
+                                .filter(|e| e.enabled())
+                        })
+                        .flatten();
+                    let status = self
+                        .check_policies(id, Some(reserve), temp, priority_exit, client, deadline)
+                        .await;
                     let usage = self.quota.latest_unexpired_usage(id);
                     let ready =
                         status == ReserveStatus::Ready && usage.as_ref().is_some_and(available);

@@ -101,6 +101,9 @@ impl SubscriptionApi {
             .unwrap_or_default();
         let temporary =
             crate::store::load_or_quarantine(&paths.state_dir.join("subscription-temporary.json"));
+        let priority_exit = crate::store::load_or_quarantine(
+            &paths.state_dir.join("subscription-priority-exit.json"),
+        );
         let affinity =
             crate::store::load_or_quarantine(&paths.state_dir.join("subscription-affinity.json"));
         Self {
@@ -109,7 +112,7 @@ impl SubscriptionApi {
             refresh_url: REFRESH_URL.into(),
             state: Arc::new(Mutex::new(HashMap::new())),
             rejected: Arc::new(Mutex::new(rejected)),
-            quota: Arc::new(quota::QuotaTracker::with_temporary(temporary)),
+            quota: Arc::new(quota::QuotaTracker::with_ledgers(temporary, priority_exit)),
             config_lock: Arc::default(),
             activity: Arc::default(),
             foreground: Arc::default(),
@@ -185,7 +188,7 @@ impl SubscriptionApi {
                 continue;
             }
             if reserve.is_some() || temporary.is_some() {
-                if self.evaluate_policies(id, &usage, reserve, temporary)
+                if self.evaluate_policies(id, &usage, reserve, temporary, None)
                     != quota::ReserveStatus::Ready
                 {
                     continue;
@@ -238,6 +241,38 @@ impl SubscriptionApi {
                     let _ = self.retire_temporary_unlocked(&mut config, &id, reason);
                 }
             }
+            let priority_exit_ids: Vec<String> = config
+                .account_priority
+                .iter()
+                .filter(|id| {
+                    config
+                        .account_priority_exit
+                        .get(*id)
+                        .is_some_and(|e| e.enabled())
+                })
+                .cloned()
+                .collect();
+            for id in priority_exit_ids {
+                let Some(exit) = config
+                    .account_priority_exit
+                    .get(&id)
+                    .filter(|e| e.enabled())
+                    .cloned()
+                else {
+                    continue;
+                };
+                if let Some(reason) = self.check_priority_exit_time_only(&id, &exit) {
+                    let _ = self.retire_priority_exit_unlocked(&mut config, &id, reason);
+                    continue;
+                }
+                if exit.needs_usage()
+                    && let Some(usage) = self.quota.latest_unexpired_usage(&id)
+                    && let quota::ReserveStatus::Reserved(reason) =
+                        self.evaluate_priority_exit_usage(&id, &usage, &exit)
+                {
+                    let _ = self.retire_priority_exit_unlocked(&mut config, &id, reason);
+                }
+            }
             let quota_states = self.quota_states(&config);
             (config, quota_states)
         };
@@ -265,6 +300,9 @@ impl SubscriptionApi {
         config
             .account_priority
             .retain(|id| config.account_order.contains(id));
+        config
+            .account_priority_exit
+            .retain(|id, _| config.account_priority.contains(id));
         config
             .account_temporary
             .retain(|id, _| config.account_order.contains(id));
@@ -617,10 +655,22 @@ impl SubscriptionApi {
             }
             let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
             let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
-            if reserve.is_some() || temporary.is_some() {
+            let priority_exit = config
+                .account_priority
+                .contains(id)
+                .then(|| config.account_priority_exit.get(id).filter(|e| e.enabled()))
+                .flatten();
+            if reserve.is_some() || temporary.is_some() || priority_exit.is_some() {
                 let started = tokio::time::Instant::now();
                 let status = self
-                    .check_policies(id, reserve, temporary, &client, started + quota_budget)
+                    .check_policies(
+                        id,
+                        reserve,
+                        temporary,
+                        priority_exit,
+                        &client,
+                        started + quota_budget,
+                    )
                     .await;
                 quota_budget = quota_budget.saturating_sub(started.elapsed());
                 match status {

@@ -229,21 +229,12 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 距保留/周目标 5 个百分点以内缩短为 3 秒。查询未知不授权调用。响应头与标准 SSE 额度事件
 持续更新缓存；迟到较低用量和部分窗口不覆盖并发较新观测。
 
-额外优先池可以不设退出条件，保持到手动移除；也可组合设置，任一条件满足即恢复自动分配：
+0.3.31 将「额外优先池」与「临时加入」彻底拆分为两个正交维度（API 页 v22）：
 
-- `accountTemporary[id].weeklyRemainingPercent`：周剩余低于或等于 0–100 的整数；0 表示周额度耗尽。
-- `durationMinutes`：1–43200 分钟，`now >= expiresAt` 时退出。
-- `untilReset: "long"`：记录当前周窗口 reset，达到该时间或观察到周窗口前进时退出。
-
-优先目标完成只移除 `accountPriority` 及 `accountTemporary`，保留 `accountOrder`、reserve 和
-会话绑定。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。
-达到目标的当前流继续完成；调度在同一请求内重新读取配置，避免重新套用已结束的条件。
-后台自动激活跳过优先账户，避免未经用户前台请求消耗优先目标。
-
-旧 `accountTemporary` 在读取时按原参与顺序迁入优先池；其 5h/周“本次使用百分比”、
-5h 重置条件及跨重置累计账本保留兼容，界面标为原条件。迁移后条件完成也恢复自动分配，
-不再取消参与。目标进度仍在 `subscription-temporary.json`，完成原因写入
-`subscription.temporary.completed`。旧模式的说明见 0.3.18/0.3.19 月度日志。
+- **额外优先池**（`accountPriority` + 独立退出条件 `accountPriorityExit`，进度账本 `.codex-plus/subscription-priority-exit.json`）：决定已参与账户的手动优先顺序，可不设退出条件（保持优先直到手动移除），也可组合设 `weeklyRemainingPercent`（周剩余 ≤ 0–100%）、`durationMinutes`（1–43200 分钟）或 `untilReset: "long"`（周重置）。任一条件满足只移除 `accountPriority` 及 `accountPriorityExit`，保留 `accountOrder`、reserve、会话绑定与正交的 `accountTemporary`（恢复自动分配）。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。完成日志写入 `subscription.priority_exit.completed`。
+- **临时加入**（独立 `accountTemporary`，进度账本 `.codex-plus/subscription-temporary.json`）：与优先池正交——任何账户均可独立「临时加入」（不强制进入优先池），也可同时点「加入优先池」，从而同时支持**不优先临时加入**与**优先临时加入**。至少设置一项条件才生效：`shortTermPercent`（5h 本次使用 1–100%）、`longTermPercent`（周本次使用 1–100%）、`durationMinutes`（1–43200 分钟）、`untilReset`（`"short"` 下次 5h 刷新 / `"long"` 下次周刷新）。任一条件达成后**彻底移出整个额度池**（同步移除 `accountOrder`、`accountPriority`、`accountPriorityExit` 与 `accountTemporary`），完成日志写入 `subscription.temporary.completed`。未参与账户仅通过「临时加入」建草稿时，在至少填一项条件前不写入 `accountOrder`。
+- 兼容迁移：读取旧版 0.3.23–0.3.30 配置时，仅把已在 `accountPriority` 中且含 `weeklyRemainingPercent` 的 `accountTemporary` 条目迁入 `accountPriorityExit`，不再把普通临时加入账户强制推入优先池。
+- 达到目标的当前流继续完成；调度在同一请求内重新读取配置，避免重新套用已结束的条件。后台自动激活同时跳过优先账户与临时加入账户。
 
 界面在现有订阅弹窗内显示“新会话预计使用”、两个池、手动上/下移及“恢复自动”按钮，
 逐账户可用性、周评分、额度与退出条件；未参与账户独立列出。刷新额度后重新排序，

@@ -196,7 +196,7 @@ async fn duration_and_week_reset_exit_priority_but_short_exhaustion_does_not() {
     let mut f = fixture().await;
     let id = f.ids[2].clone();
     f.config.account_priority = vec![id.clone()];
-    f.config.account_temporary.insert(
+    f.config.account_priority_exit.insert(
         id.clone(),
         AccountTemporary {
             until_reset: Some(TemporaryResetTarget::Long),
@@ -221,7 +221,8 @@ async fn duration_and_week_reset_exit_priority_but_short_exhaustion_does_not() {
             .account_priority
             .is_empty()
     );
-    f.config.account_temporary.insert(
+    f.config.account_priority = vec![id.clone()];
+    f.config.account_priority_exit.insert(
         id.clone(),
         AccountTemporary {
             duration_minutes: Some(1),
@@ -231,7 +232,7 @@ async fn duration_and_week_reset_exit_priority_but_short_exhaustion_does_not() {
     f.api.save(f.config.clone()).unwrap();
     f.api
         .quota
-        .temporary
+        .priority_exit
         .lock()
         .unwrap()
         .get_mut(&id)
@@ -272,4 +273,113 @@ fn weekly_score_uses_window_duration_instead_of_primary_secondary_position() {
     assert!(available(&value));
     value.rate_limit.as_mut().unwrap().allowed = Some(false);
     assert!(!available(&value));
+}
+
+#[tokio::test]
+async fn temporary_join_works_both_with_and_without_priority_and_exits_entire_pool() {
+    let mut f = fixture().await;
+    let c = f.ids[2].clone();
+
+    // 1. Non-priority temporary join: c has lower weekly score than a, so a is chosen first,
+    //    and c is NOT forced into account_priority.
+    f.config.account_temporary.insert(
+        c.clone(),
+        AccountTemporary {
+            short_term_percent: Some(10),
+            ..Default::default()
+        },
+    );
+    f.api.save(f.config.clone()).unwrap();
+    for (id, u) in f
+        .ids
+        .iter()
+        .zip([usage(20., 40., 1), usage(10., 20., 4), usage(60., 10., 6)])
+    {
+        f.api.quota.record(id, Some(u));
+    }
+    let loaded = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(loaded.account_priority.is_empty());
+    assert_eq!(send(&f, "auto-temp").await.1, f.ids[0]);
+    // Reaching c's temporary usage cap (+10% from 60% -> 70%) removes c completely from account_order.
+    f.api
+        .observe_event_and_temporary(&c, Some(usage(70., 10., 6)));
+    let after_non_priority = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(!after_non_priority.account_order.contains(&c));
+    assert!(!after_non_priority.account_temporary.contains_key(&c));
+
+    // 2. Priority temporary join: c is in BOTH account_priority and account_temporary.
+    let mut next = after_non_priority;
+    next.account_order.push(c.clone());
+    next.account_priority = vec![c.clone()];
+    next.account_temporary.insert(
+        c.clone(),
+        AccountTemporary {
+            short_term_percent: Some(10),
+            ..Default::default()
+        },
+    );
+    f.api.save(next).unwrap();
+    for (id, u) in f
+        .ids
+        .iter()
+        .zip([usage(20., 40., 1), usage(10., 20., 4), usage(70., 10., 6)])
+    {
+        f.api.quota.record(id, Some(u));
+    }
+    assert_eq!(send(&f, "priority-temp").await.1, c);
+    // Reaching c's temporary cap (+10% from 70% -> 80%) removes c from BOTH account_priority AND account_order.
+    f.api
+        .observe_event_and_temporary(&c, Some(usage(80., 10., 6)));
+    let after_priority = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(!after_priority.account_order.contains(&c));
+    assert!(!after_priority.account_priority.contains(&c));
+    assert!(!after_priority.account_temporary.contains_key(&c));
+}
+
+#[tokio::test]
+async fn priority_exit_demotes_to_auto_while_preserving_orthogonal_temporary_join() {
+    let mut f = fixture().await;
+    let c = f.ids[2].clone();
+    f.config.account_priority = vec![c.clone()];
+    f.config.account_priority_exit.insert(
+        c.clone(),
+        AccountTemporary {
+            weekly_remaining_percent: Some(50),
+            ..Default::default()
+        },
+    );
+    f.config.account_temporary.insert(
+        c.clone(),
+        AccountTemporary {
+            short_term_percent: Some(30),
+            ..Default::default()
+        },
+    );
+    f.api.quota.record(&c, Some(usage(20., 40., 6)));
+    f.api.save(f.config.clone()).unwrap();
+    for (id, u) in f
+        .ids
+        .iter()
+        .zip([usage(20., 40., 1), usage(10., 20., 4), usage(20., 40., 6)])
+    {
+        f.api.quota.record(id, Some(u));
+    }
+    assert_eq!(send(&f, "both-1").await.1, c);
+
+    // Weekly remaining hits 50% (used 50%): priority exit completes, demoting c to auto pool,
+    // while temporary join (only +10% of 30%) stays active in account_order!
+    f.api
+        .observe_event_and_temporary(&c, Some(usage(30., 50., 6)));
+    let mid = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(mid.account_priority.is_empty());
+    assert!(mid.account_priority_exit.is_empty());
+    assert!(mid.account_order.contains(&c));
+    assert!(mid.account_temporary.contains_key(&c));
+
+    // Later, short usage reaches +30% (used 50%): temporary join completes and removes c from the pool.
+    f.api
+        .observe_event_and_temporary(&c, Some(usage(50., 50., 6)));
+    let end = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(!end.account_order.contains(&c));
+    assert!(!end.account_temporary.contains_key(&c));
 }

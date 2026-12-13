@@ -722,28 +722,28 @@ async fn temporary_account_tracks_baseline_and_retires_when_usage_limit_reached(
     assert!(r2.2.contains("TEMP_OK"));
 
     let after = SubscriptionConfig::load(&f.router.paths).unwrap();
-    assert_eq!(after.account_order, f.ids);
+    assert_eq!(after.account_order, vec![f.ids[1].clone()]);
     assert!(after.account_priority.is_empty());
     assert!(!after.account_temporary.contains_key(&f.ids[0]));
 
     let view_after = f.router.view().unwrap();
-    assert_eq!(view_after["config"]["accountOrder"], json!(f.ids));
+    assert_eq!(view_after["config"]["accountOrder"], json!([f.ids[1]]));
     assert_eq!(
         view_after["quotaStates"][0]["status"],
         "temporary_completed"
     );
     assert_eq!(view_after["quotaStates"][0]["recordId"], f.ids[0]);
 
-    // Third request uses automatic scheduling; a still has the larger weekly score.
+    // Third request falls over to b because temporary account a exited the pool completely.
     mount_response(&f, "b", success()).await;
     mount_response(&f, "a", success()).await;
     let r3 = send(&f).await;
     assert_eq!(r3.0, StatusCode::OK);
-    assert_eq!(r3.1, f.ids[0]);
+    assert_eq!(r3.1, f.ids[1]);
 
     // Re-adding manually resets baseline and clears completion notice.
     let mut readd = after;
-    readd.account_priority.insert(0, f.ids[0].clone());
+    readd.account_order.insert(0, f.ids[0].clone());
     readd.account_temporary.insert(
         f.ids[0].clone(),
         AccountTemporary {
@@ -896,9 +896,9 @@ async fn temporary_account_retired_before_send_if_usage_already_reached_limit() 
     mount_response(&f, "a", success()).await;
     let response = send(&f).await;
     assert_eq!(response.0, StatusCode::OK);
-    assert_eq!(response.1, f.ids[0]);
+    assert_eq!(response.1, f.ids[1]);
     let after = SubscriptionConfig::load(&f.router.paths).unwrap();
-    assert_eq!(after.account_order, f.ids);
+    assert_eq!(after.account_order, vec![f.ids[1].clone()]);
     assert!(after.account_priority.is_empty());
     assert!(!after.account_temporary.contains_key(&f.ids[0]));
 }
@@ -951,7 +951,7 @@ async fn temporary_account_retires_when_duration_minutes_expires() {
         .unwrap()
         .expires_at = Some(unix_now() as i64 - 1);
     let view_expired = f.router.view().unwrap();
-    assert_eq!(view_expired["config"]["accountOrder"], json!(f.ids));
+    assert_eq!(view_expired["config"]["accountOrder"], json!([f.ids[1]]));
     assert!(
         !view_expired["config"]["accountTemporary"]
             .as_object()
@@ -971,7 +971,7 @@ async fn temporary_account_retires_when_duration_minutes_expires() {
 
     // Re-add and verify expiry also triggers right before send().
     let mut next_cfg = SubscriptionConfig::load(&f.router.paths).unwrap();
-    next_cfg.account_priority.insert(0, f.ids[0].clone());
+    next_cfg.account_order.insert(0, f.ids[0].clone());
     next_cfg.account_temporary.insert(
         f.ids[0].clone(),
         AccountTemporary {
@@ -991,9 +991,9 @@ async fn temporary_account_retires_when_duration_minutes_expires() {
     mount_response(&f, "b", success()).await;
     let r2 = send(&f).await;
     assert_eq!(r2.0, StatusCode::OK);
-    assert_eq!(r2.1, f.ids[0]);
+    assert_eq!(r2.1, f.ids[1]);
     let after = SubscriptionConfig::load(&f.router.paths).unwrap();
-    assert_eq!(after.account_order, f.ids);
+    assert_eq!(after.account_order, vec![f.ids[1].clone()]);
     assert!(after.account_priority.is_empty());
     assert!(!after.account_temporary.contains_key(&f.ids[0]));
 }
@@ -1066,7 +1066,7 @@ async fn temporary_account_retires_on_short_and_long_window_reset() {
     assert!(r2.2.contains("OK_RESET"));
 
     let after = SubscriptionConfig::load(&f.router.paths).unwrap();
-    assert_eq!(after.account_order, f.ids);
+    assert_eq!(after.account_order, vec![f.ids[1].clone()]);
     assert!(after.account_priority.is_empty());
     assert!(!after.account_temporary.contains_key(&f.ids[0]));
     let view_after = f.router.view().unwrap();
@@ -1231,7 +1231,7 @@ async fn review_repeated_exit_must_keep_account_in_automatic_pool() {
     let mut f = fixture().await;
     let id = f.ids[0].clone();
     f.config.account_priority = vec![id.clone()];
-    f.config.account_temporary.insert(
+    f.config.account_priority_exit.insert(
         id.clone(),
         AccountTemporary {
             weekly_remaining_percent: Some(10),
@@ -1241,7 +1241,7 @@ async fn review_repeated_exit_must_keep_account_in_automatic_pool() {
     f.config.save(&f.router.paths).unwrap();
     for _ in 0..2 {
         f.router
-            .retire_temporary_account(&id, "same condition".to_string())
+            .retire_priority_exit_account(&id, "same condition".to_string())
             .unwrap();
     }
     assert!(

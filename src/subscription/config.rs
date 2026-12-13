@@ -12,6 +12,10 @@ pub struct SubscriptionConfig {
     /// Ordered overrides within the explicitly enabled account set.
     #[serde(default)]
     pub account_priority: Vec<String>,
+    /// Optional exit conditions for priority-pool accounts; completing one
+    /// removes the account from `account_priority` only (returns to auto pool).
+    #[serde(default)]
+    pub account_priority_exit: HashMap<String, AccountTemporary>,
     #[serde(default)]
     pub force_priority: bool,
     #[serde(default)]
@@ -20,6 +24,8 @@ pub struct SubscriptionConfig {
     pub proxy_url: String,
     #[serde(default)]
     pub account_reserves: HashMap<String, AccountReserve>,
+    /// Orthogonal temporary-join limits; completing one removes the account
+    /// from the entire pool (`account_order`, `account_priority`, etc.).
     #[serde(default)]
     pub account_temporary: HashMap<String, AccountTemporary>,
 }
@@ -91,11 +97,23 @@ impl SubscriptionConfig {
     pub fn load(paths: &AccountPaths) -> anyhow::Result<Self> {
         let mut config: Self =
             crate::store::load(&paths.state_dir.join("subscription.json"), "账户池配置")?;
-        // Existing temporary policies become priority overrides; participation
-        // never expands to accounts that the user did not enable.
-        for id in &config.account_order {
-            if config.account_temporary.contains_key(id) && !config.account_priority.contains(id) {
-                config.account_priority.push(id.clone());
+        // Migrate legacy 0.3.23-0.3.30 priority-exit rules (identified by
+        // `weeklyRemainingPercent` on a priority-pool account) into
+        // `account_priority_exit` without turning ordinary temporary-join
+        // accounts into priority accounts.
+        let legacy_priority_exit: Vec<String> = config
+            .account_temporary
+            .iter()
+            .filter(|(id, temp)| {
+                config.account_priority.contains(*id)
+                    && !config.account_priority_exit.contains_key(*id)
+                    && temp.weekly_remaining_percent.is_some()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in legacy_priority_exit {
+            if let Some(rule) = config.account_temporary.remove(&id) {
+                config.account_priority_exit.insert(id, rule);
             }
         }
         Ok(config)
@@ -115,6 +133,7 @@ impl SubscriptionConfig {
             || self.account_reserves.len() > 100
             || self.account_temporary.len() > 100
             || self.account_priority.len() > 100
+            || self.account_priority_exit.len() > 100
         {
             bail!("账户池最多支持 100 个账户和模型");
         }
@@ -123,6 +142,25 @@ impl SubscriptionConfig {
         for id in &self.account_priority {
             if !self.account_order.contains(id) || !priorities.insert(id) {
                 bail!("优先池必须由已参与的账户组成，且不能重复");
+            }
+        }
+        for (id, exit) in &self.account_priority_exit {
+            if !self.account_priority.contains(id)
+                || [exit.short_term_percent, exit.long_term_percent]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| value == 0 || value > 100)
+            {
+                bail!("优先退出条件必须属于优先池账户，百分比须为 1 至 100 的整数");
+            }
+            if exit.duration_minutes.is_some_and(|m| m == 0 || m > 43_200) {
+                bail!("优先退出时间须为 1 至 43200 分钟的整数");
+            }
+            if exit.weekly_remaining_percent.is_some_and(|p| p > 100) {
+                bail!("周剩余额度退出阈值须为 0 至 100 的整数");
+            }
+            if !exit.enabled() {
+                bail!("优先退出条件须至少设置一项有效条件");
             }
         }
         for (id, reserve) in &self.account_reserves {
