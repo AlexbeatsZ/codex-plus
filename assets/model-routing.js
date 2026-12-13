@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 28;
+  const VERSION = 29;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -740,6 +740,20 @@
     const cache = value.node?.queryClient || value.queryClient;
     if (typeof value.get !== "function" || !cache?.getQueryCache || !cache?.setQueryData) return;
     if (!appServerHost) { appServerHost = value; queryClient = cache; }
+    const bindings = value.node?.familyBindings;
+    if (bindings instanceof Map) {
+      for (const map of bindings.values()) {
+        if (!(map instanceof Map)) continue;
+        for (const entry of map.values()) {
+          const raw = entry?.value;
+          const obj = typeof raw?.latest === "function"
+            ? (() => { try { return raw.latest(); } catch { return raw; } })()
+            : raw;
+          installRequestClient(obj);
+          installConversationManager(obj);
+        }
+      }
+    }
     if (installedHosts.has(value)) return;
     installedHosts.add(value);
     const originalGet = value.get;
