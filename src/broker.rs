@@ -112,6 +112,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
     let (listener, preferred_bind_error) = bind_loopback(preferred_port).await?;
     let port = listener.local_addr().map_err(anyhow::Error::from)?.port();
     let subscription = apis.subscription.clone();
+    let automation = apis.automation.clone();
     let state = BrokerState {
         apis,
         token: token.as_str().into(),
@@ -139,6 +140,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
         tokio::select! {
             result = axum::serve(listener, app).into_future() => result.map_err(anyhow::Error::from),
             _ = subscription.run_activation() => Ok(()),
+            _ = automation.run_scheduler(subscription.clone()) => Ok(()),
         }
     });
     Ok(BrokerHandle {
@@ -278,7 +280,23 @@ async fn native_request(
         })
         .await;
         match checked {
-            Ok(Ok(())) => return official(headers, method, body).await,
+            Ok(Ok(())) => {
+                let thread_id = request_thread_id(&headers);
+                let resp = official(headers, method, body).await;
+                if let Some(tid) = thread_id.as_deref() {
+                    if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                        state
+                            .apis
+                            .automation
+                            .record_thread_quota_exhausted(tid, "official", None);
+                    } else if resp.status().is_success() {
+                        state.apis.automation.clear_thread_quota_failure(tid);
+                    }
+                } else if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                    state.apis.automation.wake();
+                }
+                return resp;
+            }
             Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
             Err(_) => {
                 return failure(
@@ -414,22 +432,27 @@ async fn dispatch(
         Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "请求大小检查失败"),
     };
     let compact = path.ends_with("/compact");
+    let thread_id = request_thread_id(&headers);
     if subscription_endpoint || route_id == AUTO_REVIEW_MODEL {
         // Native pre-turn compaction may use the previous turn's real model ID.
         // Keep that compatibility confined to the subscription provider's URL.
-        return state
+        let resp = state
             .apis
             .subscription
             .responses(headers, value, compact)
             .await;
+        observe_subscription_outcome(&state.apis.automation, thread_id.as_deref(), &resp);
+        return resp;
     }
     let (profile, model) = match state.apis.resolve(&route_id) {
         Ok(ModelRoute::Subscription) => {
-            return state
+            let resp = state
                 .apis
                 .subscription
                 .responses(headers, value, compact)
                 .await;
+            observe_subscription_outcome(&state.apis.automation, thread_id.as_deref(), &resp);
+            return resp;
         }
         Ok(ModelRoute::External(profile, model)) => (profile, model),
         Err(_) => {
@@ -454,6 +477,33 @@ async fn dispatch(
         Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
     };
     proxy_response(proxy).await
+}
+
+fn request_thread_id(headers: &HeaderMap) -> Option<String> {
+    ["thread-id", "session-id"]
+        .into_iter()
+        .find_map(|key| headers.get(key)?.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn observe_subscription_outcome(
+    automation: &crate::automation::Automation,
+    thread_id: Option<&str>,
+    response: &Response<Body>,
+) {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        if let Some(tid) = thread_id {
+            automation.record_thread_quota_exhausted(tid, "subscription", None);
+        } else {
+            automation.wake();
+        }
+    } else if response.status().is_success() {
+        if let Some(tid) = thread_id {
+            automation.clear_thread_quota_failure(tid);
+        }
+    }
 }
 
 async fn proxy_response(proxy: crate::protocol_proxy::ProviderProxyResponse) -> Response<Body> {

@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 17;
+  const VERSION = 18;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -30,6 +30,9 @@
     usage: new Map(),
     // recordId → { open, status, data, message, confirming, busy, attempt }
     resets: new Map(),
+    // `${recordId}:${creditId}` → ResetCreditRule
+    resetRules: new Map(),
+    resetRuleBusy: new Set(),
     summaryEnabled: false,
     summaryMissing: 0,
     summary: null,
@@ -115,10 +118,18 @@
       .cp-reset-toggle { border:0; padding:0; background:transparent; color:#8cc9ff; font:inherit; cursor:pointer; }
       .cp-reset-toggle:hover:not(:disabled) { text-decoration:underline; }
       .cp-reset-toggle:disabled { color:var(--cp-muted); cursor:default; }
-      .cp-reset-panel { display:grid; gap:6px; margin-top:2px; padding:8px 10px; border:1px solid var(--cp-divider); border-radius:9px; background:var(--cp-bg); }
+      .cp-reset-panel { display:grid; gap:8px; margin-top:2px; padding:8px 10px; border:1px solid var(--cp-divider); border-radius:9px; background:var(--cp-bg); }
+      .cp-reset-card { display:grid; gap:5px; padding-bottom:6px; border-bottom:1px solid var(--cp-divider); }
+      .cp-reset-card:last-of-type { padding-bottom:0; border-bottom:0; }
       .cp-reset-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; font-size:12px; }
       .cp-reset-item small { display:block; color:var(--cp-muted); font-size:11px; margin-top:1px; }
       .cp-reset-actions { display:flex; gap:6px; }
+      .cp-reset-auto { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:11px; color:var(--cp-muted); }
+      .cp-reset-check { display:inline-flex; align-items:center; gap:5px; cursor:pointer; user-select:none; color:var(--cp-text); }
+      .cp-reset-check input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; width:14px; height:14px; margin:0; accent-color:var(--cp-accent); cursor:pointer; flex:0 0 auto; }
+      .cp-reset-check input[type="checkbox"]:disabled { cursor:not-allowed; opacity:.45; }
+      .cp-reset-auto-meta { color:#8cc9ff; font-size:11px; line-height:1.4; }
+      .cp-reset-auto-badge { color:#8cc9ff; font-weight:500; }
       .cp-reset-note { color:var(--cp-muted); font-size:11px; line-height:1.5; }
       .cp-reset-note[data-type="error"] { color:#fca5a5; }
       .cp-reset-note[data-type="success"] { color:#8cc9ff; }
@@ -517,6 +528,38 @@
     return { count, applicable: Number.isFinite(applicable) ? applicable : null };
   }
 
+  function ruleKey(recordId, creditId) {
+    return `${recordId}:${creditId}`;
+  }
+
+  function accountArmedCount(recordId) {
+    let count = 0;
+    for (const rule of state.resetRules.values()) {
+      if (rule?.recordId === recordId && (rule.onShortExhausted || rule.onLongExhausted)) count += 1;
+    }
+    return count;
+  }
+
+  function formatForceBeforeExpiry(expiresAt) {
+    if (!expiresAt) return "";
+    const ms = typeof expiresAt === "number"
+      ? (expiresAt > 1e11 ? expiresAt : expiresAt * 1000)
+      : Date.parse(String(expiresAt));
+    if (!Number.isFinite(ms)) return "";
+    return core.formatUtc8DateTime(new Date(ms - 5 * 60 * 1000).toISOString());
+  }
+
+  function applyRulesPayload(result) {
+    const list = Array.isArray(result?.rules) ? result.rules : result?.resetCreditRules;
+    if (!Array.isArray(list)) return;
+    state.resetRules.clear();
+    for (const rule of list) {
+      if (rule?.recordId && rule?.creditId && (rule.onShortExhausted || rule.onLongExhausted)) {
+        state.resetRules.set(ruleKey(rule.recordId, rule.creditId), rule);
+      }
+    }
+  }
+
   function extrasMarkup(entry, recordId) {
     if (!entry?.usage) return "";
     const parts = [];
@@ -524,11 +567,13 @@
     if (balance) parts.push(`<span>余额 <strong>${escapeHtml(balance)}</strong> credits</span>`);
     const resets = resetCount(entry.usage);
     const panel = state.resets.get(recordId);
+    const armed = accountArmedCount(recordId);
     if (resets) {
       const label = `重置卡 ${resets.count} 张`;
+      const badge = armed > 0 ? ' <span class="cp-reset-auto-badge">· 已设自动使用</span>' : "";
       parts.push(resets.count > 0 || panel?.open
-        ? `<button type="button" class="cp-reset-toggle" data-cp-reset-toggle="${escapeHtml(recordId)}" aria-expanded="${panel?.open === true}">${escapeHtml(label)}${panel?.open ? " ▾" : " ▸"}</button>`
-        : `<span>${escapeHtml(label)}</span>`);
+        ? `<button type="button" class="cp-reset-toggle" data-cp-reset-toggle="${escapeHtml(recordId)}" aria-expanded="${panel?.open === true}">${escapeHtml(label)}${panel?.open ? " ▾" : " ▸"}</button>${badge}`
+        : `<span>${escapeHtml(label)}</span>${badge}`);
     }
     if (!parts.length && !panel?.open) return "";
     return `<div class="cp-account-extras">${parts.join("")}</div>${panel?.open ? resetPanelMarkup(recordId, panel) : ""}`;
@@ -547,14 +592,71 @@
       const expires = credit.expires_at ? core.formatUtc8DateTime(credit.expires_at) : "";
       const unsupported = credit.is_supported_by_plan === false;
       const confirming = panel.confirming === id;
+      const key = ruleKey(recordId, id);
+      const rule = state.resetRules.get(key);
+      const ruleBusy = state.resetRuleBusy.has(key);
+      const onShort = rule?.onShortExhausted === true;
+      const onLong = rule?.onLongExhausted === true;
+      const armed = onShort || onLong;
+      const forceAt = armed ? formatForceBeforeExpiry(credit.expires_at || rule?.expiresAt) : "";
+      const autoHint = armed
+        ? `<div class="cp-reset-auto-meta">${forceAt ? `已绑定此卡：到期前 5 分钟（${escapeHtml(forceAt)}）保底强制使用；用一次后自动取消` : "已绑定此卡：满足条件后自动使用一次并取消"}${rule?.lastMessage ? ` · ${escapeHtml(rule.lastMessage)}` : ""}</div>`
+        : "";
+      const autoControls = id
+        ? `<div class="cp-reset-auto">
+            <label class="cp-reset-check"><input type="checkbox" data-cp-reset-rule="short" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onShort ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span>5h 耗尽自动用</span></label>
+            <label class="cp-reset-check"><input type="checkbox" data-cp-reset-rule="long" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onLong ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span>周额度耗尽自动用</span></label>
+          </div>${autoHint}`
+        : "";
       const actions = confirming
         ? `<button type="button" class="cp-account-button" data-primary="true" data-cp-reset-confirm="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy ? "disabled" : ""}>${panel.busy === id ? "重置中…" : "确认使用"}</button><button type="button" class="cp-account-button" data-cp-reset-cancel="${escapeHtml(recordId)}" ${busy ? "disabled" : ""}>取消</button>`
         : `<button type="button" class="cp-account-button" data-cp-reset-use="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy || unsupported ? "disabled" : ""} title="${unsupported ? "当前套餐不支持这张重置卡" : "立即重置该账户的 5 小时与周额度"}">使用</button>`;
-      return `<div class="cp-reset-item"><div>${escapeHtml(credit.title || "额度重置卡")}<small>${expires ? `到期 ${escapeHtml(expires)}` : "长期有效"}${unsupported ? " · 当前套餐不支持" : ""}</small></div><div class="cp-reset-actions">${actions}</div></div>`;
+      return `<div class="cp-reset-card"><div class="cp-reset-item"><div>${escapeHtml(credit.title || "额度重置卡")}<small>${expires ? `到期 ${escapeHtml(expires)}` : "长期有效"}${unsupported ? " · 当前套餐不支持" : ""}</small></div><div class="cp-reset-actions">${actions}</div></div>${autoControls}</div>`;
     }).join("");
     const empty = credits.length ? "" : '<div class="cp-reset-note">没有可用的重置卡。</div>';
-    const hint = credits.length ? '<div class="cp-reset-note">使用后立即重置该账户的 5 小时与周额度，无需切换账户；重置卡用掉后不能撤回。</div>' : "";
+    const hint = credits.length ? '<div class="cp-reset-note">每张卡可单独绑定“5h 耗尽”或“周额度耗尽”自动使用（开启后到期前 5 分钟保底强制使用，用一次后自动取消）。重置卡用掉后不能撤回。</div>' : "";
     return `<div class="cp-reset-panel">${note}${items}${empty}${hint}</div>`;
+  }
+
+  async function toggleResetRule(input) {
+    const recordId = String(input.dataset.recordId || "");
+    const creditId = String(input.dataset.creditId || "");
+    const kind = String(input.dataset.cpResetRule || "");
+    const expiresAt = String(input.dataset.expiresAt || "") || null;
+    if (!recordId || !creditId) return;
+    const key = ruleKey(recordId, creditId);
+    if (state.resetRuleBusy.has(key)) return;
+    const previous = state.resetRules.get(key);
+    const onShortExhausted = kind === "short" ? input.checked : previous?.onShortExhausted === true;
+    const onLongExhausted = kind === "long" ? input.checked : previous?.onLongExhausted === true;
+    state.resetRuleBusy.add(key);
+    const panel = state.resets.get(recordId);
+    if (panel && panel.messageType === "error") panel.message = "";
+    renderBody();
+    try {
+      const result = await core.invoke("/accounts/reset-credits/rules/set", {
+        recordId,
+        creditId,
+        expiresAt,
+        onShortExhausted,
+        onLongExhausted,
+      });
+      applyRulesPayload(result);
+      if (panel) {
+        panel.message = onShortExhausted || onLongExhausted
+          ? "已保存该重置卡的自动使用设置（用一次后自动取消）。"
+          : "已取消该重置卡的自动使用设置。";
+        panel.messageType = "success";
+      }
+    } catch (error) {
+      if (panel) {
+        panel.message = error?.message || "保存自动使用设置失败";
+        panel.messageType = "error";
+      }
+    } finally {
+      state.resetRuleBusy.delete(key);
+    }
+    renderBody();
   }
 
   function bindResetActions(body) {
@@ -584,6 +686,9 @@
     body.querySelectorAll("[data-cp-reset-confirm]").forEach((button) => {
       button.addEventListener("click", () => void useReset(button.dataset.cpResetConfirm, button.dataset.creditId));
     });
+    body.querySelectorAll("[data-cp-reset-rule]").forEach((input) => {
+      input.addEventListener("change", () => void toggleResetRule(input));
+    });
   }
 
   function toggleResets(recordId) {
@@ -604,6 +709,7 @@
     try {
       const result = await core.invoke("/accounts/reset-credits", { recordId });
       if (panel.request !== request) return;
+      applyRulesPayload(result);
       Object.assign(panel, { status: "ok", data: result?.resetCredits || {} });
       if (panel.messageType === "error" && !panel.attempt) panel.message = "";
     } catch (error) {
@@ -677,6 +783,7 @@
     try {
       const result = await invoke(state.view === "usage" ? "/api-providers/subscription/get" : "/accounts/list", {});
       if (!viewIsCurrent(generation)) return;
+      applyRulesPayload(result);
       state.accounts = Array.isArray(result?.accounts) ? result.accounts : [];
       if (state.view === "usage") {
         state.summaryEnabled = result?.config?.enabled === true;

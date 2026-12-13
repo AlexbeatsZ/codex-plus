@@ -846,12 +846,14 @@ impl SubscriptionApi {
     pub(super) fn observe_headers_and_temporary(&self, id: &str, headers: &HeaderMap) {
         if let Some(usage) = self.quota.observe_headers(id, headers) {
             self.reconcile_temporary_with_usage(id, &usage);
+            self.usage_observed.notify_waiters();
         }
     }
 
     pub(super) fn observe_event_and_temporary(&self, id: &str, usage: Option<Usage>) {
         if let Some(usage) = self.quota.observe_event(id, usage) {
             self.reconcile_temporary_with_usage(id, &usage);
+            self.usage_observed.notify_waiters();
         }
     }
 
@@ -883,7 +885,7 @@ impl SubscriptionApi {
         Ok(usage)
     }
 
-    fn evaluate_policies(
+    pub(super) fn evaluate_policies(
         &self,
         id: &str,
         usage: &Usage,

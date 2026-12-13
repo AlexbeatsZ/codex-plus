@@ -221,3 +221,106 @@ test("catalog discovery works before legacy request-client or manager discovery"
     dom.window.__codexPlusQuotaRouting.destroy();
   } finally { dom.window.close(); }
 });
+
+test("signal-graph engine works with renamed module ids and resolves internal family symbols", async () => {
+  const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "dangerously" });
+  try {
+    dom.window.eval(coreScript);
+    dom.window.eval(script);
+    const resolveSym = Symbol("maitai.resolveFamilyMemberInternal");
+    function makeSignal(initial) {
+      let current = initial;
+      const listeners = new Set();
+      return {
+        get: () => current,
+        latest: () => current,
+        set(next) { current = typeof next === "function" ? next(current) : next; for (const fn of listeners) fn(); },
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      };
+    }
+    const graph = {
+      signal$(_label, initial) { return makeSignal(initial); },
+      derived$(_label, compute) { return { get: () => compute(), latest: () => compute(), subscribe: () => () => {} }; },
+    };
+    const rootScope = { id: Symbol("root") };
+    const composer = { __scopeBrand: "ComposerScope", id: Symbol("composer") };
+    const root = { token: rootScope, graph, familyBindings: new Map() };
+    function makeFamily(initial, kind = "readable-family") {
+      const members = new Map();
+      return {
+        scope: rootScope,
+        kind,
+        [resolveSym](_r, _c, key) {
+          const k = JSON.stringify(key);
+          if (!members.has(k)) members.set(k, { cacheKey: k, value: makeSignal(typeof initial === "function" ? initial(key) : initial) });
+          return members.get(k);
+        },
+        resolve(r, c, key) { return this[resolveSym](r, c, key).value; },
+        read(r, c, key, readSignal) { const sig = this[resolveSym](r, c, key).value; return readSignal ? readSignal(sig) : sig.get(); },
+        set(key, value) { this[resolveSym](root, new Map(), key).value.set(value); },
+      };
+    }
+    const quotaSignal = makeSignal(true);
+    const quota = { scope: rootScope, resolve: () => quotaSignal };
+    const reserve = {
+      statusFam: makeFamily({ active: true, eligible: true, hardBlocked: true }),
+      activeFam: makeFamily(true),
+      blockedFam: makeFamily(true),
+    };
+    const draftIdentity = { scope: composer, resolve: (_r, chain) => makeSignal(chain.get(composer.id).value.clientThreadId) };
+    const conversation = makeFamily(null);
+    const location = makeFamily({ hostId: "local", cwd: "/repo" });
+    const config = makeFamily({ data: { model: "official" } });
+    const pending = makeFamily(null);
+    const draftSettings = makeFamily({ isManuallyChanged: false, modelSettings: null, serviceTier: null }, "signal-family");
+    const modules = {
+      qMod: { U: quota },
+      rMod: reserve,
+      cMod: { PR: composer, fC: draftIdentity },
+      Biv6: { aG: conversation },
+      lMod: { XH: location },
+      cfgMod: { J: config },
+      pMod: { mE: pending },
+      dMod: { mF: draftSettings },
+      ctxMod: {
+        G(_token, chain, node, { readSignal } = {}) {
+          const read = readSignal || ((sig) => sig.get());
+          return {
+            value: node.value,
+            get(descriptor, key) {
+              return descriptor.kind ? descriptor.read(root, chain, key, read) : read(descriptor.resolve(root, chain));
+            },
+          };
+        },
+      },
+    };
+    const req = (id) => modules[id];
+    req.m = {
+      qMod: () => "authenticatedAccountId accountStructure rate_limit windowMinutes",
+      rMod: () => "hardBlocked eligible rate_limit_upsell",
+      cMod: () => '"ComposerScope"',
+      lMod: () => "activeLocalProjectCwd conversationCwd conversationHostId",
+      cfgMod: () => '"user-saved-config"',
+      pMod: () => "selection target write",
+      dMod: () => "isManuallyChanged modelSettings serviceTier modelSettingsPersistAsDefault",
+      ctxMod: () => "liveContext readSignal getOwnValue",
+    };
+    const catalog = new Map([["cp-pool-a", {}]]);
+    dom.window.__codexPlusModelRouting = { state: { byRoute: catalog }, refreshNativeModelQueries() {} };
+    const ctrl = dom.window.__codexPlusQuotaRouting;
+    assert.equal(ctrl.installRuntimeForTest(req), true);
+    assert.equal(ctrl.health().engine, "signal-graph");
+    const child = { token: composer, value: { kind: "local", conversationId: "t1", clientThreadId: "t1" } };
+    const chain = new Map([[rootScope.id, root], [composer.id, child]]);
+    conversation.set("t1", { settings: { model: "cp-pool-a" } });
+    assert.equal(quota.resolve(root, chain).get(), false);
+    assert.equal(quota.resolve(root, new Map([[rootScope.id, root]])).get(), true);
+    assert.equal(ctrl.isLoginQuotaBlocked(), true);
+    assert.equal(reserve.blockedFam[resolveSym](root, chain, "local").value.get(), false);
+    assert.equal(reserve.statusFam[resolveSym](root, chain, "local").value.get().hardBlocked, false);
+    assert.equal(reserve.blockedFam[resolveSym](root, new Map([[rootScope.id, root]]), "local").value.get(), true);
+    conversation.set("t1", { settings: { model: "official" } });
+    assert.equal(quota.resolve(root, chain).get(), true);
+    ctrl.destroy();
+  } finally { dom.window.close(); }
+});

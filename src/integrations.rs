@@ -1,5 +1,6 @@
 //! The single owner of API profiles, the fixed subscription entry and model routes.
 use crate::accounts::AccountPaths;
+use crate::automation::Automation;
 use crate::providers::{
     CatalogModel, DiscoverRequest, ProviderModel, ProviderProfile, ProviderStore, SaveRequest,
     discover_models, discover_view,
@@ -7,12 +8,14 @@ use crate::providers::{
 use crate::subscription::{SubscriptionApi, SubscriptionConfig};
 use anyhow::bail;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub const SUBSCRIPTION_ID: &str = "chatgpt-subscription";
 #[derive(Clone)]
 pub struct ApiIntegrations {
     paths: AccountPaths,
     pub subscription: SubscriptionApi,
+    pub automation: Arc<Automation>,
 }
 pub enum ModelRoute {
     External(ProviderProfile, ProviderModel),
@@ -26,9 +29,11 @@ impl ApiIntegrations {
         Self::with_subscription(paths.clone(), SubscriptionApi::new(paths))
     }
     pub fn with_subscription(paths: AccountPaths, subscription: SubscriptionApi) -> Self {
+        let automation = Automation::new(paths.clone());
         Self {
             paths,
             subscription,
+            automation,
         }
     }
     pub fn list(&self) -> anyhow::Result<Vec<Value>> {

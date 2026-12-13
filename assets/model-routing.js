@@ -905,6 +905,8 @@
     setTransportForTest: (send) => { originalSendMessageFromView = send; },
     setNativeForkForTest: (fork, host = {}) => { nativeFork = fork; appServerHost = host; },
     state,
+    conversationManager: (hostId = "local") => managersByHost.get(hostId) || null,
+    threadModel: (threadId) => threadModels.get(threadId) || "",
     tokenUsage: (threadId, hostId = "local") => managersByHost.get(hostId)?.getConversation?.(threadId)?.latestTokenUsageInfo || null,
   };
   install();

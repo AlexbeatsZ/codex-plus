@@ -1,17 +1,20 @@
 (() => {
   "use strict";
   const core = window.__codexPlusCore;
-  const VERSION = 2;
+  const VERSION = 3;
   if (window.__codexPlusQuotaRouting?.version === VERSION) return;
+  window.__codexPlusQuotaRouting?.destroy?.();
 
   const patches = [];
   const stores = new Map();
+  const graphs = new Map();
   const runtimes = new WeakSet();
   const diagnostics = [];
   let stopped = false;
   let installing = null;
   let timer = null;
   let installed = false;
+  let runtimeState = null;
 
   function diagnostic(event, detail = {}) {
     core.pushDiagnostic(diagnostics, 30, event, detail);
@@ -21,35 +24,123 @@
     return !stopped && typeof model === "string" && window.__codexPlusModelRouting?.state?.byRoute?.has(model) === true;
   }
 
-  function draftModel(root, id, read) {
-    if (!id || !root.familyBindings) return null;
-    // The native draft family is intentionally private. Locate only its bound
-    // member for THIS draft, by its complete state contract, never a global pick.
+  function safeRequire(require, id) {
+    if (!id) return null;
+    try { return require(id); } catch { return null; }
+  }
+
+  function matchesPredicates(source, predicates) {
+    return predicates.every((part) => (typeof part === "string" ? source.includes(part) : part.test(source)));
+  }
+
+  function findModuleWithExport(require, preferredIds, predicates, pick) {
+    const modules = require?.m;
+    const tried = new Set();
+    const tryId = (id, checkPredicates) => {
+      if (!id || tried.has(id)) return null;
+      tried.add(id);
+      if (checkPredicates && modules && Object.hasOwn(modules, id)) {
+        if (!matchesPredicates(String(modules[id] || ""), predicates)) return null;
+      }
+      const mod = safeRequire(require, id);
+      if (!mod) return null;
+      const picked = pick(mod, id);
+      return picked != null ? { id, mod, picked } : null;
+    };
+    for (const id of preferredIds) {
+      const hit = tryId(id, predicates.length > 0 && modules && Object.hasOwn(modules, id));
+      if (hit) return hit;
+    }
+    if (modules && typeof modules === "object" && predicates.length > 0) {
+      for (const [id, factory] of Object.entries(modules)) {
+        if (tried.has(id)) continue;
+        if (!matchesPredicates(String(factory || ""), predicates)) continue;
+        const hit = tryId(id, false);
+        if (hit) return hit;
+      }
+    }
+    for (const id of preferredIds) {
+      const hit = tryId(id, false);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function findExport(mod, preferredKeys, predicate) {
+    if (!mod || typeof mod !== "object") return null;
+    for (const key of preferredKeys) {
+      if (key in mod && predicate(mod[key], key)) return mod[key];
+    }
+    for (const [key, value] of Object.entries(mod)) {
+      if (predicate(value, key)) return value;
+    }
+    return null;
+  }
+
+  function isDescriptor(value) {
+    return !!value && typeof value === "object" && !!value.scope && typeof value.resolve === "function";
+  }
+
+  function isFamily(value) {
+    return isDescriptor(value) && typeof value.read === "function";
+  }
+
+  function resolveMemberSymbol(family) {
+    if (!family || typeof family !== "object") return null;
+    return Object.getOwnPropertySymbols(family).find(
+      (sym) => sym.description === "maitai.resolveFamilyMemberInternal" && typeof family[sym] === "function",
+    ) || null;
+  }
+
+  function draftModel(native, root, id, scope, read, isSignalGraph) {
+    if (!id) return null;
+    if (native.draftSettings) {
+      try {
+        const direct = scope.get(native.draftSettings, id);
+        if (direct?.modelSettings?.model) return direct.modelSettings.model;
+      } catch {}
+    }
+    if (!root.familyBindings) return null;
+    // The native draft family may be private. Locate only its bound member for
+    // THIS draft, by its complete state contract, never a global pick.
     for (const [family, members] of root.familyBindings) {
       if (family.kind !== "signal-family") continue;
       const signal = members.get(id)?.value;
-      if (!signal?.atom || signal.store !== root.store || typeof signal.get !== "function") continue;
-      const value = signal.get();
+      if (!signal || typeof signal.get !== "function") continue;
+      let value = null;
+      if (isSignalGraph) {
+        value = signal.get();
+      } else if (signal.atom && signal.store === root.store) {
+        value = signal.get();
+      } else {
+        continue;
+      }
       if (!value || typeof value !== "object" || !("isManuallyChanged" in value)
           || !("modelSettings" in value) || !("serviceTier" in value)) continue;
+      if (isSignalGraph) return value.modelSettings?.model ?? null;
       return read(signal.atom)?.modelSettings?.model ?? null;
     }
     return null;
   }
 
-  function selection(native, root, chain, node, read) {
-    const scope = native.context(node.token, chain, node, read);
+  function selection(native, root, chain, node, read, isSignalGraph) {
+    const scope = isSignalGraph
+      ? native.context(node.token, chain, node, { readSignal: read })
+      : native.context(node.token, chain, node, read);
     const value = scope.value;
     if (!value || !["local", "new"].includes(value.kind)) return null;
     if (value.kind === "new" && value.remoteExecutionHostId) return null;
     const id = value.kind === "local" ? value.conversationId : null;
     const location = scope.get(native.location, id);
     if (!location || location.hostId !== "local") return null;
-    const key = id ? ["conversation", id] : ["default", location.hostId, location.cwd ?? null];
-    const pending = scope.get(native.pending, key)?.model;
-    if (pending) return pending;
+    const pendingDescriptor = native.getPending();
+    if (pendingDescriptor) {
+      const key = id ? ["conversation", id] : ["default", location.hostId, location.cwd ?? null];
+      const pending = scope.get(pendingDescriptor, key)?.model;
+      if (pending) return pending;
+    }
     if (!id) {
-      const draft = draftModel(root, scope.get(native.draftIdentity), read);
+      const draft = draftModel(native, root, scope.get(native.draftIdentity), scope, read, isSignalGraph);
       if (draft) return draft;
     }
     const conversation = id ? scope.get(native.conversation, id)?.settings?.model : null;
@@ -57,32 +148,82 @@
     return scope.get(native.config, { hostId: location.hostId, cwd: location.cwd ?? null })?.data?.model ?? null;
   }
 
-  function patchDescriptor(descriptor, native, project) {
+  function ensureGraphRevision(graph) {
+    let revision = graphs.get(graph);
+    if (!revision) {
+      revision = graph.signal$(null, 0);
+      graphs.set(graph, revision);
+    }
+    return revision;
+  }
+
+  function projectSignal(root, chain, node, originalSignal, native, project, cache) {
+    let byOriginal = cache.get(node);
+    if (!byOriginal) { byOriginal = new WeakMap(); cache.set(node, byOriginal); }
+    let derived = byOriginal.get(originalSignal);
+    if (!derived) {
+      const revision = ensureGraphRevision(root.graph);
+      derived = root.graph.derived$(null, () => {
+        revision.get();
+        // Keep subscribing to the original signal so quota refreshes, policy
+        // changes, and switching back to an official model retain native semantics.
+        const current = originalSignal.get();
+        try {
+          const read = (sig) => sig.get();
+          return managed(selection(native, root, chain, node, read, true)) ? project(current) : current;
+        } catch { return current; }
+      });
+      if (typeof native.registerSignalNode === "function") {
+        try { native.registerSignalNode(root, derived); } catch {}
+      }
+      byOriginal.set(originalSignal, derived);
+    }
+    return derived;
+  }
+
+  function projectAtom(root, chain, node, originalAtom, native, project, cache) {
+    let byOriginal = cache.get(node);
+    if (!byOriginal) { byOriginal = new WeakMap(); cache.set(node, byOriginal); }
+    let atom = byOriginal.get(originalAtom);
+    if (!atom) {
+      let revision = stores.get(root.store);
+      if (!revision) { revision = native.atom(0); stores.set(root.store, revision); }
+      atom = native.atom((read) => {
+        read(revision);
+        const current = read(originalAtom);
+        try {
+          return managed(selection(native, root, chain, node, read, false)) ? project(current) : current;
+        } catch { return current; }
+      });
+      byOriginal.set(originalAtom, atom);
+    }
+    return atom;
+  }
+
+  function rememberRoot(root, chain, originalQuota) {
+    if (!root || !runtimeState) return;
+    runtimeState.root = root;
+    runtimeState.rootChain = chain && root.token ? new Map([[root.token.id, root]]) : null;
+    if (originalQuota) runtimeState.originalQuotaResolve = originalQuota;
+  }
+
+  function patchDescriptor(descriptor, native, project, isQuotaRoot = false) {
     if (!descriptor || typeof descriptor.resolve !== "function" || descriptor.__codexPlusQuotaProjection) return;
     const original = descriptor.resolve;
-    const atoms = new WeakMap();
+    const cache = new WeakMap();
     const resolve = function (root, chain, ...args) {
-      const originalAtom = original.call(this, root, chain, ...args);
+      const originalValue = original.call(this, root, chain, ...args);
+      if (isQuotaRoot && root) rememberRoot(root, chain, original);
       const node = chain?.get?.(native.composer.id);
-      if (!node || typeof root?.store?.set !== "function") return originalAtom;
-      let byOriginal = atoms.get(node);
-      if (!byOriginal) { byOriginal = new WeakMap(); atoms.set(node, byOriginal); }
-      let atom = byOriginal.get(originalAtom);
-      if (!atom) {
-        let revision = stores.get(root.store);
-        if (!revision) { revision = native.atom(0); stores.set(root.store, revision); }
-        atom = native.atom((read) => {
-          read(revision);
-          // The original is still a dependency: quota refreshes, policy changes,
-          // and switching back to an official model retain native semantics.
-          const current = read(originalAtom);
-          try {
-            return managed(selection(native, root, chain, node, read)) ? project(current) : current;
-          } catch { return current; }
-        });
-        byOriginal.set(originalAtom, atom);
+      if (!node) return originalValue;
+      if (typeof root?.graph?.derived$ === "function" && typeof root?.graph?.signal$ === "function"
+          && typeof originalValue?.get === "function") {
+        return projectSignal(root, chain, node, originalValue, native, project, cache);
       }
-      return atom;
+      if (typeof root?.store?.set === "function" && typeof native.atom === "function") {
+        return projectAtom(root, chain, node, originalValue, native, project, cache);
+      }
+      return originalValue;
     };
     descriptor.resolve = resolve;
     descriptor.__codexPlusQuotaProjection = true;
@@ -94,6 +235,26 @@
 
   function patchFamily(family, native, project) {
     if (!family || typeof family.resolve !== "function" || typeof family.read !== "function") return;
+    const memberSym = resolveMemberSymbol(family);
+    if (memberSym) {
+      const originalMember = family[memberSym];
+      const cache = new WeakMap();
+      const resolveMember = function (root, chain, key, ...rest) {
+        const member = originalMember.call(this, root, chain, key, ...rest);
+        const node = chain?.get?.(native.composer.id);
+        if (!node || typeof root?.graph?.derived$ !== "function" || typeof root?.graph?.signal$ !== "function"
+            || typeof member?.value?.get !== "function") {
+          return member;
+        }
+        return { ...member, value: projectSignal(root, chain, node, member.value, native, project, cache) };
+      };
+      family[memberSym] = resolveMember;
+      patches.push(() => {
+        if (family[memberSym] === resolveMember) family[memberSym] = originalMember;
+      });
+      return;
+    }
+    // Legacy Jotai family: resolve() returns a per-key descriptor whose resolve() returns an atom.
     const originalResolve = family.resolve;
     const originalRead = family.read;
     const prepare = (root, chain, key) => {
@@ -114,45 +275,171 @@
     });
   }
 
+  function projectReserveValue(current) {
+    if (current && typeof current === "object" && "hardBlocked" in current) {
+      return { ...current, active: false, eligible: false, hardBlocked: false };
+    }
+    return false;
+  }
+
+  function discoverNative(require) {
+    const quotaHit = findModuleWithExport(
+      require,
+      ["a6kU"],
+      ["authenticatedAccountId", "accountStructure", "rate_limit", "windowMinutes"],
+      (mod) => findExport(mod, ["U"], (value) => isDescriptor(value) && !isFamily(value)),
+    );
+    if (!quotaHit) return null;
+    const reserveHit = findModuleWithExport(
+      require,
+      ["eLmE"],
+      ["hardBlocked", "eligible", "rate_limit_upsell"],
+      (mod) => {
+        const list = [];
+        for (const value of Object.values(mod)) {
+          if (isFamily(value) && !list.includes(value)) list.push(value);
+        }
+        return list.length ? list : null;
+      },
+    );
+    if (!reserveHit) return null;
+
+    const composerHit = findModuleWithExport(
+      require,
+      ["Sd8U"],
+      ['"ComposerScope"'],
+      (mod) => {
+        const composer = findExport(mod, ["PR"], (value) => value?.__scopeBrand === "ComposerScope");
+        const draftIdentity = composer && findExport(mod, ["fC"], (value) => isDescriptor(value) && value.scope === composer);
+        return composer && draftIdentity ? { composer, draftIdentity } : null;
+      },
+    );
+    if (!composerHit) return null;
+
+    const convHit = findModuleWithExport(
+      require,
+      ["Biv6", "tl5a"],
+      [],
+      (mod) => findExport(mod, ["aG"], isDescriptor),
+    );
+    if (!convHit) return null;
+
+    const locationHit = findModuleWithExport(
+      require,
+      ["an0a"],
+      ["activeLocalProjectCwd", "conversationCwd", "conversationHostId"],
+      (mod) => findExport(mod, ["XH"], isDescriptor),
+    );
+    if (!locationHit) return null;
+
+    const configHit = findModuleWithExport(
+      require,
+      ["YWOa"],
+      ['"user-saved-config"'],
+      (mod) => findExport(mod, ["J", "J8"], isDescriptor),
+    );
+    if (!configHit) return null;
+
+    // Pending model selection may live in an async chunk loaded when Composer mounts.
+    let cachedPending = null;
+    const getPending = () => {
+      if (cachedPending) return cachedPending;
+      const hit = findModuleWithExport(
+        require,
+        ["Eklu"],
+        ["selection", "target", "write"],
+        (mod) => findExport(mod, ["mE", "EX"], isDescriptor),
+      );
+      cachedPending = hit?.picked || null;
+      return cachedPending;
+    };
+    getPending();
+
+    const draftSettingsHit = findModuleWithExport(
+      require,
+      ["e85W"],
+      ["isManuallyChanged", "modelSettings", "serviceTier", "modelSettingsPersistAsDefault"],
+      (mod) => findExport(mod, ["mF"], (value) => isFamily(value) && value.kind === "signal-family"),
+    );
+
+    // Detect engine: Signal Graph (oRPZ / X2O5) vs legacy Jotai (GNwQ + ouEa).
+    const sgInternalsHit = findModuleWithExport(
+      require,
+      ["oRPZ"],
+      ['"X2O5"', '"gUcv"'],
+      (mod) => {
+        const ctx = findExport(mod, ["GB"], (value) => typeof value === "function");
+        const reg = findExport(mod, ["$X"], (value) => typeof value === "function");
+        return ctx ? { ctx, reg } : null;
+      },
+    );
+    const sgCtxHit = sgInternalsHit || findModuleWithExport(
+      require,
+      ["X2O5"],
+      ["liveContext", "readSignal", "getOwnValue"],
+      (mod) => {
+        const ctx = findExport(mod, ["G", "GB"], (value) => typeof value === "function");
+        return ctx ? { ctx, reg: null } : null;
+      },
+    );
+
+    const jotaiAtom = safeRequire(require, "ouEa")?.eU;
+    const legacyContext = safeRequire(require, "GNwQ")?.GB;
+    const context = sgCtxHit?.picked.ctx || legacyContext;
+    if (typeof context !== "function") return null;
+    if (!sgCtxHit && typeof jotaiAtom !== "function") return null;
+
+    return {
+      engine: sgCtxHit ? "signal-graph" : "jotai",
+      atom: typeof jotaiAtom === "function" ? jotaiAtom : null,
+      context,
+      registerSignalNode: sgCtxHit?.picked.reg || null,
+      composer: composerHit.picked.composer,
+      draftIdentity: composerHit.picked.draftIdentity,
+      draftSettings: draftSettingsHit?.picked || null,
+      conversation: convHit.picked,
+      location: locationHit.picked,
+      getPending,
+      config: configHit.picked,
+      quota: quotaHit.picked,
+      reserveFamilies: reserveHit.picked,
+    };
+  }
+
   function installRuntime(require) {
     if (typeof require !== "function" || !require.m || runtimes.has(require)) return false;
-    // An explicit adapter for the native scoped-state contract. Check source and
-    // exported capabilities before touching descriptors; unknown builds stay native.
-    const source = String(require.m.a6kU || "");
-    if (!["authenticatedAccountId", "accountStructure", "rate_limit", "windowMinutes"].every(part => source.includes(part))) return false;
-    const reserveSource = String(require.m.eLmE || "");
-    if (!["hardBlocked", "eligible", "rate_limit_upsell"].every(part => reserveSource.includes(part))) return false;
-    const composerState = require("Sd8U");
-    const composer = composerState.PR;
-    const state = require("tl5a");
-    const native = {
-      atom: require("ouEa").eU,
-      context: require("GNwQ").GB,
-      composer,
-      draftIdentity: composerState.fC,
-      conversation: state.aG,
-      location: require("an0a").XH,
-      pending: require("Eklu").EX,
-      config: require("YWOa").J8,
-    };
-    if (composer?.__scopeBrand !== "ComposerScope" || typeof native.atom !== "function"
-        || typeof native.context !== "function"
-        || ![native.draftIdentity, native.conversation, native.location, native.pending, native.config].every(value => value?.scope && typeof value.resolve === "function")) return false;
-    const quota = require("a6kU").U;
-    const reserve = require("eLmE");
-    if (typeof quota?.resolve !== "function" || ![reserve.TF, reserve.qM, reserve.F9]
-      .every(value => typeof value?.resolve === "function" && typeof value.read === "function")) return false;
-    patchDescriptor(quota, native, () => false);
-    patchFamily(reserve.TF, native, current => ({ ...current, active: false, eligible: false, hardBlocked: false }));
-    patchFamily(reserve.qM, native, () => false);
-    patchFamily(reserve.F9, native, () => false);
+    // Validate native scoped-state contracts dynamically before touching descriptors;
+    // unknown builds stay untouched.
+    const native = discoverNative(require);
+    if (!native) return false;
+    runtimeState = { native, root: null, rootChain: null, originalQuotaResolve: null };
+    patchDescriptor(native.quota, native, () => false, true);
+    for (const family of native.reserveFamilies) {
+      patchFamily(family, native, projectReserveValue);
+    }
     runtimes.add(require);
     installed = true;
-    diagnostic("native-quota-projection-installed");
-    // Existing hooks need to resolve the new per-composer atoms once. Reuse the
-    // model cache notification; don't edit usage data or manufacture a UI event.
+    diagnostic("native-quota-projection-installed", {
+      engine: native.engine,
+      reserveFamilies: native.reserveFamilies.length,
+      hasDraftFamily: !!native.draftSettings,
+      hasPending: !!native.getPending(),
+    });
+    // Existing hooks need to resolve the new per-composer signals/atoms once.
     window.__codexPlusModelRouting?.refreshNativeModelQueries?.();
     return true;
+  }
+
+  function isLoginQuotaBlocked() {
+    if (!runtimeState?.root || !runtimeState.originalQuotaResolve) return null;
+    try {
+      const { root, rootChain, originalQuotaResolve, native } = runtimeState;
+      const chain = rootChain || new Map();
+      const target = originalQuotaResolve.call(native.quota, root, chain);
+      if (typeof target?.get === "function") return Boolean(target.get());
+      if (typeof root?.store?.get === "function") return Boolean(root.store.get(target));
+    } catch {}
+    return null;
   }
 
   async function install() {
@@ -161,8 +448,7 @@
     installing = (async () => {
       const root = document.getElementById("root");
       if (!root || !Object.getOwnPropertyNames(root).some(key => key.startsWith("__reactContainer$"))) return false;
-      // Native-gateway clients can work even when the legacy manager discovery
-      // is unavailable. Catalog loading must not depend on that discovery.
+      // Native-gateway clients can work even when legacy manager discovery is unavailable.
       await window.__codexPlusModelRouting?.loadCatalog?.();
       const urls = [...new Set([
         ...[...document.scripts].map(node => node.src),
@@ -184,13 +470,20 @@
 
   function refreshCatalog() {
     for (const [store, revision] of stores) store.set(revision, value => value + 1);
+    for (const [, revision] of graphs) revision.set(revision.latest() + 1);
   }
 
   window.__codexPlusQuotaRouting = {
     version: VERSION,
     install,
     refreshCatalog,
-    health: () => ({ installed, projections: patches.length, diagnostics: [...diagnostics] }),
+    isLoginQuotaBlocked,
+    health: () => ({
+      installed,
+      engine: runtimeState?.native?.engine || null,
+      projections: patches.length,
+      diagnostics: [...diagnostics],
+    }),
     installRuntimeForTest: installRuntime,
     destroy() {
       stopped = true;
@@ -198,6 +491,8 @@
       for (const undo of patches.reverse()) undo();
       refreshCatalog();
       stores.clear();
+      graphs.clear();
+      runtimeState = null;
       installed = false;
     },
   };
