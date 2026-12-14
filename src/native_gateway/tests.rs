@@ -1143,34 +1143,190 @@ fn standalone_compaction_cannot_reuse_a_stale_or_unverified_turn() {
     let models = vec![
         json!({"slug":"astra","context_window":272000,"comp_hash":"3000","tool_mode":"code_mode_only"}),
     ];
-    let first = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let unverified = client_metadata::fixture(&paths, &thread, "astra", 258400, None);
     let trace = paths
         .codex_home
         .join(format!("sessions/fixture/rollout-fixture-{thread}.jsonl"));
-    let initial = fs::read_to_string(&trace).unwrap();
+    let bad_initial = fs::read_to_string(&trace).unwrap();
     let turn = uuid::Uuid::new_v4().to_string();
-    let complete =
-        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":first["turn_id"]}});
+    let bad_complete = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":unverified["turn_id"]}});
     let started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"model_context_window":258400}});
-    fs::write(&trace, format!("{initial}{complete}\n{started}\n")).unwrap();
-    let verify = |body: Value| {
-        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"])
+    fs::write(&trace, format!("{bad_initial}{bad_complete}\n{started}\n")).unwrap();
+    let verify = |body: Value, catalog: &[Value]| {
+        client_metadata::verify(&paths, catalog, &HeaderMap::new(), &body, &["astra"])
     };
     let compact = |trigger: &str| json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":trigger,"phase":"standalone_turn"},"thread_id":thread,"turn_id":turn}).to_string()}});
-    assert!(verify(compact("manual")).is_err());
-    verify(json!({"model":"astra","client_metadata":first})).unwrap();
-    verify(compact("manual")).unwrap();
-    assert!(verify(compact("auto")).is_err());
+    assert!(
+        verify(compact("manual"), &models).is_err(),
+        "prior turn without comp_hash must not authorize compaction"
+    );
+    let first = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let initial = fs::read_to_string(&trace).unwrap();
+    let complete =
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":first["turn_id"]}});
+    fs::write(&trace, format!("{initial}{complete}\n{started}\n")).unwrap();
+    // Cold-cache continuity reads the verified prior turn from the rollout on disk.
+    verify(compact("manual"), &models).unwrap();
+    let changed_catalog = vec![
+        json!({"slug":"astra","context_window":272000,"comp_hash":"4000","tool_mode":"code_mode_only"}),
+    ];
+    assert!(
+        verify(compact("manual"), &changed_catalog).is_err(),
+        "prior turn comp_hash must still match the current catalog"
+    );
+    assert!(verify(compact("auto"), &models).is_err());
     let mut no_tools = compact("manual");
     no_tools["tools"] = json!([]);
-    assert!(verify(no_tools).is_err());
+    assert!(verify(no_tools, &models).is_err());
     let changed = json!({"type":"event_msg","payload":{"type":"thread_settings_applied"}});
     fs::write(
         &trace,
         format!("{initial}{complete}\n{changed}\n{started}\n"),
     )
     .unwrap();
-    assert!(verify(compact("manual")).is_err());
+    assert!(verify(compact("manual"), &models).is_err());
+}
+
+#[test]
+fn pre_turn_auto_compaction_reuses_same_model_continuity_and_rejects_drift() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let models = vec![
+        json!({"slug":"astra","context_window":272000,"comp_hash":"3000","tool_mode":"code_mode_only"}),
+    ];
+    let first = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let trace = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{thread}.jsonl"));
+    let initial = fs::read_to_string(&trace).unwrap();
+    let complete =
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":first["turn_id"]}});
+    let same_settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"astra","collaboration_mode":{"mode":"default","settings":{"model":"astra"}}}}});
+    let turn = uuid::Uuid::new_v4().to_string();
+    let started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"model_context_window":258400}});
+    let failed_turn = uuid::Uuid::new_v4().to_string();
+    let failed_started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":failed_turn,"model_context_window":258400}});
+    let failed_complete = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":failed_turn,"error":{"message":"Error running remote compact task"}}});
+    let verify = |body: Value| {
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"])
+    };
+    let pre_turn = |reason: &str| json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":"auto","reason":reason,"phase":"pre_turn"},"thread_id":thread,"turn_id":turn}).to_string()}});
+
+    // Normal PreTurn auto-compaction across thread_settings_applied with matching model.
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{same_settings}\n{started}\n"),
+    )
+    .unwrap();
+    verify(pre_turn("context_limit")).unwrap();
+    assert!(verify(pre_turn("model_downshift")).is_err());
+    assert!(verify(pre_turn("comp_hash_changed")).is_err());
+    // Ordinary turn without its own turn_context must still be rejected.
+    let ordinary = json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"turn","thread_id":thread,"turn_id":turn}).to_string()}});
+    assert!(verify(ordinary).is_err());
+
+    // Retry after a previously failed PreTurn compaction recovers cleanly.
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{same_settings}\n{failed_started}\n{failed_complete}\n{same_settings}\n{started}\n"),
+    )
+    .unwrap();
+    verify(pre_turn("context_limit")).unwrap();
+
+    // Switching model in thread_settings_applied breaks continuity.
+    let switched_settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"other"}}});
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{switched_settings}\n{started}\n"),
+    )
+    .unwrap();
+    assert!(verify(pre_turn("context_limit")).is_err());
+
+    // An intermediate failed turn that recorded an unverified turn_context breaks continuity.
+    let bad_tc = json!({"type":"turn_context","payload":{"turn_id":failed_turn,"model":"astra","comp_hash":null}});
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{same_settings}\n{failed_started}\n{bad_tc}\n{failed_complete}\n{same_settings}\n{started}\n"),
+    )
+    .unwrap();
+    assert!(verify(pre_turn("context_limit")).is_err());
+}
+
+#[test]
+fn fork_pre_turn_auto_compaction_verifies_same_model_parent_and_rejects_cross_model() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let parent = uuid::Uuid::new_v4().to_string();
+    let child = uuid::Uuid::new_v4().to_string();
+    let models = vec![
+        json!({"slug":"astra","context_window":272000,"comp_hash":"3000","tool_mode":"code_mode_only"}),
+        json!({"slug":"other","context_window":500000,"comp_hash":"3000","tool_mode":"code_mode_only"}),
+    ];
+    let parent_turn = client_metadata::fixture(&paths, &parent, "astra", 258400, Some("3000"));
+    let parent_trace = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{parent}.jsonl"));
+    let parent_initial = fs::read_to_string(&parent_trace).unwrap();
+    let parent_complete = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":parent_turn["turn_id"]}});
+    let same_settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"astra"}}});
+    let parent_failed_turn = uuid::Uuid::new_v4().to_string();
+    let parent_failed = format!(
+        "{same_settings}\n{}\n{}\n",
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":parent_failed_turn,"model_context_window":258400}}),
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":parent_failed_turn,"error":{"message":"compact failed"}}}),
+    );
+    fs::write(
+        &parent_trace,
+        format!("{parent_initial}{parent_complete}\n{parent_failed}"),
+    )
+    .unwrap();
+
+    let child_trace = paths
+        .codex_home
+        .join(format!("sessions/fixture/rollout-fixture-{child}.jsonl"));
+    let meta = json!({"type":"session_meta","payload":{"id":child,"forked_from_id":parent}});
+    let child_turn = uuid::Uuid::new_v4().to_string();
+    let child_started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":child_turn,"model_context_window":258400}});
+    fs::write(
+        &child_trace,
+        format!("{meta}\n{same_settings}\n{child_started}\n"),
+    )
+    .unwrap();
+    let body = json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":"auto","reason":"context_limit","phase":"pre_turn"},"thread_id":child,"turn_id":child_turn}).to_string()}});
+    client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).unwrap();
+
+    // Retry on the forked child after a failed first turn also recovers cleanly.
+    let retry_turn = uuid::Uuid::new_v4().to_string();
+    let child_failed = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":child_turn,"error":{"message":"compact failed"}}});
+    let retry_started = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":retry_turn,"model_context_window":258400}});
+    fs::write(
+        &child_trace,
+        format!("{meta}\n{same_settings}\n{child_started}\n{child_failed}\n{same_settings}\n{retry_started}\n"),
+    )
+    .unwrap();
+    let retry_body = json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":"auto","reason":"context_limit","phase":"pre_turn"},"thread_id":child,"turn_id":retry_turn}).to_string()}});
+    client_metadata::verify(&paths, &models, &HeaderMap::new(), &retry_body, &["astra"]).unwrap();
+
+    // Cross-model fork (parent ran a different model/window) must still be rejected.
+    let cross_parent = uuid::Uuid::new_v4().to_string();
+    let cross_turn = client_metadata::fixture(&paths, &cross_parent, "other", 475000, Some("3000"));
+    let cross_trace = paths.codex_home.join(format!(
+        "sessions/fixture/rollout-fixture-{cross_parent}.jsonl"
+    ));
+    let cross_initial = fs::read_to_string(&cross_trace).unwrap();
+    let cross_complete = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":cross_turn["turn_id"]}});
+    fs::write(&cross_trace, format!("{cross_initial}{cross_complete}\n")).unwrap();
+    let cross_meta =
+        json!({"type":"session_meta","payload":{"id":child,"forked_from_id":cross_parent}});
+    fs::write(
+        &child_trace,
+        format!("{cross_meta}\n{same_settings}\n{child_started}\n"),
+    )
+    .unwrap();
+    assert!(
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).is_err()
+    );
 }
 
 #[test]

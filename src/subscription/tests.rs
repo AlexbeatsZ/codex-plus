@@ -1066,6 +1066,86 @@ async fn native_inherited_history_compaction_and_pool_turn() {
 }
 
 #[tokio::test]
+async fn native_same_model_272k_pre_turn_and_fork_compaction_succeed() {
+    let Some(binary) = std::env::var_os("CODEX_PLUS_NATIVE_BIN") else {
+        return;
+    };
+    let f = fixture().await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(|request: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let compact = body["input"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["type"] == "compaction_trigger");
+            let item = if compact {
+                json!({"type":"compaction","encrypted_content":"offline-fixture"})
+            } else {
+                json!({"type":"message","id":"pool-message","role":"assistant","content":[{"type":"output_text","text":"READY"}]})
+            };
+            let usage = if compact {
+                json!({"input_tokens":30,"output_tokens":1,"total_tokens":31})
+            } else {
+                json!({"input_tokens":255000,"output_tokens":1000,"total_tokens":256000})
+            };
+            let stream = event(json!({"type":"response.created","response":{"id":"pool"}}))
+                + &event(json!({"type":"response.output_item.done","output_index":0,"item":item}))
+                + &event(json!({"type":"response.completed","response":{"id":"pool","status":"completed","output":[item],"usage":usage}}));
+            ResponseTemplate::new(200).set_body_string(stream)
+        })
+        .mount(&f.server)
+        .await;
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(
+            f.router.paths.clone(),
+            f.router.clone(),
+        ),
+    )
+    .await
+    .unwrap();
+    let output = tokio::process::Command::new("node")
+        .env("CODEX_PLUS_NATIVE_TRACE_HOME", &f.router.paths.codex_home)
+        .env("CODEX_PLUS_BROKER_TOKEN", broker.token())
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("scripts/verify-native-pool-compaction.mjs"),
+        )
+        .arg(&binary)
+        .arg(format!(
+            "http://127.0.0.1:{}/subscription/v1",
+            broker.port()
+        ))
+        .arg("--same-model-272k")
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    broker.shutdown().await;
+    let requests = upstream_requests(&f).await;
+    let compactions = requests
+        .iter()
+        .filter(|request| {
+            serde_json::from_slice::<Value>(&request.body)
+                .ok()
+                .and_then(|body| body["input"].as_array().cloned())
+                .is_some_and(|input| input.iter().any(|i| i["type"] == "compaction_trigger"))
+        })
+        .count();
+    assert_eq!(
+        compactions, 2,
+        "expected both same-thread and forked PreTurn compactions"
+    );
+}
+
+#[tokio::test]
 async fn second_401_skips_account_and_persists_rejection_across_models_and_config_saves() {
     let f = fixture().await;
     mount(

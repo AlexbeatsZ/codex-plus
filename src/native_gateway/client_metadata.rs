@@ -2,10 +2,13 @@
 //! would offer now. Core flushes task_started and turn_context before inference.
 use super::*;
 use std::io::{Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::path::Path;
 
 const TRACE_CHUNK: u64 = 1024 * 1024;
 const TRACE_LIMIT: u64 = LIMIT as u64 + TRACE_CHUNK;
+const SESSION_META_LIMIT: u64 = 512 * 1024;
+const MAX_FORK_DEPTH: usize = 2;
 type RolloutPaths = HashMap<(PathBuf, String), PathBuf>;
 static ROLLOUT_PATHS: OnceLock<Mutex<RolloutPaths>> = OnceLock::new();
 type Evidence = (Option<Value>, Option<u64>);
@@ -67,20 +70,16 @@ fn metadata(headers: &HeaderMap, body: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn read_evidence(
-    paths: &AccountPaths,
-    thread: &str,
-    turn: &str,
-    previous: &mut Option<String>,
-) -> anyhow::Result<Evidence> {
-    let mut file = fs::File::open(rollout(paths, thread)?)?;
+fn scan_rollout_tail(
+    path: &Path,
+    mut visitor: impl FnMut(&str) -> ControlFlow<()>,
+) -> anyhow::Result<()> {
+    let mut file = fs::File::open(path)?;
     let mut end = file.metadata()?.len();
     let earliest = end.saturating_sub(TRACE_LIMIT);
-    let mut context = None;
-    let mut window = None;
     let mut carry = Vec::new();
     // Skip large image/tool records without holding or deserializing them. Only
-    // short task_started/turn_context records crossing a boundary need a carry.
+    // short control records crossing a chunk boundary need a carry.
     while end > earliest {
         let start = end.saturating_sub(TRACE_CHUNK).max(earliest);
         file.seek(SeekFrom::Start(start))?;
@@ -95,37 +94,8 @@ fn read_evidence(
         };
         let text = String::from_utf8_lossy(complete);
         for line in text.lines().rev() {
-            // Standalone manual compaction writes task_started without a
-            // turn_context. Only an immediately adjacent successful completion
-            // can establish continuity. A settings change breaks the chain.
-            if window.is_some() {
-                if let Ok(record) = serde_json::from_str::<Value>(line)
-                    && record["type"] == "event_msg"
-                    && record["payload"]["type"] == "task_complete"
-                    && record["payload"]["error"].is_null()
-                {
-                    *previous = record["payload"]["turn_id"].as_str().map(str::to_owned);
-                }
-                return Ok((context, window));
-            }
-            if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
-                continue;
-            }
-            let Ok(record) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let payload = &record["payload"];
-            if record["type"] == "turn_context" && context.is_none() && payload["turn_id"] == turn {
-                context = Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
-            }
-            if record["type"] == "event_msg"
-                && payload["type"] == "task_started"
-                && payload["turn_id"] == turn
-            {
-                window = payload["model_context_window"].as_u64();
-            }
-            if context.is_some() && window.is_some() {
-                return Ok((context, window));
+            if visitor(line).is_break() {
+                return Ok(());
             }
         }
         carry = first_line_end
@@ -134,7 +104,211 @@ fn read_evidence(
             .unwrap_or_default();
         end = start;
     }
+    Ok(())
+}
+
+fn read_evidence(paths: &AccountPaths, thread: &str, turn: &str) -> anyhow::Result<Evidence> {
+    let path = rollout(paths, thread)?;
+    let mut context = None;
+    let mut window = None;
+    scan_rollout_tail(&path, |line| {
+        if window.is_some() {
+            return ControlFlow::Break(());
+        }
+        if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
+            return ControlFlow::Continue(());
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return ControlFlow::Continue(());
+        };
+        let payload = &record["payload"];
+        if record["type"] == "turn_context" && context.is_none() && payload["turn_id"] == turn {
+            context = Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
+        }
+        if record["type"] == "event_msg"
+            && payload["type"] == "task_started"
+            && payload["turn_id"] == turn
+        {
+            window = payload["model_context_window"].as_u64();
+        }
+        if context.is_some() && window.is_some() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })?;
     Ok((context, window))
+}
+
+fn settings_keep_model(payload: &Value, expected_model: &str) -> bool {
+    let Some(settings) = payload.get("thread_settings") else {
+        return false;
+    };
+    if settings["model"].as_str() != Some(expected_model) {
+        return false;
+    }
+    if let Some(collab_model) = settings["collaboration_mode"]["settings"]["model"].as_str()
+        && collab_model != expected_model
+    {
+        return false;
+    }
+    true
+}
+
+fn read_fork_parent(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    file.take(SESSION_META_LIMIT).read_to_end(&mut buf).ok()?;
+    let line_end = buf.iter().position(|b| *b == b'\n').unwrap_or(buf.len());
+    let record: Value = serde_json::from_slice(&buf[..line_end]).ok()?;
+    if record["type"] != "session_meta" {
+        return None;
+    }
+    record["payload"]["forked_from_id"]
+        .as_str()
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        .map(str::to_owned)
+}
+
+/// For 258400-window compactions that run before the current turn persists its
+/// `turn_context` (standalone manual compaction or `pre_turn` auto-compaction),
+/// verify continuity from the most recent successful turn in the same thread—or
+/// the fork parent when this child thread has not completed a turn yet.
+/// Any model/window change, conflicting `turn_context`, or unverified settings
+/// record breaks continuity.
+fn find_continuity_evidence(
+    paths: &AccountPaths,
+    thread: &str,
+    skip_after_turn: Option<&str>,
+    expected_model: &str,
+    expected_window: u64,
+    depth: usize,
+) -> anyhow::Result<Option<Value>> {
+    if depth > MAX_FORK_DEPTH {
+        return Ok(None);
+    }
+    let Ok(path) = rollout(paths, thread) else {
+        return Ok(None);
+    };
+    let mut seen_anchor = skip_after_turn.is_none();
+    let mut prior_turn: Option<String> = None;
+    let mut prior_context: Option<Value> = None;
+    let mut prior_window: Option<u64> = None;
+    let mut broken = false;
+
+    scan_rollout_tail(&path, |line| {
+        if !seen_anchor {
+            if let Some(cur_turn) = skip_after_turn
+                && line.contains("\"task_started\"")
+                && let Ok(record) = serde_json::from_str::<Value>(line)
+                && record["type"] == "event_msg"
+                && record["payload"]["type"] == "task_started"
+                && record["payload"]["turn_id"] == cur_turn
+            {
+                seen_anchor = true;
+            }
+            return ControlFlow::Continue(());
+        }
+
+        if let Some(target) = prior_turn.as_deref() {
+            if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
+                return ControlFlow::Continue(());
+            }
+            let Ok(record) = serde_json::from_str::<Value>(line) else {
+                return ControlFlow::Continue(());
+            };
+            let payload = &record["payload"];
+            if record["type"] == "turn_context"
+                && prior_context.is_none()
+                && payload["turn_id"] == target
+            {
+                prior_context =
+                    Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
+            }
+            if record["type"] == "event_msg"
+                && payload["type"] == "task_started"
+                && payload["turn_id"] == target
+            {
+                prior_window = payload["model_context_window"].as_u64();
+                return ControlFlow::Break(());
+            }
+            if prior_context.is_some() && prior_window.is_some() {
+                return ControlFlow::Break(());
+            }
+            return ControlFlow::Continue(());
+        }
+
+        if !line.contains("\"task_complete\"")
+            && !line.contains("\"thread_settings_applied\"")
+            && !line.contains("\"turn_context\"")
+            && !line.contains("\"task_started\"")
+        {
+            return ControlFlow::Continue(());
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return ControlFlow::Continue(());
+        };
+        let payload = &record["payload"];
+        if record["type"] == "event_msg" {
+            match payload["type"].as_str() {
+                Some("thread_settings_applied") => {
+                    if !settings_keep_model(payload, expected_model) {
+                        broken = true;
+                        return ControlFlow::Break(());
+                    }
+                }
+                Some("task_complete") => {
+                    if payload["error"].is_null() {
+                        if let Some(id) = payload["turn_id"].as_str() {
+                            prior_turn = Some(id.to_owned());
+                        } else {
+                            broken = true;
+                            return ControlFlow::Break(());
+                        }
+                    }
+                }
+                Some("task_started") => {
+                    if payload["model_context_window"].as_u64() != Some(expected_window) {
+                        broken = true;
+                        return ControlFlow::Break(());
+                    }
+                }
+                _ => {}
+            }
+        } else if record["type"] == "turn_context"
+            && (payload["model"].as_str() != Some(expected_model)
+                || payload["comp_hash"]
+                    .as_str()
+                    .is_none_or(|hash| hash.is_empty()))
+        {
+            broken = true;
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })?;
+
+    if broken {
+        return Ok(None);
+    }
+    if let (Some(ctx), Some(win)) = (prior_context, prior_window) {
+        if win == expected_window && ctx["model"].as_str() == Some(expected_model) {
+            return Ok(Some(ctx));
+        }
+        return Ok(None);
+    }
+    if prior_turn.is_none()
+        && let Some(parent_id) = read_fork_parent(&path)
+        && parent_id != thread
+    {
+        return find_continuity_evidence(
+            paths,
+            &parent_id,
+            None,
+            expected_model,
+            expected_window,
+            depth + 1,
+        );
+    }
+    Ok(None)
 }
 
 pub(super) fn verify(
@@ -156,7 +330,6 @@ pub(super) fn verify(
         .context("请求缺少本轮身份")?;
     uuid::Uuid::parse_str(turn).context("本轮身份无效")?;
     let compact = meta["request_kind"] == "compaction";
-    let mut previous = None;
     let cache = EVIDENCE.get_or_init(Mutex::default);
     let key = (
         paths.codex_home.clone(),
@@ -166,30 +339,30 @@ pub(super) fn verify(
     let cached = cache.lock().unwrap().get(&key).cloned();
     let evidence = match cached {
         Some(evidence) => evidence,
-        None => read_evidence(paths, thread, turn, &mut previous)?,
+        None => read_evidence(paths, thread, turn)?,
     };
     let (context, window) = evidence.clone();
     let actual_window = window.context("尚未取得本轮上下文窗口")?;
     let current_context = context.is_some();
     let mut context = context;
-    if !current_context
+    let compaction = &meta["compaction"];
+    let pre_context_compaction = compact
         && actual_window == 258400
-        && compact
-        && meta["compaction"]["trigger"] == "manual"
-        && meta["compaction"]["phase"] == "standalone_turn"
+        && ((compaction["trigger"] == "manual" && compaction["phase"] == "standalone_turn")
+            || (compaction["trigger"] == "auto"
+                && compaction["phase"] == "pre_turn"
+                && compaction["reason"] != "model_downshift"
+                && compaction["reason"] != "comp_hash_changed"));
+    if !current_context
+        && pre_context_compaction
         && body["tools"].as_array().is_some_and(|tools| {
             tools
                 .iter()
                 .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
         })
-        && let Some(id) = previous
-        && let Some((Some(verified), prior_window)) = cache
-            .lock()
-            .unwrap()
-            .get(&(key.0.clone(), key.1.clone(), id))
-            .cloned()
-        && prior_window == window
-        && verified["model"] == body["model"]
+        && let Some(requested_model) = body["model"].as_str()
+        && let Some(verified) =
+            find_continuity_evidence(paths, thread, Some(turn), requested_model, actual_window, 0)?
     {
         context = Some(verified);
     }
