@@ -43,6 +43,7 @@ pub(super) struct QuotaTracker {
     observations: Mutex<HashMap<String, Observation>>,
     fetch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub(super) temporary: Mutex<HashMap<String, TemporaryProgress>>,
+    pub(super) priority_exit: Mutex<HashMap<String, TemporaryProgress>>,
 }
 
 #[derive(Clone)]
@@ -81,12 +82,13 @@ pub(super) fn remaining(window: &UsageWindow) -> Option<f64> {
     (used.is_finite() && (0.0..=100.0).contains(&used)).then_some(100.0 - used)
 }
 
-fn near_reserve(usage: &Usage, reserve: &AccountReserve) -> bool {
+pub(super) fn near_reserve(usage: &Usage, reserve: &AccountReserve) -> bool {
     windows(usage).any(|window| {
         threshold(reserve, window).is_some_and(|(percent, _)| {
-            remaining(window).is_some_and(|value| {
-                value > f64::from(percent) && value <= f64::from(percent) + 5.0
-            })
+            percent > 0
+                && remaining(window).is_some_and(|value| {
+                    value > f64::from(percent) && value <= f64::from(percent) + 5.0
+                })
         })
     })
 }
@@ -370,11 +372,15 @@ pub(super) fn evaluate_temporary_progress(
 }
 
 impl QuotaTracker {
-    pub(super) fn with_temporary(temporary: HashMap<String, TemporaryProgress>) -> Self {
+    pub(super) fn with_ledgers(
+        temporary: HashMap<String, TemporaryProgress>,
+        priority_exit: HashMap<String, TemporaryProgress>,
+    ) -> Self {
         Self {
             observations: Mutex::new(HashMap::new()),
             fetch_locks: Mutex::new(HashMap::new()),
             temporary: Mutex::new(temporary),
+            priority_exit: Mutex::new(priority_exit),
         }
     }
 
@@ -425,17 +431,13 @@ impl QuotaTracker {
         }
     }
 
-    fn near_limit(
-        &self,
-        id: &str,
+    fn near_policy(
         usage: &Usage,
-        reserve: Option<&AccountReserve>,
-        temporary: Option<&AccountTemporary>,
+        policy: Option<&AccountTemporary>,
+        ledger: &Mutex<HashMap<String, TemporaryProgress>>,
+        id: &str,
     ) -> bool {
-        if reserve.is_some_and(|r| near_reserve(usage, r)) {
-            return true;
-        }
-        if temporary
+        if policy
             .and_then(|t| t.weekly_remaining_percent)
             .is_some_and(|target| {
                 windows(usage)
@@ -445,10 +447,10 @@ impl QuotaTracker {
         {
             return true;
         }
-        let Some(temp) = temporary.filter(|t| t.enabled()) else {
+        let Some(temp) = policy.filter(|t| t.enabled()) else {
             return false;
         };
-        let guard = self.temporary.lock().unwrap();
+        let guard = ledger.lock().unwrap();
         let Some(progress) = guard.get(id) else {
             return false;
         };
@@ -479,19 +481,35 @@ impl QuotaTracker {
         })
     }
 
+    fn near_limit(
+        &self,
+        id: &str,
+        usage: &Usage,
+        reserve: Option<&AccountReserve>,
+        temporary: Option<&AccountTemporary>,
+        priority_exit: Option<&AccountTemporary>,
+    ) -> bool {
+        if reserve.is_some_and(|r| near_reserve(usage, r)) {
+            return true;
+        }
+        Self::near_policy(usage, temporary, &self.temporary, id)
+            || Self::near_policy(usage, priority_exit, &self.priority_exit, id)
+    }
+
     fn cached_entry(
         &self,
         id: &str,
         reserve: Option<&AccountReserve>,
         temporary: Option<&AccountTemporary>,
+        priority_exit: Option<&AccountTemporary>,
     ) -> Option<Option<Usage>> {
-        // near_limit may acquire the temporary ledger. Save and view paths
-        // acquire that ledger before observations, so never nest in reverse.
+        // near_limit may acquire the policy ledgers. Save and view paths
+        // acquire those ledgers before observations, so never nest in reverse.
         let observation = self.observations.lock().unwrap().get(id)?.clone();
         let ttl = if observation
             .usage
             .as_ref()
-            .is_some_and(|usage| self.near_limit(id, usage, reserve, temporary))
+            .is_some_and(|usage| self.near_limit(id, usage, reserve, temporary, priority_exit))
         {
             NEAR_LIMIT_TTL
         } else {
@@ -517,11 +535,12 @@ impl QuotaTracker {
     }
 
     fn cached(&self, id: &str, reserve: &AccountReserve) -> Option<ReserveStatus> {
-        self.cached_entry(id, Some(reserve), None).map(|usage| {
-            usage
-                .as_ref()
-                .map_or(ReserveStatus::Unknown, |u| evaluate(u, reserve))
-        })
+        self.cached_entry(id, Some(reserve), None, None)
+            .map(|usage| {
+                usage
+                    .as_ref()
+                    .map_or(ReserveStatus::Unknown, |u| evaluate(u, reserve))
+            })
     }
 
     pub(super) fn record(&self, id: &str, usage: Option<Usage>) {
@@ -681,48 +700,111 @@ impl SubscriptionApi {
         )
     }
 
+    fn save_priority_exit_ledger(
+        &self,
+        priority_exit: &HashMap<String, TemporaryProgress>,
+    ) -> anyhow::Result<()> {
+        crate::store::save(
+            &self.paths.state_dir.join("subscription-priority-exit.json"),
+            priority_exit,
+        )
+    }
+
+    fn sync_policy_ledger(
+        &self,
+        ledger_mutex: &Mutex<HashMap<String, TemporaryProgress>>,
+        active_members: &[String],
+        prev_members: &[String],
+        prev_policies: &HashMap<String, AccountTemporary>,
+        curr_policies: &HashMap<String, AccountTemporary>,
+        now: i64,
+    ) -> HashMap<String, TemporaryProgress> {
+        let mut ledger = ledger_mutex.lock().unwrap();
+        let mut updated = HashMap::new();
+        for (id, policy) in curr_policies {
+            if !active_members.contains(id) || !policy.enabled() {
+                continue;
+            }
+            let was_active = prev_members.contains(id)
+                && prev_policies.get(id).is_some_and(|prev| prev.enabled());
+            let mut progress = match ledger.get(id) {
+                Some(existing) if was_active && existing.completed_reason.is_none() => {
+                    existing.clone()
+                }
+                _ => TemporaryProgress::default(),
+            };
+            progress.completed_reason = None;
+            sync_temporary_time_fields(&mut progress, policy, now);
+            if policy.needs_usage()
+                && let Some(usage) = self.quota.latest_unexpired_usage(id)
+            {
+                let _ = evaluate_temporary_progress(&mut progress, &usage, policy);
+            }
+            updated.insert(id.clone(), progress);
+        }
+        for (id, existing) in ledger.iter() {
+            if updated.contains_key(id) || active_members.contains(id) {
+                continue;
+            }
+            if !prev_policies.contains_key(id) && existing.completed_reason.is_some() {
+                updated.insert(id.clone(), existing.clone());
+            }
+        }
+        *ledger = updated.clone();
+        updated
+    }
+
     pub(super) fn sync_temporary_on_save(
         &self,
         previous: &SubscriptionConfig,
         current: &SubscriptionConfig,
     ) -> anyhow::Result<()> {
         let now = unix_now() as i64;
-        let mut ledger = self.quota.temporary.lock().unwrap();
-        let mut updated = HashMap::new();
-        for (id, temp) in &current.account_temporary {
-            if !current.account_order.contains(id) || !temp.enabled() {
-                continue;
-            }
-            let was_active_temp = previous.account_order.contains(id)
-                && previous
-                    .account_temporary
-                    .get(id)
-                    .is_some_and(|prev| prev.enabled());
-            let mut progress = match ledger.get(id) {
-                Some(existing) if was_active_temp && existing.completed_reason.is_none() => {
-                    existing.clone()
-                }
-                _ => TemporaryProgress::default(),
-            };
-            progress.completed_reason = None;
-            sync_temporary_time_fields(&mut progress, temp, now);
-            if temp.needs_usage()
-                && let Some(usage) = self.quota.latest_unexpired_usage(id)
-            {
-                let _ = evaluate_temporary_progress(&mut progress, &usage, temp);
-            }
-            updated.insert(id.clone(), progress);
+        let temp_updated = self.sync_policy_ledger(
+            &self.quota.temporary,
+            &current.account_order,
+            &previous.account_order,
+            &previous.account_temporary,
+            &current.account_temporary,
+            now,
+        );
+        self.save_temporary_ledger(&temp_updated)?;
+        let priority_updated = self.sync_policy_ledger(
+            &self.quota.priority_exit,
+            &current.account_priority,
+            &previous.account_priority,
+            &previous.account_priority_exit,
+            &current.account_priority_exit,
+            now,
+        );
+        self.save_priority_exit_ledger(&priority_updated)
+    }
+
+    fn check_policy_time_only(
+        &self,
+        ledger_mutex: &Mutex<HashMap<String, TemporaryProgress>>,
+        save_priority: bool,
+        id: &str,
+        policy: &AccountTemporary,
+    ) -> Option<String> {
+        let now = unix_now() as i64;
+        let mut ledger = ledger_mutex.lock().unwrap();
+        let entry = ledger.entry(id.to_string()).or_default();
+        if entry.completed_reason.is_some() {
+            *entry = TemporaryProgress::default();
         }
-        for (id, existing) in ledger.iter() {
-            if updated.contains_key(id) || current.account_order.contains(id) {
-                continue;
-            }
-            if !previous.account_temporary.contains_key(id) && existing.completed_reason.is_some() {
-                updated.insert(id.clone(), existing.clone());
+        let before = entry.clone();
+        sync_temporary_time_fields(entry, policy, now);
+        let changed = *entry != before;
+        let reason = evaluate_temporary_time(entry, policy, now);
+        if changed {
+            if save_priority {
+                let _ = self.save_priority_exit_ledger(&ledger);
+            } else {
+                let _ = self.save_temporary_ledger(&ledger);
             }
         }
-        *ledger = updated;
-        self.save_temporary_ledger(&ledger)
+        reason
     }
 
     pub(super) fn check_temporary_time_only(
@@ -730,20 +812,40 @@ impl SubscriptionApi {
         id: &str,
         temp: &AccountTemporary,
     ) -> Option<String> {
-        let now = unix_now() as i64;
-        let mut ledger = self.quota.temporary.lock().unwrap();
+        self.check_policy_time_only(&self.quota.temporary, false, id, temp)
+    }
+
+    pub(super) fn check_priority_exit_time_only(
+        &self,
+        id: &str,
+        exit: &AccountTemporary,
+    ) -> Option<String> {
+        self.check_policy_time_only(&self.quota.priority_exit, true, id, exit)
+    }
+
+    fn evaluate_policy_usage(
+        &self,
+        ledger_mutex: &Mutex<HashMap<String, TemporaryProgress>>,
+        save_priority: bool,
+        id: &str,
+        usage: &Usage,
+        policy: &AccountTemporary,
+    ) -> ReserveStatus {
+        let mut ledger = ledger_mutex.lock().unwrap();
         let entry = ledger.entry(id.to_string()).or_default();
         if entry.completed_reason.is_some() {
             *entry = TemporaryProgress::default();
         }
         let before = entry.clone();
-        sync_temporary_time_fields(entry, temp, now);
-        let changed = *entry != before;
-        let reason = evaluate_temporary_time(entry, temp, now);
-        if changed {
-            let _ = self.save_temporary_ledger(&ledger);
+        let status = evaluate_temporary_progress(entry, usage, policy);
+        if *entry != before {
+            if save_priority {
+                let _ = self.save_priority_exit_ledger(&ledger);
+            } else {
+                let _ = self.save_temporary_ledger(&ledger);
+            }
         }
-        reason
+        status
     }
 
     pub(super) fn evaluate_temporary_usage(
@@ -752,44 +854,34 @@ impl SubscriptionApi {
         usage: &Usage,
         temp: &AccountTemporary,
     ) -> ReserveStatus {
-        let mut ledger = self.quota.temporary.lock().unwrap();
-        let entry = ledger.entry(id.to_string()).or_default();
-        if entry.completed_reason.is_some() {
-            *entry = TemporaryProgress::default();
-        }
-        let before = entry.clone();
-        let status = evaluate_temporary_progress(entry, usage, temp);
-        if *entry != before {
-            let _ = self.save_temporary_ledger(&ledger);
-        }
-        status
+        self.evaluate_policy_usage(&self.quota.temporary, false, id, usage, temp)
     }
 
+    pub(super) fn evaluate_priority_exit_usage(
+        &self,
+        id: &str,
+        usage: &Usage,
+        exit: &AccountTemporary,
+    ) -> ReserveStatus {
+        self.evaluate_policy_usage(&self.quota.priority_exit, true, id, usage, exit)
+    }
+
+    /// Completing a temporary-join policy ALWAYS removes the account from the
+    /// entire pool (`account_order`, `account_priority`, `account_priority_exit`,
+    /// and `account_temporary`), regardless of whether it was prioritized.
     pub(super) fn retire_temporary_unlocked(
         &self,
         config: &mut SubscriptionConfig,
         id: &str,
         reason: String,
     ) -> anyhow::Result<()> {
-        // A concurrent request may have completed this same goal already.
         if !config.account_temporary.contains_key(id) {
             return Ok(());
         }
-        let was_priority = config.account_priority.contains(&id.to_string());
-        if was_priority {
-            config.account_priority.retain(|item| item != id);
-        } else {
-            config.account_order.retain(|item| item != id);
-        }
+        config.account_order.retain(|item| item != id);
+        config.account_priority.retain(|item| item != id);
+        config.account_priority_exit.remove(id);
         config.account_temporary.remove(id);
-        let reason = if was_priority {
-            format!(
-                "{}；已退出优先池，恢复自动分配",
-                reason.replace("，已自动移出额度池", "")
-            )
-        } else {
-            reason
-        };
         config.write_unchecked(&self.paths)?;
         {
             let mut ledger = self.quota.temporary.lock().unwrap();
@@ -810,10 +902,58 @@ impl SubscriptionApi {
         Ok(())
     }
 
+    /// Completing a priority-pool exit policy ONLY demotes the account out of
+    /// `account_priority` back to the automatic pool; `account_order` and any
+    /// orthogonal `account_temporary` limit are preserved.
+    pub(super) fn retire_priority_exit_unlocked(
+        &self,
+        config: &mut SubscriptionConfig,
+        id: &str,
+        reason: String,
+    ) -> anyhow::Result<()> {
+        if !config.account_priority_exit.contains_key(id) {
+            return Ok(());
+        }
+        config.account_priority.retain(|item| item != id);
+        config.account_priority_exit.remove(id);
+        let reason = format!(
+            "{}；已退出优先池，恢复自动分配",
+            reason.replace("，已自动移出额度池", "")
+        );
+        config.write_unchecked(&self.paths)?;
+        {
+            let mut ledger = self.quota.priority_exit.lock().unwrap();
+            ledger.insert(
+                id.to_string(),
+                TemporaryProgress {
+                    completed_reason: Some(reason.clone()),
+                    ..TemporaryProgress::default()
+                },
+            );
+            self.save_priority_exit_ledger(&ledger)?;
+        }
+        crate::runtime::append_log(
+            &self.paths,
+            "subscription.priority_exit.completed",
+            json!({"recordId": id, "reason": reason}),
+        );
+        Ok(())
+    }
+
     pub(super) fn retire_temporary_account(&self, id: &str, reason: String) -> anyhow::Result<()> {
         let _guard = self.config_lock.lock().unwrap();
         let mut config = SubscriptionConfig::load(&self.paths)?;
         self.retire_temporary_unlocked(&mut config, id, reason)
+    }
+
+    pub(super) fn retire_priority_exit_account(
+        &self,
+        id: &str,
+        reason: String,
+    ) -> anyhow::Result<()> {
+        let _guard = self.config_lock.lock().unwrap();
+        let mut config = SubscriptionConfig::load(&self.paths)?;
+        self.retire_priority_exit_unlocked(&mut config, id, reason)
     }
 
     pub(super) fn reconcile_temporary_with_usage(&self, id: &str, usage: &Usage) {
@@ -821,37 +961,58 @@ impl SubscriptionApi {
         let Ok(mut config) = SubscriptionConfig::load(&self.paths) else {
             return;
         };
-        let Some(temp) = config
+        if !config.account_order.iter().any(|entry| entry == id) {
+            return;
+        }
+        if let Some(temp) = config
             .account_temporary
             .get(id)
             .filter(|t| t.enabled())
             .cloned()
-        else {
-            return;
-        };
-        if !config.account_order.iter().any(|entry| entry == id) {
-            return;
-        }
-        if let Some(reason) = self.check_temporary_time_only(id, &temp) {
-            let _ = self.retire_temporary_unlocked(&mut config, id, reason);
-            return;
-        }
-        if temp.needs_usage()
-            && let ReserveStatus::Reserved(reason) = self.evaluate_temporary_usage(id, usage, &temp)
         {
-            let _ = self.retire_temporary_unlocked(&mut config, id, reason);
+            if let Some(reason) = self.check_temporary_time_only(id, &temp) {
+                let _ = self.retire_temporary_unlocked(&mut config, id, reason);
+                return;
+            }
+            if temp.needs_usage()
+                && let ReserveStatus::Reserved(reason) =
+                    self.evaluate_temporary_usage(id, usage, &temp)
+            {
+                let _ = self.retire_temporary_unlocked(&mut config, id, reason);
+                return;
+            }
+        }
+        if config.account_priority.iter().any(|entry| entry == id)
+            && let Some(exit) = config
+                .account_priority_exit
+                .get(id)
+                .filter(|e| e.enabled())
+                .cloned()
+        {
+            if let Some(reason) = self.check_priority_exit_time_only(id, &exit) {
+                let _ = self.retire_priority_exit_unlocked(&mut config, id, reason);
+                return;
+            }
+            if exit.needs_usage()
+                && let ReserveStatus::Reserved(reason) =
+                    self.evaluate_priority_exit_usage(id, usage, &exit)
+            {
+                let _ = self.retire_priority_exit_unlocked(&mut config, id, reason);
+            }
         }
     }
 
     pub(super) fn observe_headers_and_temporary(&self, id: &str, headers: &HeaderMap) {
         if let Some(usage) = self.quota.observe_headers(id, headers) {
             self.reconcile_temporary_with_usage(id, &usage);
+            self.usage_observed.notify_waiters();
         }
     }
 
     pub(super) fn observe_event_and_temporary(&self, id: &str, usage: Option<Usage>) {
         if let Some(usage) = self.quota.observe_event(id, usage) {
             self.reconcile_temporary_with_usage(id, &usage);
+            self.usage_observed.notify_waiters();
         }
     }
 
@@ -883,12 +1044,13 @@ impl SubscriptionApi {
         Ok(usage)
     }
 
-    fn evaluate_policies(
+    pub(super) fn evaluate_policies(
         &self,
         id: &str,
         usage: &Usage,
         reserve: Option<&AccountReserve>,
         temporary: Option<&AccountTemporary>,
+        priority_exit: Option<&AccountTemporary>,
     ) -> ReserveStatus {
         let mut unknown = false;
         if let Some(temp) = temporary {
@@ -896,6 +1058,17 @@ impl SubscriptionApi {
                 ReserveStatus::Reserved(reason) => {
                     let _ = self.retire_temporary_account(id, reason.clone());
                     return ReserveStatus::Reserved(reason);
+                }
+                ReserveStatus::Unknown => unknown = true,
+                ReserveStatus::Ready => {}
+            }
+        }
+        if let Some(exit) = priority_exit {
+            match self.evaluate_priority_exit_usage(id, usage, exit) {
+                ReserveStatus::Reserved(reason) => {
+                    // Completing priority exit demotes the account to automatic
+                    // scheduling instead of blocking it from the pool.
+                    let _ = self.retire_priority_exit_account(id, reason);
                 }
                 ReserveStatus::Unknown => unknown = true,
                 ReserveStatus::Ready => {}
@@ -923,7 +1096,7 @@ impl SubscriptionApi {
         client: &reqwest::Client,
         deadline: tokio::time::Instant,
     ) -> ReserveStatus {
-        self.check_policies(id, Some(reserve), None, client, deadline)
+        self.check_policies(id, Some(reserve), None, None, client, deadline)
             .await
     }
 
@@ -932,6 +1105,7 @@ impl SubscriptionApi {
         id: &str,
         reserve: Option<&AccountReserve>,
         temporary: Option<&AccountTemporary>,
+        priority_exit: Option<&AccountTemporary>,
         client: &reqwest::Client,
         deadline: tokio::time::Instant,
     ) -> ReserveStatus {
@@ -941,12 +1115,25 @@ impl SubscriptionApi {
             let _ = self.retire_temporary_account(id, reason.clone());
             return ReserveStatus::Reserved(reason);
         }
-        if reserve.is_none() && temporary.is_none_or(|t| !t.needs_usage()) {
+        let mut active_priority_exit = priority_exit;
+        if let Some(exit) = priority_exit
+            && let Some(reason) = self.check_priority_exit_time_only(id, exit)
+        {
+            let _ = self.retire_priority_exit_account(id, reason);
+            active_priority_exit = None;
+        }
+        if reserve.is_none()
+            && temporary.is_none_or(|t| !t.needs_usage())
+            && active_priority_exit.is_none_or(|e| !e.needs_usage())
+        {
             return ReserveStatus::Ready;
         }
-        if let Some(cached) = self.quota.cached_entry(id, reserve, temporary) {
+        if let Some(cached) = self
+            .quota
+            .cached_entry(id, reserve, temporary, active_priority_exit)
+        {
             return cached.map_or(ReserveStatus::Unknown, |usage| {
-                self.evaluate_policies(id, &usage, reserve, temporary)
+                self.evaluate_policies(id, &usage, reserve, temporary, active_priority_exit)
             });
         }
         if tokio::time::Instant::now() >= deadline {
@@ -963,9 +1150,12 @@ impl SubscriptionApi {
         let Ok(_guard) = tokio::time::timeout_at(deadline, lock.lock()).await else {
             return ReserveStatus::Unknown;
         };
-        if let Some(cached) = self.quota.cached_entry(id, reserve, temporary) {
+        if let Some(cached) = self
+            .quota
+            .cached_entry(id, reserve, temporary, active_priority_exit)
+        {
             return cached.map_or(ReserveStatus::Unknown, |usage| {
-                self.evaluate_policies(id, &usage, reserve, temporary)
+                self.evaluate_policies(id, &usage, reserve, temporary, active_priority_exit)
             });
         }
         if tokio::time::Instant::now() >= deadline {
@@ -981,7 +1171,7 @@ impl SubscriptionApi {
         match usage {
             Ok(Ok(usage)) => {
                 let usage = self.quota.observe(id, Some(usage), Some(started)).unwrap();
-                self.evaluate_policies(id, &usage, reserve, temporary)
+                self.evaluate_policies(id, &usage, reserve, temporary, active_priority_exit)
             }
             result => {
                 if let Ok(Err(error)) = &result
@@ -998,9 +1188,88 @@ impl SubscriptionApi {
         }
     }
 
+    fn format_policy_parts(
+        policy: &AccountTemporary,
+        progress: Option<&TemporaryProgress>,
+        now: i64,
+    ) -> Vec<String> {
+        let mut parts = Vec::new();
+        if let Some(target) = policy.weekly_remaining_percent {
+            parts.push(format!("周剩余 ≤ {target}% 后恢复自动分配"));
+        }
+        if let Some(limit) = policy.short_term_percent {
+            if let Some((base, last)) =
+                progress.and_then(|p| p.short_baseline_used.zip(p.short_last_used))
+            {
+                let consumed = (last - base).max(0.0);
+                if base < 0.0 {
+                    parts.push(format!(
+                        "5h 额度本次已用 {consumed:.1}% / {limit}%（已跨重置）"
+                    ));
+                } else {
+                    parts.push(format!(
+                        "5h 额度本次已用 {consumed:.1}% / {limit}%（基线 {base:.1}%）"
+                    ));
+                }
+            } else {
+                parts.push(format!("5h 额度目标 {limit}%（待首次用量确认）"));
+            }
+        }
+        if let Some(limit) = policy.long_term_percent {
+            if let Some((base, last)) =
+                progress.and_then(|p| p.long_baseline_used.zip(p.long_last_used))
+            {
+                let consumed = (last - base).max(0.0);
+                if base < 0.0 {
+                    parts.push(format!(
+                        "周额度本次已用 {consumed:.1}% / {limit}%（已跨重置）"
+                    ));
+                } else {
+                    parts.push(format!(
+                        "周额度本次已用 {consumed:.1}% / {limit}%（基线 {base:.1}%）"
+                    ));
+                }
+            } else {
+                parts.push(format!("周额度目标 {limit}%（待首次用量确认）"));
+            }
+        }
+        if let Some(mins) = policy.duration_minutes {
+            if let Some(exp) = progress.and_then(|p| p.expires_at) {
+                let rem_secs = exp.saturating_sub(now);
+                let rem_mins = if rem_secs > 0 {
+                    (rem_secs + 59) / 60
+                } else {
+                    0
+                };
+                parts.push(format!("限时 {mins} 分钟（剩余约 {rem_mins} 分钟）"));
+            } else {
+                parts.push(format!("限时 {mins} 分钟"));
+            }
+        }
+        if let Some(target) = policy.until_reset {
+            if let Some(reset_at) = progress.and_then(|p| p.target_reset_at) {
+                let rem_secs = reset_at.saturating_sub(now);
+                let rem_mins = if rem_secs > 0 {
+                    (rem_secs + 59) / 60
+                } else {
+                    0
+                };
+                parts.push(format!(
+                    "直到下次{}刷新（剩余约 {rem_mins} 分钟）",
+                    target.label()
+                ));
+            } else {
+                parts.push(format!("直到下次{}刷新（待首次用量确认）", target.label()));
+            }
+        }
+        parts
+    }
+
     pub(super) fn quota_states(&self, config: &SubscriptionConfig) -> Vec<Value> {
         let mut items = Vec::new();
-        let ledger = self.quota.temporary.lock().unwrap();
+        let temp_ledger = self.quota.temporary.lock().unwrap();
+        let priority_ledger = self.quota.priority_exit.lock().unwrap();
+        let now = unix_now() as i64;
         for id in &config.account_order {
             if let Some(reserve) = config.account_reserves.get(id).filter(|r| r.enabled()) {
                 let status = self
@@ -1017,88 +1286,33 @@ impl SubscriptionApi {
                 items.push(json!({"recordId":id, "status":status, "reason":reason}));
             }
             if let Some(temp) = config.account_temporary.get(id).filter(|t| t.enabled()) {
-                let now = unix_now() as i64;
-                let progress = ledger.get(id);
-                let mut parts = Vec::new();
-                if let Some(target) = temp.weekly_remaining_percent {
-                    parts.push(format!("周剩余 ≤ {target}% 后恢复自动分配"));
-                }
-                if let Some(limit) = temp.short_term_percent {
-                    if let Some((base, last)) =
-                        progress.and_then(|p| p.short_baseline_used.zip(p.short_last_used))
-                    {
-                        let consumed = (last - base).max(0.0);
-                        if base < 0.0 {
-                            parts.push(format!(
-                                "5h 额度本次已用 {consumed:.1}% / {limit}%（已跨重置）"
-                            ));
-                        } else {
-                            parts.push(format!(
-                                "5h 额度本次已用 {consumed:.1}% / {limit}%（基线 {base:.1}%）"
-                            ));
-                        }
-                    } else {
-                        parts.push(format!("5h 额度目标 {limit}%（待首次用量确认）"));
-                    }
-                }
-                if let Some(limit) = temp.long_term_percent {
-                    if let Some((base, last)) =
-                        progress.and_then(|p| p.long_baseline_used.zip(p.long_last_used))
-                    {
-                        let consumed = (last - base).max(0.0);
-                        if base < 0.0 {
-                            parts.push(format!(
-                                "周额度本次已用 {consumed:.1}% / {limit}%（已跨重置）"
-                            ));
-                        } else {
-                            parts.push(format!(
-                                "周额度本次已用 {consumed:.1}% / {limit}%（基线 {base:.1}%）"
-                            ));
-                        }
-                    } else {
-                        parts.push(format!("周额度目标 {limit}%（待首次用量确认）"));
-                    }
-                }
-                if let Some(mins) = temp.duration_minutes {
-                    if let Some(exp) = progress.and_then(|p| p.expires_at) {
-                        let rem_secs = exp.saturating_sub(now);
-                        let rem_mins = if rem_secs > 0 {
-                            (rem_secs + 59) / 60
-                        } else {
-                            0
-                        };
-                        parts.push(format!("限时 {mins} 分钟（剩余约 {rem_mins} 分钟）"));
-                    } else {
-                        parts.push(format!("限时 {mins} 分钟"));
-                    }
-                }
-                if let Some(target) = temp.until_reset {
-                    if let Some(reset_at) = progress.and_then(|p| p.target_reset_at) {
-                        let rem_secs = reset_at.saturating_sub(now);
-                        let rem_mins = if rem_secs > 0 {
-                            (rem_secs + 59) / 60
-                        } else {
-                            0
-                        };
-                        parts.push(format!(
-                            "直到下次{}刷新（剩余约 {rem_mins} 分钟）",
-                            target.label()
-                        ));
-                    } else {
-                        parts.push(format!("直到下次{}刷新（待首次用量确认）", target.label()));
-                    }
-                }
+                let progress = temp_ledger.get(id);
+                let parts = Self::format_policy_parts(temp, progress, now);
                 items.push(json!({
                     "recordId": id,
                     "status": "temporary",
-                    "reason": format!("临时使用中：{}", parts.join("，")),
+                    "reason": format!("临时加入中：{}（达标移出额度池）", parts.join("，")),
                     "temporary": true,
                     "expiresAt": progress.and_then(|p| p.expires_at),
                     "targetResetAt": progress.and_then(|p| p.target_reset_at),
                 }));
             }
+            if config.account_priority.contains(id)
+                && let Some(exit) = config.account_priority_exit.get(id).filter(|e| e.enabled())
+            {
+                let progress = priority_ledger.get(id);
+                let parts = Self::format_policy_parts(exit, progress, now);
+                items.push(json!({
+                    "recordId": id,
+                    "status": "priority_exit",
+                    "reason": format!("优先池条件：{}", parts.join("，")),
+                    "priorityExit": true,
+                    "expiresAt": progress.and_then(|p| p.expires_at),
+                    "targetResetAt": progress.and_then(|p| p.target_reset_at),
+                }));
+            }
         }
-        for (id, progress) in ledger.iter() {
+        for (id, progress) in temp_ledger.iter() {
             if !config.account_temporary.contains_key(id)
                 && let Some(reason) = &progress.completed_reason
             {
@@ -1107,6 +1321,18 @@ impl SubscriptionApi {
                     "status": "temporary_completed",
                     "reason": reason,
                     "temporary": true
+                }));
+            }
+        }
+        for (id, progress) in priority_ledger.iter() {
+            if !config.account_priority_exit.contains_key(id)
+                && let Some(reason) = &progress.completed_reason
+            {
+                items.push(json!({
+                    "recordId": id,
+                    "status": "priority_exit_completed",
+                    "reason": reason,
+                    "priorityExit": true
                 }));
             }
         }

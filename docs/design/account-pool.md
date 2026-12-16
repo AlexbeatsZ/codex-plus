@@ -117,7 +117,7 @@ broker 生命周期内每 5 分钟串行检查，启动时检查一次，不新�
 账户池轮换不改实时 auth.json、不重启 Codex、不新建 thread；此功能不限制官方直接登录或其他设备的调用。
 
 0.3.27 分开记录完整查询时间与最后观测时间。局部事件不延长快照有效期。同一批流式事件逐条合并，按时长对齐，未过期且重置时间相差至多两秒时保留较高用量。独立新查询仍可反映额度恢复。
-接近保留阈值的五个百分点内，在同一进程中检查在途请求并登记占用。已有请求时尝试下一候选，全部不可用时返回 `subscription_reserve_busy`。释放后下次分配重新查询。日志仅用账户摘要前缀标记繁忙与会话改派，保留请求原有缓存键。
+接近保留阈值的五个百分点内（仅当该窗口保留阈值 `> 0%`；`0%` 保留无法被并发越界，不限制并发），在同一进程中检查在途请求并登记占用。已有请求时尝试下一候选，全部不可用时返回 `subscription_reserve_busy`（同时附带内部错误码响应头供 broker 识别可重试失败）；释放后下次分配重新查询。日志仅用账户摘要前缀标记繁忙与会话改派，保留请求原有缓存键。`pool_has_available_account` 同样跳过当前正处于临界繁忙占用中的账户，避免自动继续提前抢发。
 
 ## 缓存会话亲和性
 
@@ -229,21 +229,12 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 距保留/周目标 5 个百分点以内缩短为 3 秒。查询未知不授权调用。响应头与标准 SSE 额度事件
 持续更新缓存；迟到较低用量和部分窗口不覆盖并发较新观测。
 
-额外优先池可以不设退出条件，保持到手动移除；也可组合设置，任一条件满足即恢复自动分配：
+0.3.31 将「额外优先池」与「临时加入」彻底拆分为两个正交维度（API 页 v22）：
 
-- `accountTemporary[id].weeklyRemainingPercent`：周剩余低于或等于 0–100 的整数；0 表示周额度耗尽。
-- `durationMinutes`：1–43200 分钟，`now >= expiresAt` 时退出。
-- `untilReset: "long"`：记录当前周窗口 reset，达到该时间或观察到周窗口前进时退出。
-
-优先目标完成只移除 `accountPriority` 及 `accountTemporary`，保留 `accountOrder`、reserve 和
-会话绑定。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。
-达到目标的当前流继续完成；调度在同一请求内重新读取配置，避免重新套用已结束的条件。
-后台自动激活跳过优先账户，避免未经用户前台请求消耗优先目标。
-
-旧 `accountTemporary` 在读取时按原参与顺序迁入优先池；其 5h/周“本次使用百分比”、
-5h 重置条件及跨重置累计账本保留兼容，界面标为原条件。迁移后条件完成也恢复自动分配，
-不再取消参与。目标进度仍在 `subscription-temporary.json`，完成原因写入
-`subscription.temporary.completed`。旧模式的说明见 0.3.18/0.3.19 月度日志。
+- **额外优先池**（`accountPriority` + 独立退出条件 `accountPriorityExit`，进度账本 `.codex-plus/subscription-priority-exit.json`）：决定已参与账户的手动优先顺序，可不设退出条件（保持优先直到手动移除），也可组合设 `weeklyRemainingPercent`（周剩余 ≤ 0–100%）、`durationMinutes`（1–43200 分钟）或 `untilReset: "long"`（周重置）。任一条件满足只移除 `accountPriority` 及 `accountPriorityExit`，保留 `accountOrder`、reserve、会话绑定与正交的 `accountTemporary`（恢复自动分配）。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。完成日志写入 `subscription.priority_exit.completed`。
+- **临时加入**（独立 `accountTemporary`，进度账本 `.codex-plus/subscription-temporary.json`）：与优先池正交——任何账户均可独立「临时加入」（不强制进入优先池），也可同时点「加入优先池」，从而同时支持**不优先临时加入**与**优先临时加入**。至少设置一项条件才生效：`shortTermPercent`（5h 本次使用 1–100%）、`longTermPercent`（周本次使用 1–100%）、`durationMinutes`（1–43200 分钟）、`untilReset`（`"short"` 下次 5h 刷新 / `"long"` 下次周刷新）。任一条件达成后**彻底移出整个额度池**（同步移除 `accountOrder`、`accountPriority`、`accountPriorityExit` 与 `accountTemporary`），完成日志写入 `subscription.temporary.completed`。未参与账户仅通过「临时加入」建草稿时，在至少填一项条件前不写入 `accountOrder`。
+- 兼容迁移：读取旧版 0.3.23–0.3.30 配置时，仅把已在 `accountPriority` 中且含 `weeklyRemainingPercent` 的 `accountTemporary` 条目迁入 `accountPriorityExit`，不再把普通临时加入账户强制推入优先池。
+- 达到目标的当前流继续完成；调度在同一请求内重新读取配置，避免重新套用已结束的条件。后台自动激活同时跳过优先账户与临时加入账户。
 
 界面在现有订阅弹窗内显示“新会话预计使用”、两个池、手动上/下移及“恢复自动”按钮，
 逐账户可用性、周评分、额度与退出条件；未参与账户独立列出。刷新额度后重新排序，

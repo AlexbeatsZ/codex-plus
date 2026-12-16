@@ -245,7 +245,7 @@ dependencies = [
 
 [[package]]
 name = "codex-plus"
-version = "0.3.27-rog"
+version = "0.3.33-rog"
 dependencies = [
  "anyhow",
  "async-stream",

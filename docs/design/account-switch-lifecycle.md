@@ -110,6 +110,17 @@ UI 显示的历史不直接读 rollout，而是读 `$CODEX_HOME/thread_history_1
 - usage 超时或单账户失败仅改变该行状态。
 - 0.3.21（renderer v17）起每行在额度下显示 credits 余额与“重置卡 N 张”，数据来自同一 usage 响应的 `credits` 与 `rate_limit_reset_credits`，不另发请求。点开重置卡后才调用 `/accounts/reset-credits`（官方 `/backend-api/wham/rate-limit-reset-credits`，GET），列出 `status=available` 的卡及到期时间；“使用”须再点一次“确认使用”才调用 `/accounts/reset-credits/consume`（官方 `.../consume`，POST `{credit_id, redeem_request_id}`）。两者都用该账户自己的 vault 凭据（与 usage 同一续期规则），**不切换账户、不写实时 `auth.json`**。
 - 使用重置卡不可撤回。`redeem_request_id` 是页面为“这张卡的这次尝试”生成的 UUID，传输失败或后端报错后重试必须沿用，服务端据此去重；后端 consume 不做传输层自动重试（只在 401 续期后重发一次，这时服务端尚未处理）。返回 `code=reset`，或之前有过不确定失败后返回 `already_redeemed`，都视为成功；`no_credit`、`nothing_to_reset` 等按原因提示。官方应用的同一逻辑见其 `rateLimitResetCredit` 模块，`applicable_available_count` 为当前能用的张数（额度未接近上限时通常为 0，此时服务端会回 `nothing_to_reset`）。
+- 0.3.28（renderer v18 + `src/automation.rs`）支持**按具体卡片（`(recordId, creditId)`）绑定一次性自动使用规则**，持久化在 `.codex-plus/reset-credit-rules.json`：
+  - 每张可用卡独立提供“5h 耗尽自动用”与“周额度耗尽自动用”两个分开的复选框（严格按各自窗口 `used_percent` 判断，不混淆 5h 与周窗口）。
+  - 任一条件启用且该卡有 `expires_at` 时，后端常驻调度器保证在**卡片到期前 5 分钟（`expires_at - 300s`）无论额度百分比如何强制尝试使用**；遇到 `nothing_to_reset` 时在最后 5 分钟内节流重试。
+  - 规则创建时生成并持久化固定 `redeem_request_id`，网络失败置 `uncertain=true` 并沿用同一 ID 重试，绝不重复扣卡；一旦成功消耗（或手动消耗该卡、或卡已过期/不可用），规则自动删除取消；成功后立刻清理 `SubscriptionApi` 额度冷却并刷新额度、递增 `resetCreditVersion` 以唤醒等待中的自动继续任务。
+- 0.3.28（`assets/auto-continue.js` + `/automation/*`）在 Composer 模型选择器旁注入单任务「自动继续」开关（持久化在 `.codex-plus/auto-continue.json`，新草稿开启会在首轮 `turn/started` 时自动转移到新 `threadId`）。当该任务因额度不足（`usageLimitExceeded`、网关 429 或订阅池可重试 503 `subscription_reserve_busy` / `subscription_quota_unknown`，排除 `image_gen` 与主动停用 `pool_disabled`）中断且处于空闲无待审批状态时，等待官方账户或订阅池额度恢复（含重置卡触发恢复及临界繁忙释放），恢复后自动发送固定续跑提示并按独立失败计数防止连续报错死循环。0.3.30 修复 `0.177.3` Signal Graph 作用域节点缺少 `.get()` 导致 `local` `requestClient` 未绑定问题。
 - 文件选择接受任意文本扩展名，只填入 textarea；“导入”负责最终解析和保存。失败保留原文，成功清空并返回账户页。
 
 2026-10-23 隔离原生登录页审查：正式 0.3.3 与运行中 renderer v9 均已含未登录入口，但新页面 h1 为“登录 ChatGPT”、按钮为“继续登录”，旧规则匹配不到。v11 已在同一隔离官方页面显示唯一入口，并监听 React 原地更新的文字与 aria-label；无关聊天文字变化不触发菜单扫描。新源码未注入当前生产实例。订阅账户轮换见 [account-pool.md](account-pool.md)，不通过手动切换事务完成。
+
+### 0.3.33 自动继续的会话边界
+
+- Chat 的模型选择器位于 `form[data-chatgpt-composer]` 下，开关放在 `[data-composer-model-picker]` 的外侧同一行。Chat ID 用 `chat:` 前缀独立保存，不发给本机 app-server。只处理可见聊天中观察到的生成、限额阻断与解除。切换会话或模型、工作区策略阻断、草稿和附件都会取消。提交前通过原生 Composer 再核对 ID、可见性、模型、输入内容与时间，超时不自动提交。未观察到阻断信号的错误、关闭页面或后台聊天不保证续跑。
+- Codex 无通知时优先用 `thread/read` 的轻量模式和 `thread/turns/list` 倒序一轮。仅旧接口不支持分页时回退历史读取。最新轮必须仍失败，发前重新检查空闲、失败轮 ID、渠道与用户开关。读取失败不得视为空闲。同一页面对相同失败轮去重。重置卡事件只缩短等待，官方额度仍需确认可用。
+- 复用其他项目代码前，应重新审查本目录的设计假设，尤其是客户端版本、会话归属、界面结构和发送权限。

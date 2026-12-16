@@ -19,6 +19,7 @@ const RENDERER_SCRIPT: &str = include_str!("../assets/renderer.js");
 const API_PROVIDERS_SCRIPT: &str = include_str!("../assets/api-providers.js");
 const MODEL_ROUTING_SCRIPT: &str = include_str!("../assets/model-routing.js");
 const QUOTA_ROUTING_SCRIPT: &str = include_str!("../assets/quota-routing.js");
+const AUTO_CONTINUE_SCRIPT: &str = include_str!("../assets/auto-continue.js");
 const CONTEXT_USAGE_SCRIPT: &str = include_str!("../assets/context-usage.js");
 
 /// 心跳保持 15 秒一次：健康检查只做一次极轻量 evaluate，不应变成固定频率的 DOM 扫描。
@@ -339,6 +340,7 @@ async fn run_target_session_with_tuning(
         API_PROVIDERS_SCRIPT,
         MODEL_ROUTING_SCRIPT,
         QUOTA_ROUTING_SCRIPT,
+        AUTO_CONTINUE_SCRIPT,
         CONTEXT_USAGE_SCRIPT,
     ] {
         command(
@@ -386,6 +388,7 @@ async fn run_target_session_with_tuning(
     // rather than discarding bindingCalled events while waiting for setup replies.
     send_evaluate_async(&mut socket, &mut next_id, MODEL_ROUTING_SCRIPT).await?;
     send_evaluate_async(&mut socket, &mut next_id, QUOTA_ROUTING_SCRIPT).await?;
+    send_evaluate_async(&mut socket, &mut next_id, AUTO_CONTINUE_SCRIPT).await?;
 
     let (responses_tx, mut responses_rx) = mpsc::unbounded_channel::<(String, Value)>();
     let mut heartbeat = tokio::time::interval(tuning.heartbeat);

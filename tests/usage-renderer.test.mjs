@@ -291,3 +291,72 @@ test("reset cards and balance of a non-current account are shown and usable with
     assert.equal(calls.some((c) => c.path === "/accounts/switch"), false);
   } finally { dom.window.close(); }
 });
+
+test("card-bound auto reset toggles bind to each credit id separately and show 5-minute pre-expiry time", async () => {
+  const other = { recordId: "c".repeat(64), name: "NightRunner", active: false };
+  const calls = [];
+  let savedRules = [];
+  const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
+  dom.window.codexPlusInvoke = async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/accounts/list") return { accounts: [other], resetCreditRules: savedRules };
+    if (path === "/accounts/usage") return { usage: { ...quota(50), rate_limit_reset_credits: { available_count: 2 } } };
+    if (path === "/accounts/reset-credits") {
+      return {
+        resetCredits: {
+          available_count: 2,
+          credits: [
+            { id: "card-soon", status: "available", title: "Expiring Soon", expires_at: "2026-12-13T20:00:00Z" },
+            { id: "card-later", status: "available", title: "Long Valid", expires_at: "2026-12-30T20:00:00Z" },
+          ],
+        },
+        resetCreditRules: savedRules,
+      };
+    }
+    if (path === "/accounts/reset-credits/rules/set") {
+      savedRules = savedRules.filter((r) => !(r.recordId === payload.recordId && r.creditId === payload.creditId));
+      if (payload.onShortExhausted || payload.onLongExhausted) {
+        savedRules.push({
+          recordId: payload.recordId,
+          creditId: payload.creditId,
+          expiresAt: Math.floor(Date.parse(payload.expiresAt) / 1000),
+          onShortExhausted: payload.onShortExhausted,
+          onLongExhausted: payload.onLongExhausted,
+        });
+      }
+      return { status: "ok", rules: savedRules };
+    }
+    return {};
+  };
+  dom.window.eval(coreScript);
+  dom.window.eval(script);
+  try {
+    dom.window.__codexPlusAccounts.open(); await flush();
+    const doc = dom.window.document;
+    doc.querySelector(`[data-cp-reset-toggle="${other.recordId}"]`).click(); await flush();
+
+    // Check only "周额度耗尽自动用" on card-soon (NOT card-later, NOT 5h)
+    const longBox = doc.querySelector('input[data-cp-reset-rule="long"][data-credit-id="card-soon"]');
+    const shortBox = doc.querySelector('input[data-cp-reset-rule="short"][data-credit-id="card-soon"]');
+    const laterLongBox = doc.querySelector('input[data-cp-reset-rule="long"][data-credit-id="card-later"]');
+    assert.ok(longBox && shortBox && laterLongBox);
+    longBox.checked = true;
+    longBox.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await flush();
+
+    const setCall = calls.find((c) => c.path === "/accounts/reset-credits/rules/set");
+    assert.equal(setCall.payload.creditId, "card-soon");
+    assert.equal(setCall.payload.onShortExhausted, false);
+    assert.equal(setCall.payload.onLongExhausted, true);
+    assert.equal(setCall.payload.expiresAt, "2026-12-13T20:00:00Z");
+
+    const text = doc.querySelector(".cp-account-dialog").textContent;
+    // 2026-12-13T20:00:00Z = 2026-12-14 04:00 UTC+8; 5 minutes earlier = 12月14日 03:55
+    assert.match(text, /已设自动使用/);
+    assert.match(text, /到期前 5 分钟（12月14日 03:55）保底强制使用/);
+    // Ensure card-later stays unchecked
+    assert.equal(doc.querySelector('input[data-cp-reset-rule="long"][data-credit-id="card-later"]').checked, false);
+    assert.equal(doc.querySelector('input[data-cp-reset-rule="short"][data-credit-id="card-soon"]').checked, false);
+    assert.equal(doc.querySelector('input[data-cp-reset-rule="long"][data-credit-id="card-soon"]').checked, true);
+  } finally { dom.window.close(); }
+});

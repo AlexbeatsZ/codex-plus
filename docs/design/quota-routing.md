@@ -15,12 +15,9 @@ Mac 26.1103.60933 与 Windows 26.1103.4239.0 使用相同 scoped-state 合同，
 
 ## 实现边界
 
-`assets/quota-routing.js` 从页面已加载的 Rspack 入口取得原生 require。对明确的原生模块源码合同、
-ComposerScope 与 descriptor 能力共同校验；不能匹配时保持原生行为。它不修改安装包或原始 usage 数据。
+`assets/quota-routing.js`（v3）从页面已加载的 Rspack 入口取得原生 `__webpack_require__`，按源码特征动态发现 quota/Reserve/ComposerScope/conversation/location/pending/config 模块与导出（不再硬编码易变的 4 位 Rspack 模块 ID）。对明确的原生模块合同、ComposerScope 与 descriptor 能力共同校验；不能匹配时保持原生行为。它不修改安装包或原始 usage 数据。
 
-适配点是额度阻断 descriptor，以及 Reserve 的状态/active/hardBlocked family。在每次原生 resolve 中，
-只有调用链包含 ComposerScope 时，才返回该 composer 独立的原生 atom 投影；个人资料、用量显示与其他
-调用链继续读取原始 atom。投影仍订阅原始额度状态，并由原生 store 追踪模型状态。
+0.3.28 起同时适配新版官方桌面端的自研 **Signal Graph**（`root.graph.signal$` / `root.graph.derived$` 与 family 的内部符号 `maitai.resolveFamilyMemberInternal`）和旧版 **Jotai**（`root.store` + `atom`），并兼容新版将 webview 拆至 `webview.asar` 的打包布局。在每次原生 resolve 中，只有调用链包含 ComposerScope 时，才返回该 composer 独立的响应式投影；个人资料、用量显示与其他调用链继续读取原始信号/atom。投影仍订阅原始额度状态，并由原生图/store 追踪模型状态。同时提供只读 `isLoginQuotaBlocked()` 供 `assets/auto-continue.js` 查询真实登录额度阻断状态。
 
 模型来源按原生语义读取：
 1. 当前会话/默认配置的待应用模型选择；

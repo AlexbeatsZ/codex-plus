@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 27);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 30);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -1173,5 +1173,62 @@ test("catalog loads share pending work and ignore an older response after a forc
   requests[3].resolve({ status: "ok", models: [{ routeId: "cp-current", modelId: "current" }] }); await newest;
   requests[2].reject(new Error("obsolete catalog failure")); await olderFailure;
   assert.equal(routing.state.byRoute.has("cp-current"), true);
+  dom.window.close();
+});
+
+test("discovers local requestClient from 0.177.3 Signal Graph familyBindings without a .get() host method", async () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body><div id="root"></div></body></html>`, {
+    runScripts: "dangerously",
+    url: "app://-/index.html",
+  });
+  dom.window.codexPlusInvoke = async (path) => (
+    path === "/api-providers/catalog" ? { status: "ok", models: [] } : { status: "ok" }
+  );
+  const localClient = {
+    hostId: "local",
+    requestPromises: new dom.window.Map(),
+    async sendRequest(method) {
+      if (method === "model/list") return { data: [{ slug: "gpt-6.3-astra", displayName: "GPT-6.3 Astra" }] };
+      return {};
+    },
+    async enqueueRequest(method, params) {
+      return this.sendRequest(method, params);
+    },
+  };
+  const durableClient = {
+    hostId: "durable",
+    requestPromises: new dom.window.Map(),
+    async sendRequest() { return {}; },
+    async enqueueRequest() { return {}; },
+  };
+  const familyMap = new dom.window.Map([
+    ["local", { value: { latest: () => localClient } }],
+    ["durable", { value: { latest: () => durableClient } }],
+  ]);
+  const familyBindings = new dom.window.Map([[{ kind: "request-client-family" }, familyMap]]);
+  const queryClient = {
+    getQueryCache: () => ({ findAll: () => [] }),
+    setQueryData: () => {},
+  };
+  // Signal Graph scope node: has node.familyBindings + node.queryClient, NO .get() method.
+  const scopeNode = {
+    chain: {},
+    node: { familyBindings, queryClient },
+    parent: null,
+  };
+  const rootEl = dom.window.document.getElementById("root");
+  rootEl.__reactContainer$test = {
+    memoizedState: { memoizedState: { current: scopeNode }, next: null },
+    child: null,
+    sibling: null,
+  };
+
+  dom.window.eval(coreScript);
+  dom.window.eval(routingScript);
+  await flush();
+
+  const routing = dom.window.__codexPlusModelRouting;
+  assert.equal(routing.requestClient("local"), localClient);
+  assert.equal(routing.requestClient("durable"), durableClient);
   dom.window.close();
 });
