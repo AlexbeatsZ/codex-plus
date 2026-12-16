@@ -544,6 +544,15 @@ async fn native_gateway_auth_routing_and_official_credentials_are_separate() {
         StatusCode::OK
     );
     assert_eq!(send(route.clone()).await.unwrap().status(), StatusCode::OK);
+    // A request lacking the current turn must not move the review to the official account.
+    let missing = client
+        .post(format!("{base}/responses"))
+        .header("thread-id", "00000000-0000-4000-8000-000000000001")
+        .json(&json!({"model":"same","input":[]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
     // This managed-parent reviewer must not silently consume the logged-in
     // account, nor be sent to the external provider. The pool is disabled here.
     let review = send("codex-auto-review".into()).await.unwrap();
@@ -1062,6 +1071,34 @@ fn client_evidence_distinguishes_real_astra_window_from_fallback_and_stale_turns
 }
 
 #[test]
+fn split_identity_needs_consistent_current_turn_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let meta = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let models = vec![json!({"slug":"astra","context_window":272000,"comp_hash":"3000"})];
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "x-codex-turn-metadata",
+        json!({"thread_id":thread}).to_string().parse().unwrap(),
+    );
+    let mut body = json!({"model":"astra","client_metadata":{"x-codex-turn-metadata":json!({"turn_id":meta["turn_id"]}).to_string()}});
+    let check = |headers: &HeaderMap, body: &Value| {
+        client_metadata::verify(&paths, &models, headers, body, &["astra"])
+    };
+    check(&headers, &body).unwrap();
+    assert!(check(&headers, &json!({"model":"astra"})).is_err());
+    headers.insert(
+        "thread-id",
+        uuid::Uuid::new_v4().to_string().parse().unwrap(),
+    );
+    assert!(check(&headers, &body).is_err());
+    headers.remove("thread-id");
+    body["client_metadata"]["turn_id"] = json!(uuid::Uuid::new_v4().to_string());
+    assert!(check(&headers, &body).is_err());
+}
+
+#[test]
 fn client_evidence_skips_large_image_records_and_rechecks_changed_catalogs() {
     use std::io::Write;
     let temp = tempfile::tempdir().unwrap();
@@ -1233,6 +1270,14 @@ fn pre_turn_auto_compaction_reuses_same_model_continuity_and_rejects_drift() {
     )
     .unwrap();
     verify(pre_turn("context_limit")).unwrap();
+
+    let drift = json!({"type":"turn_context","payload":{"turn_id":failed_turn,"model":"astra","comp_hash":"old"}});
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{failed_started}\n{drift}\n{failed_complete}\n{started}\n"),
+    )
+    .unwrap();
+    assert!(verify(pre_turn("context_limit")).is_err());
 
     // Switching model in thread_settings_applied breaks continuity.
     let switched_settings = json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_settings":{"model":"other"}}});

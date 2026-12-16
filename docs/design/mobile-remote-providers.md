@@ -306,3 +306,9 @@ Mac 0.177.1 支持旧任务切换已预载但隐藏的路由。旧版关于创�
 2. 从当前轮 `task_started` 沿磁盘 rollout 反向扫描至最近一次成功的 `task_complete`（`error: null`）：允许跨越 `thread_settings.model`（及 `collaboration_mode.settings.model`）与本次请求完全一致的 `thread_settings_applied` 以及未发生模型/窗口漂移或未写无效 `turn_context` 的失败轮次；任何缺省/异模型设置记录、异窗口或无 `comp_hash` 的中间 `turn_context` 立即中断并拒绝。
 3. 直接读取该最近成功轮次自身的 `task_started` 与 `turn_context` 并对照**当前目录**核对模型、258400 窗口与 `comp_hash`，不再因进程重启丢失内存缓存而永久死锁；连续性结果仍不写回本轮 `EVIDENCE` 缓存，压缩完成后的真实采样轮次仍必须校验本轮自己落盘的 `turn_context`。
 4. 若本会话尚未有成功轮次且链路未中断，读取第 1 行 `session_meta.forked_from_id`（限 UUID、最多 2 跳），用同样规则在同 `CODEX_HOME/sessions` 下核对**同模型、同 258400 窗口**的父会话最近成功轮次；跨模型/跨窗口分支（如 1050k 切到 272k）继续拒绝。
+
+### 0.3.33 原生身份与压缩连续性
+
+请求头 `thread-id`、头部与正文中的 `x-codex-turn-metadata` 和正文 `client_metadata.thread_id/turn_id` 可按字段互补。重复字段冲突在本地拒绝。普通生成缺少有效任务或轮次 UUID 时不得写入渠道记录，不把 session-id 当作轮次证据。继续核对该任务本轮的持久化能力记录，独立 reviewer 沿用原规则。
+
+258400 窗口下从同模型成功轮次恢复压缩时，中间失败轮次若已记录能力版本也须与当前目录一致。尾部扫描没有覆盖完整子会话或未找到当前轮起点时，不得据此断言子会话没有成功轮次并借用父会话。

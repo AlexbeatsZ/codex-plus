@@ -392,3 +392,114 @@ test("retries 503 subscription_reserve_busy failures via thread/read and nudges 
     dom.window.close();
   }
 });
+
+test("Chat keeps reasoning and toggle in one row, uses its own quota and protects drafts", async () => {
+  const dom = new JSDOM(`<form data-chatgpt-composer>
+    <div contenteditable="true"></div><div class="flex min-w-0 items-center" id="row">
+      <div data-composer-model-picker><span class="max-w-full">
+        <button data-composer-navigation-target="reasoning">高</button>
+      </span></div>
+    </div></form>`, { runScripts: "dangerously", pretendToBeVisual: true });
+  const { window } = dom;
+  const picker = window.document.querySelector("button");
+  picker.getClientRects = () => [{}];
+  let text = "";
+  const sent = [], rpc = [];
+  const props = {
+    conversationId: "chat-a", isStreaming: false, rateLimitSendBlocked: false,
+    selectedModel: { slug: "chat-model" },
+    composerController: {
+      getText: () => text, hasText: () => !!text, setText: value => { text = value; },
+      requestSubmitWhenReady(check) { if (check()) sent.push(text); },
+    },
+  };
+  picker.__reactFiber$test = { memoizedProps: props };
+  window.codexPlusInvoke = async () => ({ status: "ok" });
+  window.__codexPlusModelRouting = { requestClient: () => ({ sendRequest: m => rpc.push(m) }) };
+  window.eval(coreScript);
+  window.eval(script);
+  const ctrl = window.__codexPlusAutoContinue;
+  try {
+    const toggle = window.document.querySelector("[data-codex-plus-auto-continue]");
+    assert.equal(toggle.parentElement.id, "row");
+    assert.ok(toggle.previousElementSibling.hasAttribute("data-composer-model-picker"));
+    toggle.click();
+    await flush();
+    const change = fields => { Object.assign(props, fields); ctrl.scan(); };
+    const interrupt = () => {
+      change({ isStreaming: true });
+      change({ isStreaming: false, rateLimitSendBlocked: true });
+    };
+    interrupt();
+    assert.equal(toggle.dataset.waiting, "true");
+    change({ rateLimitSendBlocked: false });
+    ctrl.scan();
+    assert.deepEqual(sent, [ctrl.CONTINUE_PROMPT]);
+    text = "";
+    interrupt();
+    text = "unsent draft";
+    change({ rateLimitSendBlocked: false });
+    assert.equal(text, "unsent draft");
+    text = "";
+    interrupt();
+    change({ rateLimitSendBlocked: false, attachments: [{}] });
+    assert.equal(text, "");
+    change({ attachments: [] });
+    interrupt();
+    change({ conversationId: "chat-b", rateLimitSendBlocked: false });
+    change({ conversationId: "chat-a" });
+    await ctrl.pollOnce();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(rpc, []);
+  } finally { ctrl.destroy(); window.close(); }
+});
+
+test("paged latest turn prevents stale, unreadable and duplicate auto-dispatch", async () => {
+  const dom = new JSDOM("<body/>", { runScripts: "dangerously" });
+  const { window } = dom;
+  const threadId = "local-a", sent = [];
+  let reset = 0, unreadable = false, fullReads = 0;
+  let turn = { id: "one", status: "failed", error: { code: "usageLimitExceeded" } };
+  const client = { async sendRequest(method, params) {
+    if (method === "thread/read") {
+      if (unreadable) throw Error("thread not loaded");
+      if (params.includeTurns) fullReads++;
+      return { thread: { id: threadId, model: "cp-pool-test", status: "idle", turns: [] } };
+    }
+    if (method === "thread/turns/list") {
+      assert.equal(params.limit, 1);
+      assert.equal(params.sortDirection, "desc");
+      return { data: [turn] };
+    }
+    if (method === "turn/start") sent.push(params.threadId);
+  } };
+  window.__codexPlusModelRouting = { requestClient: () => client };
+  window.codexPlusInvoke = async () => ({ status: "ok", threads: { [threadId]: true },
+    resetCreditVersion: reset, poolReady: true, threadFailures: {} });
+  window.eval(coreScript);
+  window.eval(script);
+  const ctrl = window.__codexPlusAutoContinue;
+  try {
+    await flush();
+    assert.ok(ctrl.state.waitingThreads.has(threadId));
+    unreadable = true;
+    reset++;
+    await ctrl.pollOnce();
+    assert.equal(sent.length, 0);
+    unreadable = false;
+    turn = { id: "manual", status: "completed" };
+    await ctrl.pollOnce();
+    assert.equal(sent.length, 0);
+    assert.equal(ctrl.state.waitingThreads.size, 0);
+    turn = { id: "two", status: "failed", error: { code: "usageLimitExceeded" } };
+    await ctrl.pollOnce();
+    reset++;
+    await ctrl.pollOnce();
+    await ctrl.pollOnce();
+    reset++;
+    await ctrl.pollOnce();
+    assert.deepEqual(sent, [threadId]);
+    assert.equal(ctrl.state.waitingThreads.size, 0);
+    assert.equal(fullReads, 0);
+  } finally { ctrl.destroy(); window.close(); }
+});

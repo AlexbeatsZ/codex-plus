@@ -251,7 +251,22 @@ async fn native_request(
                 .any(|item| item["type"] == "compaction_trigger")
         });
     let reviewer = model == AUTO_REVIEW_MODEL;
-    let identity = gateway::routing_headers(&headers, &value);
+    let mut identity = gateway::routing_headers(&headers, &value);
+    if !reviewer {
+        match gateway::native_thread_id(&headers, &value) {
+            Ok(Some(id)) => {
+                if let Ok(v) = id.parse() {
+                    identity.insert("thread-id", v);
+                }
+            }
+            Ok(None) => {
+                identity.remove("thread-id");
+                identity.remove("session-id");
+            }
+            Err(err) => return failure(StatusCode::BAD_REQUEST, &err.to_string()),
+        }
+    }
+    let native_thread = request_thread_id(&identity);
     let spawned = gateway::is_spawned_child(&identity);
     let route = {
         let (paths, model) = (paths.clone(), model.clone());
@@ -281,7 +296,7 @@ async fn native_request(
         .await;
         match checked {
             Ok(Ok(())) => {
-                let thread_id = request_thread_id(&headers);
+                let thread_id = native_thread;
                 let resp = official(headers, method, body).await;
                 if let Some(tid) = thread_id.as_deref() {
                     if resp.status() == StatusCode::TOO_MANY_REQUESTS {
@@ -432,7 +447,10 @@ async fn dispatch(
         Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "请求大小检查失败"),
     };
     let compact = path.ends_with("/compact");
-    let thread_id = request_thread_id(&headers);
+    let thread_id = crate::native_gateway::native_thread_id(&headers, &value)
+        .ok()
+        .flatten()
+        .or_else(|| request_thread_id(&headers));
     if subscription_endpoint || route_id == AUTO_REVIEW_MODEL {
         // Native pre-turn compaction may use the previous turn's real model ID.
         // Keep that compatibility confined to the subscription provider's URL.

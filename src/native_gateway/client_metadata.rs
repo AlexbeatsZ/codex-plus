@@ -61,13 +61,49 @@ fn rollout(paths: &AccountPaths, thread: &str) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
-fn metadata(headers: &HeaderMap, body: &Value) -> Value {
-    headers
-        .get("x-codex-turn-metadata")
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| body["client_metadata"]["x-codex-turn-metadata"].as_str())
-        .and_then(|raw| serde_json::from_str(raw).ok())
-        .unwrap_or(Value::Null)
+// The native client can split metadata between the header and its body mirror.
+// Never choose one identity for routing and a different one for the rollout.
+pub(super) fn metadata(headers: &HeaderMap, body: &Value) -> anyhow::Result<Value> {
+    let client = &body["client_metadata"];
+    let mut merged = json!({});
+    let mut merge = |key: &str, value: &Value| -> anyhow::Result<()> {
+        if value.is_null() || value.as_str().is_some_and(|s| s.trim().is_empty()) {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            merged[key].is_null() || merged[key] == *value,
+            "请求的 {key} 标识冲突，请求未发送"
+        );
+        merged[key] = value.clone();
+        Ok(())
+    };
+    for header in headers.get_all("thread-id") {
+        merge("thread_id", &json!(header.to_str()?))?;
+    }
+    for key in ["thread_id", "turn_id"] {
+        merge(key, &client[key])?;
+    }
+    const KEY: &str = "x-codex-turn-metadata";
+    for raw in headers
+        .get_all(KEY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .chain(client[KEY].as_str())
+    {
+        let Ok(meta) = serde_json::from_str::<Value>(raw) else {
+            continue;
+        };
+        for key in [
+            "thread_id",
+            "turn_id",
+            "model",
+            "request_kind",
+            "compaction",
+        ] {
+            merge(key, &meta[key])?;
+        }
+    }
+    Ok(merged)
 }
 
 fn scan_rollout_tail(
@@ -181,6 +217,7 @@ fn find_continuity_evidence(
     skip_after_turn: Option<&str>,
     expected_model: &str,
     expected_window: u64,
+    expected_hash: &str,
     depth: usize,
 ) -> anyhow::Result<Option<Value>> {
     if depth > MAX_FORK_DEPTH {
@@ -276,9 +313,7 @@ fn find_continuity_evidence(
             }
         } else if record["type"] == "turn_context"
             && (payload["model"].as_str() != Some(expected_model)
-                || payload["comp_hash"]
-                    .as_str()
-                    .is_none_or(|hash| hash.is_empty()))
+                || payload["comp_hash"].as_str() != Some(expected_hash))
         {
             broken = true;
             return ControlFlow::Break(());
@@ -295,7 +330,9 @@ fn find_continuity_evidence(
         }
         return Ok(None);
     }
-    if prior_turn.is_none()
+    if seen_anchor
+        && prior_turn.is_none()
+        && fs::metadata(&path)?.len() <= TRACE_LIMIT
         && let Some(parent_id) = read_fork_parent(&path)
         && parent_id != thread
     {
@@ -305,6 +342,7 @@ fn find_continuity_evidence(
             None,
             expected_model,
             expected_window,
+            expected_hash,
             depth + 1,
         );
     }
@@ -318,16 +356,9 @@ pub(super) fn verify(
     body: &Value,
     allowed: &[&str],
 ) -> anyhow::Result<()> {
-    let meta = metadata(headers, body);
-    let thread = meta["thread_id"]
-        .as_str()
-        .or_else(|| body["client_metadata"]["thread_id"].as_str())
-        .or_else(|| headers.get("thread-id").and_then(|v| v.to_str().ok()))
-        .context("请求缺少原生任务身份")?;
-    let turn = meta["turn_id"]
-        .as_str()
-        .or_else(|| body["client_metadata"]["turn_id"].as_str())
-        .context("请求缺少本轮身份")?;
+    let meta = metadata(headers, body)?;
+    let thread = meta["thread_id"].as_str().context("请求缺少原生任务身份")?;
+    let turn = meta["turn_id"].as_str().context("请求缺少本轮身份")?;
     uuid::Uuid::parse_str(turn).context("本轮身份无效")?;
     let compact = meta["request_kind"] == "compaction";
     let cache = EVIDENCE.get_or_init(Mutex::default);
@@ -361,8 +392,20 @@ pub(super) fn verify(
                 .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
         })
         && let Some(requested_model) = body["model"].as_str()
-        && let Some(verified) =
-            find_continuity_evidence(paths, thread, Some(turn), requested_model, actual_window, 0)?
+        && let Some(expected_hash) = models
+            .iter()
+            .find(|m| m["slug"] == requested_model)
+            .and_then(|m| m["comp_hash"].as_str())
+            .filter(|h| !h.is_empty())
+        && let Some(verified) = find_continuity_evidence(
+            paths,
+            thread,
+            Some(turn),
+            requested_model,
+            actual_window,
+            expected_hash,
+            0,
+        )?
     {
         context = Some(verified);
     }
