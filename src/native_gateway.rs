@@ -1033,6 +1033,21 @@ const SUBAGENT: &str = "x-openai-subagent";
 /// `SubAgentSource::ThreadSpawn` in codex-rs (`spawn_agent` children).
 const SPAWNED_CHILD: &str = "collab_spawn";
 
+pub fn native_thread_id(headers: &HeaderMap, body: &Value) -> anyhow::Result<Option<String>> {
+    let meta = client_metadata::metadata(headers, body)?;
+    // An unidentified request must not overwrite the existing thread route
+    // before preflight rejects it. Session ids are not proof of turn identity.
+    for key in ["thread_id", "turn_id"] {
+        if meta[key]
+            .as_str()
+            .is_none_or(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Ok(None);
+        }
+    }
+    Ok(meta["thread_id"].as_str().map(str::to_owned))
+}
+
 /// Request identity used for routing. The native client also mirrors the
 /// subagent headers into `client_metadata`; that copy fills missing headers.
 pub fn routing_headers(headers: &HeaderMap, body: &Value) -> HeaderMap {

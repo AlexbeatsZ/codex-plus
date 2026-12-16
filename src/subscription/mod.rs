@@ -51,6 +51,7 @@ pub struct SubscriptionApi {
     config_lock: Arc<Mutex<()>>,
     activity: Arc<Mutex<activation::Activity>>,
     foreground: Arc<tokio::sync::Notify>,
+    usage_observed: Arc<tokio::sync::Notify>,
     affinity: Arc<Mutex<HashMap<String, scheduling::Binding>>>,
 }
 
@@ -100,6 +101,9 @@ impl SubscriptionApi {
             .unwrap_or_default();
         let temporary =
             crate::store::load_or_quarantine(&paths.state_dir.join("subscription-temporary.json"));
+        let priority_exit = crate::store::load_or_quarantine(
+            &paths.state_dir.join("subscription-priority-exit.json"),
+        );
         let affinity =
             crate::store::load_or_quarantine(&paths.state_dir.join("subscription-affinity.json"));
         Self {
@@ -108,12 +112,97 @@ impl SubscriptionApi {
             refresh_url: REFRESH_URL.into(),
             state: Arc::new(Mutex::new(HashMap::new())),
             rejected: Arc::new(Mutex::new(rejected)),
-            quota: Arc::new(quota::QuotaTracker::with_temporary(temporary)),
+            quota: Arc::new(quota::QuotaTracker::with_ledgers(temporary, priority_exit)),
             config_lock: Arc::default(),
             activity: Arc::default(),
             foreground: Arc::default(),
+            usage_observed: Arc::default(),
             affinity: Arc::new(Mutex::new(affinity)),
         }
+    }
+
+    pub fn usage_observed(&self) -> Arc<tokio::sync::Notify> {
+        self.usage_observed.clone()
+    }
+
+    pub fn latest_usage(&self, id: &str) -> Option<crate::accounts::Usage> {
+        self.quota.latest_unexpired_usage(id)
+    }
+
+    pub fn clear_quota_after_reset(&self, id: &str) {
+        self.quota.expire_snapshot(id);
+        self.state
+            .lock()
+            .unwrap()
+            .retain(|(record_id, _), state| record_id != id || state.reason != CoolReason::Quota);
+        self.foreground.notify_waiters();
+        self.usage_observed.notify_waiters();
+    }
+
+    pub async fn pool_has_available_account(&self) -> bool {
+        let Ok(config) = SubscriptionConfig::load(&self.paths) else {
+            return false;
+        };
+        if !config.enabled || config.account_order.is_empty() {
+            return false;
+        }
+        let now = unix_now() as i64;
+        for id in &config.account_order {
+            if self.is_rejected_current(id) {
+                continue;
+            }
+            let non_quota_cooling = {
+                let states = self.state.lock().unwrap();
+                states.iter().any(|((record_id, _), state)| {
+                    record_id == id
+                        && state.retry_at > unix_now()
+                        && state.reason != CoolReason::Quota
+                })
+            };
+            if non_quota_cooling {
+                continue;
+            }
+            let quota_cooling = {
+                let states = self.state.lock().unwrap();
+                states.iter().any(|((record_id, _), state)| {
+                    record_id == id
+                        && state.retry_at > unix_now()
+                        && state.reason == CoolReason::Quota
+                })
+            };
+            let usage = match self.quota.latest_unexpired_usage(id) {
+                Some(u) if !quota_cooling => Some(u),
+                _ => self.fetch_usage(id).await.ok(),
+            };
+            let Some(usage) = usage else {
+                continue;
+            };
+            if !crate::automation::is_usage_available(&usage, now) {
+                continue;
+            }
+            let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
+            let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
+            if let Some(temp) = temporary
+                && self.check_temporary_time_only(id, temp).is_some()
+            {
+                continue;
+            }
+            if reserve.is_some() || temporary.is_some() {
+                if self.evaluate_policies(id, &usage, reserve, temporary, None)
+                    != quota::ReserveStatus::Ready
+                {
+                    continue;
+                }
+            }
+            if let Some(reserve) = reserve
+                && quota::near_reserve(&usage, reserve)
+                && self.is_foreground_busy(id)
+            {
+                continue;
+            }
+            return true;
+        }
+        false
     }
 
     pub fn view(&self) -> anyhow::Result<Value> {
@@ -152,6 +241,38 @@ impl SubscriptionApi {
                     let _ = self.retire_temporary_unlocked(&mut config, &id, reason);
                 }
             }
+            let priority_exit_ids: Vec<String> = config
+                .account_priority
+                .iter()
+                .filter(|id| {
+                    config
+                        .account_priority_exit
+                        .get(*id)
+                        .is_some_and(|e| e.enabled())
+                })
+                .cloned()
+                .collect();
+            for id in priority_exit_ids {
+                let Some(exit) = config
+                    .account_priority_exit
+                    .get(&id)
+                    .filter(|e| e.enabled())
+                    .cloned()
+                else {
+                    continue;
+                };
+                if let Some(reason) = self.check_priority_exit_time_only(&id, &exit) {
+                    let _ = self.retire_priority_exit_unlocked(&mut config, &id, reason);
+                    continue;
+                }
+                if exit.needs_usage()
+                    && let Some(usage) = self.quota.latest_unexpired_usage(&id)
+                    && let quota::ReserveStatus::Reserved(reason) =
+                        self.evaluate_priority_exit_usage(&id, &usage, &exit)
+                {
+                    let _ = self.retire_priority_exit_unlocked(&mut config, &id, reason);
+                }
+            }
             let quota_states = self.quota_states(&config);
             (config, quota_states)
         };
@@ -179,6 +300,9 @@ impl SubscriptionApi {
         config
             .account_priority
             .retain(|id| config.account_order.contains(id));
+        config
+            .account_priority_exit
+            .retain(|id, _| config.account_priority.contains(id));
         config
             .account_temporary
             .retain(|id, _| config.account_order.contains(id));
@@ -255,6 +379,9 @@ impl SubscriptionApi {
                 observed_at: std::time::Instant::now(),
             },
         );
+        if reason == CoolReason::Quota {
+            self.usage_observed.notify_waiters();
+        }
     }
 
     fn cooling(&self, id: &str, model: &str) -> bool {
@@ -528,10 +655,22 @@ impl SubscriptionApi {
             }
             let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
             let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
-            if reserve.is_some() || temporary.is_some() {
+            let priority_exit = config
+                .account_priority
+                .contains(id)
+                .then(|| config.account_priority_exit.get(id).filter(|e| e.enabled()))
+                .flatten();
+            if reserve.is_some() || temporary.is_some() || priority_exit.is_some() {
                 let started = tokio::time::Instant::now();
                 let status = self
-                    .check_policies(id, reserve, temporary, &client, started + quota_budget)
+                    .check_policies(
+                        id,
+                        reserve,
+                        temporary,
+                        priority_exit,
+                        &client,
+                        started + quota_budget,
+                    )
                     .await;
                 quota_budget = quota_budget.saturating_sub(started.elapsed());
                 match status {

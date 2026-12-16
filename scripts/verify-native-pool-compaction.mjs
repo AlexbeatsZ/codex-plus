@@ -30,9 +30,10 @@ const nativeModel = "gpt-test", route = `cp-pool-${Buffer.from(nativeModel).toSt
 const catalogPath = process.env.CODEX_PLUS_NATIVE_CATALOG || path.join(os.homedir(), ".codex", "models_cache.json");
 // Keep the policy boundary independent of whichever model is first on this host.
 const ambiguous = process.argv.includes("--ambiguous-window");
+const sameModel272k = process.argv.includes("--same-model-272k");
 const template = { ...JSON.parse(fs.readFileSync(catalogPath, "utf8")).models[0],
-  context_window: ambiguous ? 272000 : 500000, effective_context_window_percent: 95,
-  max_context_window: ambiguous ? 272000 : 500000, tool_mode: "code_mode_only", comp_hash: "fixture",
+  context_window: (ambiguous || sameModel272k) ? 272000 : 500000, effective_context_window_percent: 95,
+  max_context_window: (ambiguous || sameModel272k) ? 272000 : 500000, tool_mode: "code_mode_only", comp_hash: "fixture",
 };
 const catalogFile = path.join(home, "models.json");
 fs.writeFileSync(catalogFile, JSON.stringify({ models: [{ ...template, slug: nativeModel, context_window: 1050000, max_context_window: 1050000 }, { ...template, slug: route, use_responses_lite: false }] }));
@@ -107,13 +108,26 @@ async function turn(threadId, model) {
 try {
   await rpc("initialize", { clientInfo: { name: "pool_compact_fixture", version: "1" }, capabilities: { experimentalApi: true } });
   app.stdin.write('{"method":"initialized"}\n');
-  const started = await rpc("thread/start", { cwd: root, model: nativeModel, modelProvider: "fixture", approvalPolicy: "never", sandbox: "read-only", baseInstructions: "Do not invoke tools." });
-  await turn(started.thread.id, nativeModel);
-  const forked = await rpc("thread/fork", { threadId: started.thread.id, model: route, modelProvider: "codex-plus-account-pool", cwd: root, approvalPolicy: "never", sandbox: "read-only" });
-  const offset = await turn(forked.thread.id, route);
-  if (!ambiguous) assert.ok(events.slice(offset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"));
-  assert.equal(firstRequests, 1);
-  console.log(ambiguous ? "Unverified 258400 compaction refused" : "Native inherited-history compaction and subsequent pool turn completed via isolated broker");
+  if (sameModel272k) {
+    const thread = await rpc("thread/start", { cwd: root, model: route, modelProvider: "codex-plus-account-pool", approvalPolicy: "never", sandbox: "read-only", baseInstructions: "Do not invoke tools." });
+    await turn(thread.thread.id, route);
+    const sameThreadOffset = await turn(thread.thread.id, route);
+    assert.ok(events.slice(sameThreadOffset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"), "Same-thread 272k PreTurn auto-compaction must complete");
+    const forkSource = await rpc("thread/start", { cwd: root, model: route, modelProvider: "codex-plus-account-pool", approvalPolicy: "never", sandbox: "read-only", baseInstructions: "Do not invoke tools." });
+    await turn(forkSource.thread.id, route);
+    const forked = await rpc("thread/fork", { threadId: forkSource.thread.id, model: route, modelProvider: "codex-plus-account-pool", cwd: root, approvalPolicy: "never", sandbox: "read-only" });
+    const forkOffset = await turn(forked.thread.id, route);
+    assert.ok(events.slice(forkOffset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"), "Same-model 272k fork PreTurn auto-compaction must complete");
+    console.log("Same-model 272k PreTurn and fork auto-compaction completed via isolated broker");
+  } else {
+    const started = await rpc("thread/start", { cwd: root, model: nativeModel, modelProvider: "fixture", approvalPolicy: "never", sandbox: "read-only", baseInstructions: "Do not invoke tools." });
+    await turn(started.thread.id, nativeModel);
+    const forked = await rpc("thread/fork", { threadId: started.thread.id, model: route, modelProvider: "codex-plus-account-pool", cwd: root, approvalPolicy: "never", sandbox: "read-only" });
+    const offset = await turn(forked.thread.id, route);
+    if (!ambiguous) assert.ok(events.slice(offset).some(event => event.method === "item/completed" && event.params.item.type === "contextCompaction"));
+    assert.equal(firstRequests, 1);
+    console.log(ambiguous ? "Unverified 258400 compaction refused" : "Native inherited-history compaction and subsequent pool turn completed via isolated broker");
+  }
 } finally {
   for (const call of pending.values()) clearTimeout(call.timer);
   lines.close();

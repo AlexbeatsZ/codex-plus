@@ -112,6 +112,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
     let (listener, preferred_bind_error) = bind_loopback(preferred_port).await?;
     let port = listener.local_addr().map_err(anyhow::Error::from)?.port();
     let subscription = apis.subscription.clone();
+    let automation = apis.automation.clone();
     let state = BrokerState {
         apis,
         token: token.as_str().into(),
@@ -139,6 +140,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
         tokio::select! {
             result = axum::serve(listener, app).into_future() => result.map_err(anyhow::Error::from),
             _ = subscription.run_activation() => Ok(()),
+            _ = automation.run_scheduler(subscription.clone()) => Ok(()),
         }
     });
     Ok(BrokerHandle {
@@ -249,7 +251,22 @@ async fn native_request(
                 .any(|item| item["type"] == "compaction_trigger")
         });
     let reviewer = model == AUTO_REVIEW_MODEL;
-    let identity = gateway::routing_headers(&headers, &value);
+    let mut identity = gateway::routing_headers(&headers, &value);
+    if !reviewer {
+        match gateway::native_thread_id(&headers, &value) {
+            Ok(Some(id)) => {
+                if let Ok(v) = id.parse() {
+                    identity.insert("thread-id", v);
+                }
+            }
+            Ok(None) => {
+                identity.remove("thread-id");
+                identity.remove("session-id");
+            }
+            Err(err) => return failure(StatusCode::BAD_REQUEST, &err.to_string()),
+        }
+    }
+    let native_thread = request_thread_id(&identity);
     let spawned = gateway::is_spawned_child(&identity);
     let route = {
         let (paths, model) = (paths.clone(), model.clone());
@@ -278,7 +295,23 @@ async fn native_request(
         })
         .await;
         match checked {
-            Ok(Ok(())) => return official(headers, method, body).await,
+            Ok(Ok(())) => {
+                let thread_id = native_thread;
+                let resp = official(headers, method, body).await;
+                if let Some(tid) = thread_id.as_deref() {
+                    if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                        state
+                            .apis
+                            .automation
+                            .record_thread_quota_exhausted(tid, "official", None);
+                    } else if resp.status().is_success() {
+                        state.apis.automation.clear_thread_quota_failure(tid);
+                    }
+                } else if resp.status() == StatusCode::TOO_MANY_REQUESTS {
+                    state.apis.automation.wake();
+                }
+                return resp;
+            }
             Ok(Err(error)) => return failure(StatusCode::BAD_REQUEST, &error.to_string()),
             Err(_) => {
                 return failure(
@@ -414,22 +447,30 @@ async fn dispatch(
         Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "请求大小检查失败"),
     };
     let compact = path.ends_with("/compact");
+    let thread_id = crate::native_gateway::native_thread_id(&headers, &value)
+        .ok()
+        .flatten()
+        .or_else(|| request_thread_id(&headers));
     if subscription_endpoint || route_id == AUTO_REVIEW_MODEL {
         // Native pre-turn compaction may use the previous turn's real model ID.
         // Keep that compatibility confined to the subscription provider's URL.
-        return state
+        let resp = state
             .apis
             .subscription
             .responses(headers, value, compact)
             .await;
+        observe_subscription_outcome(&state.apis.automation, thread_id.as_deref(), &resp);
+        return resp;
     }
     let (profile, model) = match state.apis.resolve(&route_id) {
         Ok(ModelRoute::Subscription) => {
-            return state
+            let resp = state
                 .apis
                 .subscription
                 .responses(headers, value, compact)
                 .await;
+            observe_subscription_outcome(&state.apis.automation, thread_id.as_deref(), &resp);
+            return resp;
         }
         Ok(ModelRoute::External(profile, model)) => (profile, model),
         Err(_) => {
@@ -454,6 +495,49 @@ async fn dispatch(
         Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
     };
     proxy_response(proxy).await
+}
+
+fn request_thread_id(headers: &HeaderMap) -> Option<String> {
+    ["thread-id", "session-id"]
+        .into_iter()
+        .find_map(|key| headers.get(key)?.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+fn is_retryable_subscription_failure(response: &Response<Body>) -> bool {
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        return true;
+    }
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return matches!(
+            response
+                .headers()
+                .get("x-codex-plus-subscription-error")
+                .and_then(|v| v.to_str().ok()),
+            Some("subscription_reserve_busy" | "subscription_quota_unknown")
+        );
+    }
+    false
+}
+
+fn observe_subscription_outcome(
+    automation: &crate::automation::Automation,
+    thread_id: Option<&str>,
+    response: &Response<Body>,
+) {
+    if is_retryable_subscription_failure(response) {
+        if let Some(tid) = thread_id {
+            automation.record_thread_quota_exhausted(tid, "subscription", None);
+        } else {
+            automation.wake();
+        }
+    } else if response.status().is_success() {
+        if let Some(tid) = thread_id {
+            automation.clear_thread_quota_failure(tid);
+        }
+    }
 }
 
 async fn proxy_response(proxy: crate::protocol_proxy::ProviderProxyResponse) -> Response<Body> {
@@ -876,5 +960,76 @@ mod tests {
             assert!(!body.contains("response.completed"), "{protocol}: {body}");
             broker.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn observe_subscription_outcome_records_429_and_retryable_503_only() {
+        let temp = TempDir::new().unwrap();
+        let paths = test_paths(&temp);
+        let automation = crate::automation::Automation::new(paths.clone());
+        let sub = crate::subscription::SubscriptionApi::new(paths);
+
+        let mk_resp = |status: StatusCode, code: Option<&str>| {
+            let mut r = crate::http::error(status, "codex_plus_subscription_error", code, "err");
+            if let Some(c) = code {
+                r.headers_mut().insert(
+                    "x-codex-plus-subscription-error",
+                    header::HeaderValue::from_str(c).unwrap(),
+                );
+            }
+            r
+        };
+
+        // 503 pool_disabled must NOT record a failure
+        observe_subscription_outcome(
+            &automation,
+            Some("t-disabled"),
+            &mk_resp(StatusCode::SERVICE_UNAVAILABLE, Some("pool_disabled")),
+        );
+        // 503 subscription_reserve_busy MUST record a failure
+        observe_subscription_outcome(
+            &automation,
+            Some("t-busy"),
+            &mk_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("subscription_reserve_busy"),
+            ),
+        );
+        // 503 subscription_quota_unknown MUST record a failure
+        observe_subscription_outcome(
+            &automation,
+            Some("t-unknown"),
+            &mk_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Some("subscription_quota_unknown"),
+            ),
+        );
+        // 429 MUST record a failure
+        observe_subscription_outcome(
+            &automation,
+            Some("t-429"),
+            &mk_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                Some("subscription_exhausted"),
+            ),
+        );
+
+        let status = automation.status(&sub, false, false).await;
+        let failures = status["threadFailures"].as_object().unwrap();
+        assert!(!failures.contains_key("t-disabled"));
+        assert_eq!(failures["t-busy"]["channel"], "subscription");
+        assert_eq!(failures["t-unknown"]["channel"], "subscription");
+        assert_eq!(failures["t-429"]["channel"], "subscription");
+
+        // A subsequent 200 clears the failure
+        let ok = crate::http::response(StatusCode::OK, "application/json", Body::empty());
+        observe_subscription_outcome(&automation, Some("t-busy"), &ok);
+        let status_after = automation.status(&sub, false, false).await;
+        assert!(
+            !status_after["threadFailures"]
+                .as_object()
+                .unwrap()
+                .contains_key("t-busy")
+        );
     }
 }

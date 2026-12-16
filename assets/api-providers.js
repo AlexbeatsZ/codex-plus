@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 21;
+  const VERSION = 22;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -24,6 +24,7 @@
     subscriptionBusy: false,
     accountUsage: new Map(),
     expandedPolicies: new Set(),
+    tempDraftAccounts: new Set(),
     usageGeneration: 0,
     // 最近一次成功保存到后端的配置，用于刷新时保留尚未保存的编辑。
     subscriptionSaved: null,
@@ -85,6 +86,7 @@
       .cp-sub-badge { display:inline-flex; align-items:center; border-radius:999px; padding:1px 7px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); }
       .cp-sub-badge[data-kind="pool"] { color:#8cc9ff; background:rgba(51,156,255,.14); }
       .cp-sub-badge[data-kind="temp"] { color:#7dd3fc; background:rgba(56,189,248,.16); }
+      .cp-sub-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.16); }
       .cp-sub-badge[data-kind="done"] { color:#fcd34d; background:rgba(245,158,11,.15); }
       .cp-sub-note { color:var(--cp-muted); font-size:12px; line-height:1.6; margin:0; }
       .cp-sub-row small { display:block; color:var(--cp-muted); margin-top:4px; }
@@ -155,6 +157,7 @@
       html.light .cp-sub-badge,html[data-theme="light"] .cp-sub-badge { background:rgba(0,0,0,.06); }
       html.light .cp-sub-badge[data-kind="pool"],html[data-theme="light"] .cp-sub-badge[data-kind="pool"] { color:#1d4ed8; background:rgba(59,130,246,.12); }
       html.light .cp-sub-badge[data-kind="temp"],html[data-theme="light"] .cp-sub-badge[data-kind="temp"] { color:#0369a1; background:rgba(14,165,233,.14); }
+      html.light .cp-sub-badge[data-kind="temporary"],html[data-theme="light"] .cp-sub-badge[data-kind="temporary"] { color:#b45309; background:rgba(245,158,11,.16); }
       html.light .cp-sub-badge[data-kind="done"],html[data-theme="light"] .cp-sub-badge[data-kind="done"] { color:#b45309; background:rgba(245,158,11,.14); }
       html.light .cp-sub-health[data-kind="temporary"],html[data-theme="light"] .cp-sub-health[data-kind="temporary"],html.light .cp-sub-temp-hint,html[data-theme="light"] .cp-sub-temp-hint { color:#1d4ed8; }
       html.light .cp-sub-temp-preset[data-active="true"],html[data-theme="light"] .cp-sub-temp-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.15); color:#1d4ed8; }
@@ -317,7 +320,8 @@
       enabled: config?.enabled === true,
       autoActivate: config?.autoActivate === true,
       accountOrder: Array.isArray(config?.accountOrder) ? config.accountOrder.slice() : [],
-      accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : (config?.accountOrder || []).filter(id => config?.accountTemporary?.[id]),
+      accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : [],
+      accountPriorityExit: filterMap(config?.accountPriorityExit),
       forcePriority: config?.forcePriority === true,
       models: (config?.models || []).map((model) => ({ ...model })),
       proxyUrl: String(config?.proxyUrl || ""),
@@ -369,36 +373,55 @@
     return parts.length ? `<div class="cp-sub-usage-status" data-sub-usage-extras><span>${esc(parts.join(" · "))}</span></div>` : "";
   }
 
+  function priorityExitHintText(id, exit) {
+    const parts = [];
+    if (exit?.weeklyRemainingPercent != null) parts.push(`周剩余 ≤ ${exit.weeklyRemainingPercent}% 后恢复自动分配`);
+    if (exit?.durationMinutes != null && Number.isFinite(Number(exit.durationMinutes))) {
+      parts.push(`限时 ${Number(exit.durationMinutes)} min 后恢复自动`);
+    }
+    if (exit?.untilReset === "long") {
+      const resetAt = currentResetAt(id, "long");
+      parts.push(resetAt
+        ? `周额度刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动`
+        : "周额度刷新后恢复自动");
+    } else if (exit?.untilReset === "short") {
+      const resetAt = currentResetAt(id, "short");
+      parts.push(resetAt
+        ? `5h 刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动`
+        : "5h 刷新后恢复自动");
+    }
+    return parts.join(" · ");
+  }
+
   function temporaryHintText(id, temp) {
     const parts = [];
-    if (temp?.weeklyRemainingPercent != null) parts.push(`周剩余 ≤ ${temp.weeklyRemainingPercent}% 时恢复自动分配`);
     const shortLimit = temp?.shortTermPercent;
     const longLimit = temp?.longTermPercent;
     if (shortLimit != null && Number.isFinite(Number(shortLimit))) {
       const rem = currentRemaining(id, "short");
       parts.push(rem != null
-        ? `5h 剩余 ≤ ${Math.max(0, rem - Number(shortLimit)).toFixed(0)}% 自动退出`
-        : `5h 使用 ${shortLimit}% 后自动退出`);
+        ? `5h 剩余 ≤ ${Math.max(0, rem - Number(shortLimit)).toFixed(0)}% 移出池`
+        : `5h 使用 ${shortLimit}% 后移出池`);
     }
     if (longLimit != null && Number.isFinite(Number(longLimit))) {
       const rem = currentRemaining(id, "long");
       parts.push(rem != null
-        ? `周剩余 ≤ ${Math.max(0, rem - Number(longLimit)).toFixed(0)}% 自动退出`
-        : `周使用 ${longLimit}% 后自动退出`);
+        ? `周剩余 ≤ ${Math.max(0, rem - Number(longLimit)).toFixed(0)}% 移出池`
+        : `周使用 ${longLimit}% 后移出池`);
     }
     if (temp?.durationMinutes != null && Number.isFinite(Number(temp.durationMinutes))) {
-      parts.push(`限时 ${Number(temp.durationMinutes)} min 自动退出`);
+      parts.push(`限时 ${Number(temp.durationMinutes)} min 移出池`);
     }
     if (temp?.untilReset === "short") {
       const resetAt = currentResetAt(id, "short");
       parts.push(resetAt
-        ? `直到下次 5h 额度刷新（${core.formatUtc8Reset(resetAt)}）自动退出`
-        : "直到下次 5h 额度刷新自动退出");
+        ? `直到下次 5h 刷新（${core.formatUtc8Reset(resetAt)}）移出池`
+        : "直到下次 5h 刷新移出池");
     } else if (temp?.untilReset === "long") {
       const resetAt = currentResetAt(id, "long");
       parts.push(resetAt
-        ? `直到下次周额度刷新（${core.formatUtc8Reset(resetAt)}）自动退出`
-        : "直到下次周额度刷新自动退出");
+        ? `直到下次周刷新（${core.formatUtc8Reset(resetAt)}）移出池`
+        : "直到下次周刷新移出池");
     }
     return parts.join(" · ");
   }
@@ -407,8 +430,8 @@
     return state.subscriptionStates
       .filter((s) => s.recordId === id)
       .map((s) => {
-        if (s.status === "temporary") return { kind: "temporary", text: s.reason };
-        if (s.status === "temporary_completed") return { kind: "temporary_completed", text: s.reason };
+        if (s.status === "temporary" || s.status === "priority_exit") return { kind: "temporary", text: s.reason };
+        if (s.status === "temporary_completed" || s.status === "priority_exit_completed") return { kind: "temporary_completed", text: s.reason };
         if (s.blocked) return { kind: "error", text: s.reason };
         if (s.reserve) return { kind: s.status === "reserved" ? "temporary_completed" : "muted", text: s.reason };
         const retryAt = Number(s.retryAt);
@@ -424,23 +447,28 @@
     }
     const accounts = new Map(state.subscriptionAccounts.map((a) => [String(a.recordId), a]));
     const order = config?.accountOrder || [];
+    const priority = config?.accountPriority || [];
     const ids = [...order, ...accounts.keys()].filter((id, i, all) => all.indexOf(id) === i && accounts.has(id));
     const loading = anyUsageLoading();
     const cards = ids.map((id) => {
       const account = accounts.get(id);
       const index = order.indexOf(id);
+      const rank = priority.indexOf(id);
       const temp = isTemporary(config, id);
       const health = accountHealthItems(id);
       const completed = health.some((item) => item.kind === "temporary_completed");
-      const badge = temp
-        ? `<span class="cp-sub-badge" data-kind="temp">临时 #${index + 1}</span>`
-        : index >= 0
-          ? `<span class="cp-sub-badge" data-kind="pool">池内 #${index + 1}</span>`
-          : completed
-            ? '<span class="cp-sub-badge" data-kind="done">已自动移出</span>'
-            : '<span class="cp-sub-badge">未加入池</span>';
+      const badge = index >= 0
+        ? [
+          rank >= 0
+            ? `<span class="cp-sub-badge" data-kind="temp">优先 #${rank + 1}</span>`
+            : `<span class="cp-sub-badge" data-kind="pool">池内 #${index + 1}</span>`,
+          temp ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : "",
+        ].join("")
+        : completed
+          ? '<span class="cp-sub-badge" data-kind="done">已自动移出</span>'
+          : '<span class="cp-sub-badge">未加入池</span>';
       const healthHtml = health.map((item) => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
-      return `<div class="cp-api-sub-card"><div class="cp-api-sub-card-head"><span class="cp-api-sub-card-name">${esc(accountLabel(account))}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span>${badge}</div><div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>${healthHtml}</div>`;
+      return `<div class="cp-api-sub-card"><div class="cp-api-sub-card-head"><span class="cp-api-sub-card-name">${esc(accountLabel(account))}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span>${badge}</span></div><div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>${healthHtml}</div>`;
     }).join("");
     return `<div class="cp-api-sub-overview" data-api-sub-overview><div class="cp-api-sub-overview-head"><span class="cp-api-sub-overview-title">订阅账户用量额度</span><button type="button" class="cp-api-button" data-api-usage-refresh ${loading || !ids.length ? "disabled" : ""}>${loading ? "刷新中…" : "刷新额度"}</button></div>${cards ? `<div class="cp-api-sub-overview-list">${cards}</div>` : '<div class="cp-sub-note">暂无已导入账户。</div>'}</div>`;
   }
@@ -469,7 +497,11 @@
     });
     root.querySelectorAll("[data-sub-temp-hint]").forEach((hint) => {
       if (hint.dataset.subTempHint !== id) return;
-      hint.textContent = temporaryHintText(id, state.subscription?.accountTemporary?.[id]);
+      hint.textContent = temporaryHintText(id, state.subscription?.accountTemporary?.[id]) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
+    });
+    root.querySelectorAll("[data-sub-priority-hint]").forEach((hint) => {
+      if (hint.dataset.subPriorityHint !== id) return;
+      hint.textContent = priorityExitHintText(id, state.subscription?.accountPriorityExit?.[id]) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
     });
     syncRoutingDom();
     const loading = anyUsageLoading();
@@ -617,7 +649,8 @@
     state.subscriptionLoaded = false;
     state.subscriptionBusy = true;
     state.message = "";
-    state.subscription = { enabled: false, autoActivate: false, accountOrder: [], models: [], proxyUrl: "", accountReserves: {}, accountTemporary: {} };
+    state.subscription = { enabled: false, autoActivate: false, accountOrder: [], accountPriority: [], accountPriorityExit: {}, forcePriority: false, models: [], proxyUrl: "", accountReserves: {}, accountTemporary: {} };
+    state.tempDraftAccounts.clear();
     state.subscriptionAccounts = [];
     state.models = [];
     renderSubscription();
@@ -646,15 +679,27 @@
     return `<details class="cp-sub-policy" data-sub-policy="reserve:${esc(id)}" ${state.expandedPolicies.has(`reserve:${id}`) ? "open" : ""}><summary>保留额度 · ${esc(summary || "不限制")}</summary><div class="cp-sub-reserve">${[["shortTermPercent", "短期保留"], ["longTermPercent", "长期保留（如每周）"]].map(([key, label]) => `<label>${label}<input class="cp-api-input" type="number" min="0" max="100" step="1" placeholder="不限制" aria-label="${label}百分比" data-sub-reserve="${key}" data-sub-reserve-account="${esc(id)}" value="${esc(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`).join("")}</div></details>`;
   }
 
-  function temporaryEditor(id, temp, disabled) {
-    const legacy = [["shortTermPercent", "原 5h 使用目标"], ["longTermPercent", "原周使用目标"]].filter(([key]) => temp?.[key] != null)
-      .map(([key, label]) => `<label>${label}<input class="cp-api-input" type="number" min="1" max="100" step="1" aria-label="${label}百分比" data-sub-temp="${key}" data-sub-temp-account="${esc(id)}" value="${esc(temp[key])}" ${disabled ? "disabled" : ""}>%</label>`).join("");
-    const percentInputs = `<label>周剩余达到<input class="cp-api-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="周剩余额度退出阈值" data-sub-temp="weeklyRemainingPercent" data-sub-temp-account="${esc(id)}" value="${esc(temp?.weeklyRemainingPercent ?? "")}" ${disabled ? "disabled" : ""}>% 后恢复自动</label>${legacy}`;
-    const durationInput = `<label>有效时间<input class="cp-api-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="临时使用时间（分钟）" data-sub-temp="durationMinutes" data-sub-temp-account="${esc(id)}" value="${esc(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
-    const presetButtons = [["long", "周额度重置后恢复自动"], ...(temp?.untilReset === "short" ? [["short", "原 5h 重置条件"]] : [])]
-      .map(([preset, label]) => `<button type="button" class="cp-api-button cp-sub-temp-preset" data-sub-temp-preset="${preset}" data-sub-temp-account="${esc(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
+  function priorityExitEditor(id, exit, disabled) {
+    const percentInput = `<label>周剩余达到<input class="cp-api-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="优先池周剩余退出阈值" data-sub-priority-exit="weeklyRemainingPercent" data-sub-priority-account="${esc(id)}" value="${esc(exit?.weeklyRemainingPercent ?? "")}" ${disabled ? "disabled" : ""}>% 后恢复自动</label>`;
+    const durationInput = `<label>有效时间<input class="cp-api-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="优先池有效时间（分钟）" data-sub-priority-exit="durationMinutes" data-sub-priority-account="${esc(id)}" value="${esc(exit?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
+    const presetButtons = [["long", "周额度重置后恢复自动"]]
+      .map(([preset, label]) => `<button type="button" class="cp-api-button cp-sub-temp-preset" data-sub-priority-preset="${preset}" data-sub-priority-account="${esc(id)}" data-active="${exit?.untilReset === preset}" aria-pressed="${exit?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
       .join("");
-    return `<details class="cp-sub-policy" data-sub-policy="exit:${esc(id)}" ${state.expandedPolicies.has(`exit:${id}`) ? "open" : ""}><summary data-sub-exit-summary="${esc(id)}">退出条件 · ${esc(temporaryHintText(id, temp) || "手动移除前保持优先")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInputs}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-temp-hint="${esc(id)}">${esc(temporaryHintText(id, temp) || "未设条件：保持优先，直到手动移除；5h 耗尽仅暂停使用。")}</div></div></details>`;
+    return `<details class="cp-sub-policy" data-sub-policy="priority-exit:${esc(id)}" ${state.expandedPolicies.has(`priority-exit:${id}`) ? "open" : ""}><summary data-sub-priority-summary="${esc(id)}">优先退出条件 · ${esc(priorityExitHintText(id, exit) || "手动移除前保持优先")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInput}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-priority-hint="${esc(id)}">${esc(priorityExitHintText(id, exit) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。")}</div></div></details>`;
+  }
+
+  function temporaryEditor(id, temp, disabled) {
+    const percentInputs = [
+      ["shortTermPercent", "5h 本次使用"],
+      ["longTermPercent", "周本次使用"],
+    ].map(([key, label]) => `<label>${label}<input class="cp-api-input" type="number" min="1" max="100" step="1" placeholder="留空不限" aria-label="临时加入${label}百分比" data-sub-temp="${key}" data-sub-temp-account="${esc(id)}" value="${esc(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`).join("");
+    const durationInput = `<label>有效时间<input class="cp-api-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="临时使用时间（分钟）" data-sub-temp="durationMinutes" data-sub-temp-account="${esc(id)}" value="${esc(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
+    const presetButtons = [
+      ["short", "直到下一次 5h 刷新"],
+      ["long", "直到下一次周刷新"],
+    ].map(([preset, label]) => `<button type="button" class="cp-api-button cp-sub-temp-preset" data-sub-temp-preset="${preset}" data-sub-temp-account="${esc(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
+      .join("");
+    return `<details class="cp-sub-policy" data-sub-policy="temp:${esc(id)}" ${state.expandedPolicies.has(`temp:${id}`) ? "open" : ""}><summary data-sub-temp-summary="${esc(id)}">临时加入条件（达标移出池） · ${esc(temporaryHintText(id, temp) || "请至少设置一项条件")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInputs}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-temp-hint="${esc(id)}">${esc(temporaryHintText(id, temp) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。")}</div></div></details>`;
   }
 
   function routingInfo(id) {
@@ -723,7 +768,7 @@
       const info = routingInfo(id);
       const healthHtml = accountHealthItems(id).map(item => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
       const label = accountLabel(account);
-      return `<div class="cp-sub-row" data-temp="${prioritized}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span></div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && prioritized ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
+      return `<div class="cp-sub-row" data-temp="${prioritized}" data-temporary="${tempActive}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : ""}</div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${esc(label)}" ${busy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button><button type="button" class="cp-api-button" data-sub-priority-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && tempActive ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account && prioritized ? priorityExitEditor(id, config.accountPriorityExit?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
     };
     const group = (title, ids, hint) => `<section class="cp-sub-group"><div class="cp-api-actions"><strong>${title} <span class="cp-sub-count">${ids.length}</span></strong><span>${hint}</span></div><div class="cp-api-list">${ids.length ? ids.map(row).join("") : '<div class="cp-api-row cp-sub-note">暂无账户</div>'}</div></section>`;
     root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>账号路由管理</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> 启用订阅 API</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按周额度评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动激活其他账户的 5h 计时</label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div><div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div></div>`;
@@ -754,9 +799,21 @@
         btn.setAttribute("aria-pressed", String(active));
       });
       const hint = root.querySelector(`[data-sub-temp-hint="${id}"]`);
-      if (hint) hint.textContent = temporaryHintText(id, temp) || "未设条件：保持优先，直到手动移除；5h 耗尽仅暂停使用。";
-      const summary = root.querySelector(`[data-sub-exit-summary="${id}"]`);
-      if (summary) summary.textContent = `退出条件 · ${temporaryHintText(id, temp) || "手动移除前保持优先"}`;
+      if (hint) hint.textContent = temporaryHintText(id, temp) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
+      const summary = root.querySelector(`[data-sub-temp-summary="${id}"]`);
+      if (summary) summary.textContent = `临时加入条件（达标移出池） · ${temporaryHintText(id, temp) || "请至少设置一项条件"}`;
+    };
+    const syncPriorityExitControls = (id) => {
+      const exit = (config.accountPriorityExit ||= {})[id];
+      root.querySelectorAll(`[data-sub-priority-preset][data-sub-priority-account="${id}"]`).forEach((btn) => {
+        const active = exit?.untilReset === btn.dataset.subPriorityPreset;
+        btn.dataset.active = String(active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+      const hint = root.querySelector(`[data-sub-priority-hint="${id}"]`);
+      if (hint) hint.textContent = priorityExitHintText(id, exit) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
+      const summary = root.querySelector(`[data-sub-priority-summary="${id}"]`);
+      if (summary) summary.textContent = `优先退出条件 · ${priorityExitHintText(id, exit) || "手动移除前保持优先"}`;
     };
     root.querySelectorAll("[data-sub-temp]").forEach(input => input.addEventListener("input", () => {
       const id = input.dataset.subTempAccount;
@@ -765,6 +822,7 @@
       const value = input.value.trim();
       temp[key] = value === "" ? null : Number(value);
       if (key === "durationMinutes" && value !== "") temp.untilReset = null;
+      if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
       syncTemporaryControls(id);
       saveSoon(TYPING_DELAY);
     }));
@@ -780,31 +838,89 @@
         const durationInput = root.querySelector(`[data-sub-temp="durationMinutes"][data-sub-temp-account="${id}"]`);
         if (durationInput) durationInput.value = "";
       }
+      if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
       syncTemporaryControls(id);
+      saveSoon();
+    }));
+    root.querySelectorAll("[data-sub-priority-exit]").forEach(input => input.addEventListener("input", () => {
+      const id = input.dataset.subPriorityAccount;
+      const exit = ((config.accountPriorityExit ||= {})[id] ||= {});
+      const key = input.dataset.subPriorityExit;
+      const value = input.value.trim();
+      exit[key] = value === "" ? null : Number(value);
+      if (key === "durationMinutes" && value !== "") exit.untilReset = null;
+      syncPriorityExitControls(id);
+      saveSoon(TYPING_DELAY);
+    }));
+    root.querySelectorAll("[data-sub-priority-preset]").forEach(button => button.addEventListener("click", () => {
+      const id = button.dataset.subPriorityAccount;
+      const preset = button.dataset.subPriorityPreset;
+      const exit = ((config.accountPriorityExit ||= {})[id] ||= { weeklyRemainingPercent: null, durationMinutes: null, untilReset: null });
+      if (exit.untilReset === preset) {
+        exit.untilReset = null;
+      } else {
+        exit.untilReset = preset;
+        exit.durationMinutes = null;
+        const durationInput = root.querySelector(`[data-sub-priority-exit="durationMinutes"][data-sub-priority-account="${id}"]`);
+        if (durationInput) durationInput.value = "";
+      }
+      syncPriorityExitControls(id);
       saveSoon();
     }));
     root.querySelectorAll("[data-sub-account]").forEach(input => input.addEventListener("change", () => {
       syncModels(root);
       const id = input.dataset.subAccount;
       config.accountOrder = order.filter(item => item !== id);
-      if (input.checked) config.accountOrder.push(id);
-      else { delete config.accountTemporary[id]; config.accountPriority = config.accountPriority.filter(item => item !== id); }
+      if (input.checked) {
+        config.accountOrder.push(id);
+        state.tempDraftAccounts.delete(id);
+      } else {
+        delete config.accountTemporary[id];
+        delete (config.accountPriorityExit ||= {})[id];
+        config.accountPriority = config.accountPriority.filter(item => item !== id);
+        state.tempDraftAccounts.delete(id);
+      }
       renderSubscription();
       saveSoon();
     }));
     root.querySelectorAll("[data-sub-temp-toggle]").forEach(button => button.addEventListener("click", () => {
       syncModels(root);
       const id = button.dataset.subTempToggle;
+      if (isTemporary(config, id)) {
+        delete config.accountTemporary[id];
+        state.expandedPolicies.delete(`temp:${id}`);
+        if (state.tempDraftAccounts.delete(id)) {
+          config.accountOrder = config.accountOrder.filter(item => item !== id);
+          config.accountPriority = config.accountPriority.filter(item => item !== id);
+          delete (config.accountPriorityExit ||= {})[id];
+        }
+        renderSubscription();
+        saveSoon();
+      } else {
+        if (!order.includes(id)) {
+          config.accountOrder.push(id);
+          state.tempDraftAccounts.add(id);
+        }
+        config.accountTemporary[id] = { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null };
+        state.expandedPolicies.add(`temp:${id}`);
+        renderSubscription();
+        saveSoon();
+        root.querySelector(`[data-sub-temp="shortTermPercent"][data-sub-temp-account="${id}"]`)?.focus();
+      }
+    }));
+    root.querySelectorAll("[data-sub-priority-toggle]").forEach(button => button.addEventListener("click", () => {
+      syncModels(root);
+      const id = button.dataset.subPriorityToggle;
       if (config.accountPriority.includes(id)) {
         config.accountPriority = config.accountPriority.filter(item => item !== id);
-        delete config.accountTemporary[id];
+        delete (config.accountPriorityExit ||= {})[id];
       } else {
         if (!order.includes(id)) config.accountOrder.push(id);
         config.accountPriority.push(id);
       }
       renderSubscription();
       saveSoon();
-      root.querySelector(`[data-sub-temp="weeklyRemainingPercent"][data-sub-temp-account="${id}"]`)?.focus();
+      root.querySelector(`[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="${id}"]`)?.focus();
     }));
     const move = (id, delta) => {
       syncModels(root);
@@ -852,15 +968,38 @@
     finally { if (current()) { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); } }
   }
 
-  // Priority is valid without an exit condition. Empty policies are not persisted.
+  // Priority is valid without an exit condition. Temporary join requires at least
+  // one condition before an unparticipated draft account enters accountOrder.
   function subscriptionPayload(config) {
-    return { payload: { ...config,
-      accountOrder: config.accountOrder.slice(),
-      accountPriority: (config.accountPriority || []).filter(id => config.accountOrder.includes(id)),
-      accountTemporary: clone(Object.fromEntries(Object.entries(config.accountTemporary || {}).filter(([id, temp]) => config.accountPriority.includes(id) && hasTemporaryCondition(temp)))),
-      accountReserves: clone(config.accountReserves || {}),
-      models: state.models.map(m => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
-    }, pending: 0 };
+    let pending = 0;
+    const heldDrafts = new Set();
+    for (const [id, temp] of Object.entries(config.accountTemporary || {})) {
+      if (!config.accountOrder.includes(id)) continue;
+      if (!hasTemporaryCondition(temp)) {
+        pending += 1;
+        if (state.tempDraftAccounts.has(id)) heldDrafts.add(id);
+      }
+    }
+    const accountOrder = config.accountOrder.filter(id => !heldDrafts.has(id));
+    const accountPriority = (config.accountPriority || []).filter(id => accountOrder.includes(id));
+    const accountPriorityExit = clone(Object.fromEntries(
+      Object.entries(config.accountPriorityExit || {}).filter(([id, exit]) => accountPriority.includes(id) && hasTemporaryCondition(exit)),
+    ));
+    const accountTemporary = clone(Object.fromEntries(
+      Object.entries(config.accountTemporary || {}).filter(([id, temp]) => accountOrder.includes(id) && hasTemporaryCondition(temp)),
+    ));
+    return {
+      payload: {
+        ...config,
+        accountOrder,
+        accountPriority,
+        accountPriorityExit,
+        accountTemporary,
+        accountReserves: clone(config.accountReserves || {}),
+        models: state.models.map(m => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
+      },
+      pending,
+    };
   }
 
   async function saveSubscriptionNow() {
@@ -868,7 +1007,7 @@
     if (!config || !state.subscriptionLoaded) return;
     const root = body();
     if (root && state.view === "subscription") {
-      for (const input of root.querySelectorAll("[data-sub-reserve], [data-sub-temp]")) {
+      for (const input of root.querySelectorAll("[data-sub-reserve], [data-sub-temp], [data-sub-priority-exit]")) {
         if (!input.checkValidity()) { setSaveState("error", `未保存：${input.getAttribute("aria-label") || "数值"}须为有效的整数范围`); return; }
       }
     }
@@ -882,7 +1021,7 @@
       const unchanged = JSON.stringify(subscriptionPayload(config).payload) === JSON.stringify(payload);
       state.subscriptionSaved = clone(result.config || payload);
       let configChanged = false;
-      if (result.config && unchanged) {
+      if (result.config && unchanged && pending === 0) {
         const normalized = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
         configChanged = JSON.stringify(normalized) !== JSON.stringify(config);
         Object.assign(config, normalized);

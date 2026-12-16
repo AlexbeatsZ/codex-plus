@@ -69,6 +69,10 @@ impl SubscriptionApi {
         self.try_begin_foreground(id, None).unwrap().unwrap()
     }
 
+    pub(super) fn is_foreground_busy(&self, id: &str) -> bool {
+        self.activity.lock().unwrap().busy.contains_key(id)
+    }
+
     pub(super) fn try_begin_foreground(
         &self,
         id: &str,

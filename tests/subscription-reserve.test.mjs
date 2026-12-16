@@ -157,17 +157,18 @@ test("API overview and subscription config display account quota in UTC+8 and su
     assert.equal(dom.window.document.querySelector('[data-sub-proxy]'), null);
 
     // A priority override is immediately valid without an exit condition.
-    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
+    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
     await dom.window.__codexPlusApi.flushSaves(); await flush();
     assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
     assert.deepEqual(saves.at(-1).accountPriority, ["b"]);
+    assert.deepEqual(saves.at(-1).accountPriorityExit, {});
     assert.deepEqual(saves.at(-1).accountTemporary, {});
     assert.match(dom.window.document.body.textContent, /额外优先池|自动分配池/);
-    assert.match(dom.window.document.querySelector('[data-sub-temp-hint="b"]').textContent, /直到手动移除/);
+    assert.match(dom.window.document.querySelector('[data-sub-priority-hint="b"]').textContent, /直到手动移除/);
 
-    const preset = () => dom.window.document.querySelector('[data-sub-temp-preset="long"][data-sub-temp-account="b"]');
-    const duration = () => dom.window.document.querySelector('[data-sub-temp="durationMinutes"][data-sub-temp-account="b"]');
-    const target = dom.window.document.querySelector('[data-sub-temp="weeklyRemainingPercent"][data-sub-temp-account="b"]');
+    const preset = () => dom.window.document.querySelector('[data-sub-priority-preset="long"][data-sub-priority-account="b"]');
+    const duration = () => dom.window.document.querySelector('[data-sub-priority-exit="durationMinutes"][data-sub-priority-account="b"]');
+    const target = dom.window.document.querySelector('[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="b"]');
     preset().click();
     assert.equal(preset().getAttribute("aria-pressed"), "true");
     duration().value = "45";
@@ -181,16 +182,16 @@ test("API overview and subscription config display account quota in UTC+8 and su
     force.click();
     await dom.window.__codexPlusApi.flushSaves(); await flush();
     assert.equal(saves.at(-1).forcePriority, true);
-    assert.equal(saves.at(-1).accountTemporary.b.weeklyRemainingPercent, 10);
-    assert.equal(saves.at(-1).accountTemporary.b.untilReset, "long");
-    assert.match(dom.window.document.querySelector('[data-sub-temp-hint="b"]').textContent, /周剩余 ≤ 10% 时恢复自动分配/);
+    assert.equal(saves.at(-1).accountPriorityExit.b.weeklyRemainingPercent, 10);
+    assert.equal(saves.at(-1).accountPriorityExit.b.untilReset, "long");
+    assert.match(dom.window.document.querySelector('[data-sub-priority-hint="b"]').textContent, /周剩余 ≤ 10% 后恢复自动分配/);
 
     // Manual removal returns to automatic routing without revoking participation.
-    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
+    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
     await dom.window.__codexPlusApi.flushSaves(); await flush();
     assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
     assert.deepEqual(saves.at(-1).accountPriority, []);
-    assert.deepEqual(saves.at(-1).accountTemporary, {});
+    assert.deepEqual(saves.at(-1).accountPriorityExit, {});
   } finally { dom.window.close(); }
 });
 
@@ -278,22 +279,69 @@ test("automatic pool ranks weekly quotas, previews new sessions and keeps exhaus
     assert.match(next(), /自动分配池/);
     assert.match(dom.window.document.querySelector('[data-sub-routing="a"]').textContent, /60.0%\/天/);
     assert.equal(dom.window.document.querySelector('[data-sub-up="a"]'), null);
-    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
+    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
     assert.match(next(), /b@example.test/);
     assert.match(next(), /额外优先池/);
-    const limit = dom.window.document.querySelector('[data-sub-temp="weeklyRemainingPercent"][data-sub-temp-account="b"]');
+    const limit = dom.window.document.querySelector('[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="b"]');
     limit.value = "0";
     limit.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     await dom.window.__codexPlusApi.flushSaves();
-    assert.equal(saves.at(-1).accountTemporary.b.weeklyRemainingPercent, 0);
+    assert.equal(saves.at(-1).accountPriorityExit.b.weeklyRemainingPercent, 0);
   } finally { dom.window.close(); }
 
   const exhausted = await setup({ accountPriority: ["b"] }, [], { a: usage(20, 40, 1), b: usage(100, 20, 4) });
   try {
     assert.match(exhausted.dom.window.document.querySelector('[data-sub-next]').textContent, /a@example.test/);
     assert.match(exhausted.dom.window.document.querySelector('[data-sub-routing="b"]').textContent, /额度耗尽，恢复后继续参与/);
-    assert.ok(exhausted.dom.window.document.querySelector('[data-sub-temp-toggle="b"]').textContent.includes("恢复自动"));
+    assert.ok(exhausted.dom.window.document.querySelector('[data-sub-priority-toggle="b"]').textContent.includes("恢复自动"));
   } finally { exhausted.dom.window.close(); }
+});
+
+test("temporary join is orthogonal to priority pool (supports both priority and non-priority temporary join)", async () => {
+  const { dom, saves } = await setup({ accountOrder: ["a"], accountPriority: [] });
+  try {
+    // 1. Click 临时加入 on unparticipated account b -> held as draft until a condition is entered.
+    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["a"], "unconfigured temporary draft must not enter accountOrder yet");
+    assert.deepEqual(saves.at(-1).accountPriority, [], "temporary join must NOT force account into priority pool");
+    assert.match(dom.window.document.querySelector("[data-api-save-state]").textContent, /设置退出条件后才会生效/);
+
+    // 2. Fill 5h usage target -> saves as NON-PRIORITY temporary join (in accountOrder + accountTemporary, NOT in accountPriority).
+    const shortInput = dom.window.document.querySelector('[data-sub-temp="shortTermPercent"][data-sub-temp-account="b"]');
+    shortInput.value = "35";
+    shortInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+    assert.deepEqual(saves.at(-1).accountPriority, []);
+    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
+
+    // 3. Also click 加入优先池 -> becomes PRIORITY temporary join (in BOTH accountPriority and accountTemporary).
+    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+    assert.deepEqual(saves.at(-1).accountPriority, ["b"]);
+    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
+
+    // 4. Click 恢复自动 -> demotes back to NON-PRIORITY temporary join without losing temporary limit.
+    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+    assert.deepEqual(saves.at(-1).accountPriority, []);
+    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
+
+    // 5. Toggle 5h reset preset -> mutually exclusive with duration.
+    const shortPreset = dom.window.document.querySelector('[data-sub-temp-preset="short"][data-sub-temp-account="b"]');
+    shortPreset.click();
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.equal(saves.at(-1).accountTemporary.b.untilReset, "short");
+
+    // 6. Click × 取消临时 -> clears temporary join while keeping participation.
+    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
+    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+    assert.deepEqual(saves.at(-1).accountTemporary, {});
+  } finally { dom.window.close(); }
 });
 
 test("short reserve excludes a weekly-only account from the next-session preview", async () => {

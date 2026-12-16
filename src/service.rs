@@ -32,6 +32,11 @@ impl BridgeService {
             "/accounts/usage" => self.usage(payload).await,
             "/accounts/reset-credits" => self.reset_credits(payload).await,
             "/accounts/reset-credits/consume" => self.consume_reset_credit(payload).await,
+            "/accounts/reset-credits/rules/list" => Ok(self.apis.automation.list_rules()),
+            "/accounts/reset-credits/rules/set" => self.set_reset_credit_rule(payload),
+            "/automation/auto-continue/get" => Ok(self.apis.automation.get_auto_continue()),
+            "/automation/auto-continue/set" => self.set_auto_continue(payload),
+            "/automation/status" => self.automation_status(payload).await,
             "/accounts/import" => self.import(payload).await,
             "/accounts/delete" => self.delete(payload).await,
             "/accounts/switch" => self.switch(payload).await,
@@ -78,7 +83,8 @@ impl BridgeService {
         })
         .await
         .context("账户读取任务失败")??;
-        Ok(json!({"status": "ok", "accounts": accounts}))
+        let rules = self.apis.automation.list_rules();
+        Ok(json!({"status": "ok", "accounts": accounts, "resetCreditRules": rules["rules"]}))
     }
 
     async fn usage(&self, payload: Value) -> anyhow::Result<Value> {
@@ -92,7 +98,10 @@ impl BridgeService {
         let credits = AccountVault::new(self.paths.as_ref().clone())
             .fetch_reset_credits(&record_id)
             .await?;
-        Ok(json!({"status": "ok", "recordId": record_id, "resetCredits": credits}))
+        let rules = self.apis.automation.list_rules();
+        Ok(
+            json!({"status": "ok", "recordId": record_id, "resetCredits": credits, "resetCreditRules": rules["rules"]}),
+        )
     }
 
     async fn consume_reset_credit(&self, payload: Value) -> anyhow::Result<Value> {
@@ -114,6 +123,12 @@ impl BridgeService {
         let outcome = AccountVault::new(self.paths.as_ref().clone())
             .consume_reset_credit(&record_id, credit_id, &redeem_request_id)
             .await?;
+        self.apis.automation.on_manual_reset_consumed(
+            &record_id,
+            credit_id,
+            &outcome,
+            &self.apis.subscription,
+        );
         crate::runtime::append_log(
             self.paths(),
             "accounts.reset_credit.consumed",
@@ -125,6 +140,72 @@ impl BridgeService {
             }),
         );
         Ok(json!({"status": "ok", "recordId": record_id, "outcome": outcome}))
+    }
+
+    fn set_reset_credit_rule(&self, payload: Value) -> anyhow::Result<Value> {
+        let record_id = required_record_id(&payload)?;
+        let credit_id = payload
+            .get("creditId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("缺少重置卡 ID"))?
+            .to_string();
+        if credit_id.len() > 200 || credit_id.chars().any(char::is_control) {
+            anyhow::bail!("重置卡 ID 无效");
+        }
+        let expires_at = payload
+            .get("expiresAt")
+            .and_then(crate::automation::parse_timestamp_seconds);
+        let on_short_exhausted = payload
+            .get("onShortExhausted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let on_long_exhausted = payload
+            .get("onLongExhausted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.apis.automation.set_rule(
+            record_id,
+            credit_id,
+            expires_at,
+            on_short_exhausted,
+            on_long_exhausted,
+        )
+    }
+
+    fn set_auto_continue(&self, payload: Value) -> anyhow::Result<Value> {
+        let thread_id = payload
+            .get("threadId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("缺少任务 ID"))?
+            .to_string();
+        if thread_id.len() > 128 || thread_id.chars().any(char::is_control) {
+            anyhow::bail!("任务 ID 无效");
+        }
+        let enabled = payload
+            .get("enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.apis.automation.set_auto_continue(thread_id, enabled)
+    }
+
+    async fn automation_status(&self, payload: Value) -> anyhow::Result<Value> {
+        let check_official = payload
+            .get("checkOfficial")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let check_pool = payload
+            .get("checkPool")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(self
+            .apis
+            .automation
+            .status(&self.apis.subscription, check_official, check_pool)
+            .await)
     }
 
     async fn import(&self, payload: Value) -> anyhow::Result<Value> {

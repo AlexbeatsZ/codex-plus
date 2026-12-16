@@ -295,3 +295,20 @@ Mac 0.177.1 支持旧任务切换已预载但隐藏的路由。旧版关于创�
 普通请求只能使用本轮 turn_id 对应的 task_started 和 turn_context。自动压缩继承历史时，如果只有 task_started 且有效窗口为 258400，无法排除回退，仍然拒绝；非默认窗口仍需与目录及工具策略一致。
 
 0.177.1 的独立手动压缩可能没有 turn_context。若窗口为 258400，只有明确的 manual/standalone_turn、当前带 custom exec、紧邻的上一条记录为成功完成，且同进程已验证同一线程该轮的同一模型、窗口和当前目录能力版本时可继续。中间有设置变更、进程重启丢失验证结果或任一条件缺失均拒绝。连续性判断不写回证据缓存，不用于下一轮。
+
+### 0.3.32 258400 窗口的 PreTurn 自动压缩与同模型分支连续性
+
+0.177.3 / 0.177.4 在上轮结束逼近自动压缩线或新开同模型 side conversation / fork 时，会在写入本轮 `turn_context` 之前发起 `run_pre_sampling_compact`（`compaction.trigger="auto"`、`phase="pre_turn"`）。对于基础窗口本就是 272000（有效 258400）的 `gpt-6.3-astra` / `cp-pool-gpt-6.3-astra`，0.3.26 仅放行 `manual/standalone_turn`、不允许跨越 `thread_settings_applied` 或失败轮次，且强依赖进程内存缓存，导致会话陷入「发消息 → PreTurn 压缩被拒 → 写带 error 的 task_complete → 重试或分叉继续被拒」的死锁。
+
+`client_metadata::verify` 补充以下受限连续性校验（不放宽普通轮次、不放宽跨模型分支）：
+
+1. 仅对 `actual_window == 258400` 且携带 `custom exec` 工具的 `manual/standalone_turn` 与 `auto/pre_turn`（排除 `reason` 为 `model_downshift` / `comp_hash_changed`）生效。
+2. 从当前轮 `task_started` 沿磁盘 rollout 反向扫描至最近一次成功的 `task_complete`（`error: null`）：允许跨越 `thread_settings.model`（及 `collaboration_mode.settings.model`）与本次请求完全一致的 `thread_settings_applied` 以及未发生模型/窗口漂移或未写无效 `turn_context` 的失败轮次；任何缺省/异模型设置记录、异窗口或无 `comp_hash` 的中间 `turn_context` 立即中断并拒绝。
+3. 直接读取该最近成功轮次自身的 `task_started` 与 `turn_context` 并对照**当前目录**核对模型、258400 窗口与 `comp_hash`，不再因进程重启丢失内存缓存而永久死锁；连续性结果仍不写回本轮 `EVIDENCE` 缓存，压缩完成后的真实采样轮次仍必须校验本轮自己落盘的 `turn_context`。
+4. 若本会话尚未有成功轮次且链路未中断，读取第 1 行 `session_meta.forked_from_id`（限 UUID、最多 2 跳），用同样规则在同 `CODEX_HOME/sessions` 下核对**同模型、同 258400 窗口**的父会话最近成功轮次；跨模型/跨窗口分支（如 1050k 切到 272k）继续拒绝。
+
+### 0.3.33 原生身份与压缩连续性
+
+请求头 `thread-id`、头部与正文中的 `x-codex-turn-metadata` 和正文 `client_metadata.thread_id/turn_id` 可按字段互补。重复字段冲突在本地拒绝。普通生成缺少有效任务或轮次 UUID 时不得写入渠道记录，不把 session-id 当作轮次证据。继续核对该任务本轮的持久化能力记录，独立 reviewer 沿用原规则。
+
+258400 窗口下从同模型成功轮次恢复压缩时，中间失败轮次若已记录能力版本也须与当前目录一致。尾部扫描没有覆盖完整子会话或未找到当前轮起点时，不得据此断言子会话没有成功轮次并借用父会话。

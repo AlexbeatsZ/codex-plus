@@ -155,5 +155,12 @@ pub(super) async fn prepare_stream(response: reqwest::Response) -> anyhow::Resul
 }
 
 pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response<Body> {
-    crate::http::error(status, "codex_plus_subscription_error", Some(code), message)
+    let mut response =
+        crate::http::error(status, "codex_plus_subscription_error", Some(code), message);
+    if let Ok(value) = HeaderValue::from_str(code) {
+        response
+            .headers_mut()
+            .insert("x-codex-plus-subscription-error", value);
+    }
+    response
 }
