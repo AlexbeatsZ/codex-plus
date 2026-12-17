@@ -259,3 +259,12 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 ## 0.3.26 订阅目录
 
 固定订阅 API 在模型选择器中的前缀为 `Codex/`，官方登录无前缀。名称只在构建展示目录时生成。启用可见模型前须确认精确匹配的官方能力模板，保存成功与当前客户端就绪分开展示。隐藏预载只提供能力，不授予账户池访问权。详见 [模型选择与同步](api-provider-routing.md) 和 [本轮校验](mobile-remote-providers.md)。
+
+## Shale 学习接口（0.3.34）
+
+在同一回环 Broker 增加仅限文本的 /shale/v1/models 和 /shale/v1/responses。它复用现有 SubscriptionApi 和外部 ProviderStore，不启动 Codex 线程，也不改动原生网关的任务、窗口与压缩记录验证。复用其他项目代码前须重新审查各自 docs/design/ 的适用条件。
+
+- 每次启动生成独立的 256 位格式随机凭证（两个 UUID v4，实际随机位 244），和端口一起原子保存到已有私有状态目录的 shale-endpoint.json。仅同一系统用户的可信应用可使用，禁止放入日志、笔记、同步或渲染进程。首个请求以随机 nonce 和双向 HMAC-SHA256 验证端口，后续学习请求使用独立 Bearer。启动器退出后残留文件不能证明服务在线。
+- 目录只发可见路由名、标签、来源类别、有效窗口、推理强度及详略能力。请求按当前目录复查，用户和助手消息限纯文字，拒绝任意额外字段、工具、服务端引用及原生身份。大小先按 HTTP 限额，再按本机 o200k 估计窗口的 90% 限制。所有上游字段由 Broker 重建。
+- 订阅分配沿用已勾选池、优先与保留策略。Shale 页标识仅用作独立 session-id 与 prompt_cache_key，不触发开发会话自动继续。外部 API 必须选择其单独路由，不向外部 API 转交该页标识。不模拟 ChatGPT Chat 的计费或客户端身份。
+- 合成上游验收可设置 SHALE_TEST_CLIENT 指向 Shale/tests/desktop-agent-plus.mjs 和 SHALE_TEST_APP 指向签名应用可执行文件后运行 cargo test --locked shale_stateless。不要向测试脚本传真实服务配置。

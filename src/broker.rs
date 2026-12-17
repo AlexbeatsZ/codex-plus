@@ -1,5 +1,7 @@
 use std::convert::Infallible;
 
+mod shale;
+
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
@@ -117,6 +119,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
         apis,
         token: token.as_str().into(),
     };
+    let study = shale::routes(state.apis.clone(), port)?;
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route(
@@ -134,6 +137,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
             "/subscription/v1/responses/compact",
             post(subscription_responses),
         )
+        .merge(study)
         .layer(axum::middleware::from_fn(crate::http::loopback_host_only))
         .with_state(state);
     let task = tokio::spawn(async move {
@@ -441,7 +445,7 @@ async fn dispatch(
         Ok::<_, anyhow::Error>(value)
     })
     .await;
-    let mut value = match preflight {
+    let value = match preflight {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => return error_response(StatusCode::BAD_REQUEST, &error.to_string()),
         Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "请求大小检查失败"),
@@ -477,23 +481,26 @@ async fn dispatch(
             return error_response(StatusCode::NOT_FOUND, "unknown or disabled API model route");
         }
     };
+    external(profile, model, value, user_agent.as_deref(), path).await
+}
+
+async fn external(
+    profile: crate::providers::ProviderProfile,
+    model: crate::providers::ProviderModel,
+    mut value: Value,
+    user_agent: Option<&str>,
+    path: &str,
+) -> Response<Body> {
     value["model"] = Value::String(model.model_id);
     let client = match crate::net::external_client() {
         Ok(client) => client,
         Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
     };
-    let proxy = match open_provider_responses_request(
-        &client,
-        &profile,
-        value,
-        user_agent.as_deref(),
-        path,
-    )
-    .await
-    {
-        Ok(proxy) => proxy,
-        Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
-    };
+    let proxy =
+        match open_provider_responses_request(&client, &profile, value, user_agent, path).await {
+            Ok(proxy) => proxy,
+            Err(error) => return error_response(StatusCode::BAD_GATEWAY, &error.to_string()),
+        };
     proxy_response(proxy).await
 }
 

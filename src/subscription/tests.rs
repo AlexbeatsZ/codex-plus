@@ -1357,3 +1357,152 @@ async fn manual_switch_waits_for_rotating_refresh_and_uses_renewed_credentials()
         serde_json::from_slice(&std::fs::read(f.router.paths.live_auth()).unwrap()).unwrap();
     assert_eq!(live["tokens"]["refresh_token"], "new-a");
 }
+
+#[tokio::test]
+async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    crate::native_gateway::archive_official(paths,&json!({"models":[{"slug":"gpt-test","context_window":8192,"tool_mode":"direct","support_verbosity":true,"supported_reasoning_levels":[{"effort":"high"}]}]})).unwrap();
+    mount(&f, "a", 200, success()).await;
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone()),
+    )
+    .await
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    assert_ne!(secret, broker.token());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1", broker.port());
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let mac = |side: &str| {
+        let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+        ring::hmac::sign(&k, format!("{side}:{nonce}").as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        client
+            .get(format!("{url}/models"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let list: Value = client
+        .get(format!("{url}/models"))
+        .bearer_auth(mac("client"))
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["proof"], mac("server"));
+    assert_eq!(list["models"][0]["contextWindow"], 7782);
+    assert_eq!(list["models"][0]["id"], route_id("gpt-test"));
+    assert_eq!(list["models"][0]["verbosity"], true);
+    let turn = json!({"page":"a".repeat(64),"model":route_id("gpt-test"),"instructions":"study",
+        "input":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"next"}],"effort":"high","verbosity":"medium"});
+    let post = |t: &Value| {
+        client
+            .post(format!("{url}/responses"))
+            .bearer_auth(secret)
+            .json(t)
+    };
+    let mut bad = turn.clone();
+    bad["tools"] = json!([]);
+    assert_eq!(post(&bad).send().await.unwrap().status(), 422);
+    bad = turn.clone();
+    bad["input"][1]["role"] = json!("developer");
+    assert_eq!(post(&bad).send().await.unwrap().status(), 400);
+    bad = turn.clone();
+    bad["model"] = json!("gpt-test");
+    assert_eq!(post(&bad).send().await.unwrap().status(), 404);
+    bad = turn.clone();
+    bad["input"][0]["content"] = json!("hello ".repeat(9000));
+    assert_eq!(post(&bad).send().await.unwrap().status(), 413);
+    assert_eq!(
+        client
+            .post(format!("{url}/responses"))
+            .bearer_auth(broker.token())
+            .json(&turn)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(upstream_requests(&f).await.is_empty());
+    let res = post(&turn)
+        .header("thread-id", "not-native")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("response.completed"));
+    let calls = upstream_requests(&f).await;
+    assert_eq!(calls.len(), 1);
+    let body: Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(body["model"], "gpt-test");
+    assert_eq!(body["instructions"], "study");
+    assert_eq!(body["input"], turn["input"]);
+    assert_eq!(body["text"]["verbosity"], "medium");
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["store"], false);
+    assert!(body.get("tools").is_none());
+    let key = format!("shale-{}", "a".repeat(64));
+    assert!(
+        f.router
+            .affinity
+            .lock()
+            .unwrap()
+            .contains_key(&format!("session-id:{key}"))
+    );
+    if let Some(script) = std::env::var_os("SHALE_TEST_CLIENT") {
+        let mut store = crate::providers::ProviderStore::default();
+        store.upsert(serde_json::from_value(json!({"name":"Study fixture","baseUrl":f.server.uri(),"apiKey":"external-only","protocol":"responses","enabled":true,"models":[{"modelId":"gpt-test","visible":true,"toolMode":"direct"}]})).unwrap()).unwrap();
+        store.save(paths).unwrap();
+        Mock::given(method("POST"))
+            .and(header("Authorization", "Bearer external-only"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(success()),
+            )
+            .mount(&f.server)
+            .await;
+        let result = tokio::process::Command::new("node")
+            .arg(script)
+            .arg(paths.state_dir.join("shale-endpoint.json"))
+            .status()
+            .await
+            .unwrap();
+        assert!(result.success());
+        let calls = upstream_requests(&f).await;
+        assert_eq!(calls.len(), 4);
+        let bodies: Vec<Value> = calls
+            .iter()
+            .skip(1)
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        for (i, b) in bodies.iter().enumerate() {
+            assert_eq!(b["input"].as_array().unwrap().len(), 1 + i * 2);
+            assert!(b["instructions"].as_str().unwrap().contains("Shale"));
+            assert!(b.get("tools").is_none() && !b.to_string().contains("multi_agent"));
+        }
+        assert_eq!(bodies[0]["reasoning"]["effort"], "high");
+        assert_eq!(bodies[0]["text"]["verbosity"], "medium");
+        assert!(bodies[0]["prompt_cache_key"].is_string());
+        assert_eq!(bodies[0]["prompt_cache_key"], bodies[1]["prompt_cache_key"]);
+        assert!(bodies[2].get("prompt_cache_key").is_none());
+    }
+    broker.shutdown().await;
+}
