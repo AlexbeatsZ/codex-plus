@@ -1,10 +1,11 @@
-//! A stateless text client. Never infer a Codex thread or forward client-supplied headers.
+//! A stateless study client. Never infer a Codex thread or forward client-supplied headers.
 use super::{
     ApiIntegrations, Body, BrokerState, HeaderMap, ModelRoute, Response, Router, State, StatusCode,
     get, json, post,
 };
 use crate::{http, native_gateway as gateway};
 use axum::extract::{FromRequest, Json, Request};
+use base64::Engine;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -121,7 +122,10 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     let Ok(models) = tokio::task::spawn_blocking(move || catalog(&s.apis)).await else {
         return reject(StatusCode::SERVICE_UNAVAILABLE, "catalog");
     };
-    http::json(StatusCode::OK, &json!({"models":models,"proof":proof}))
+    http::json(
+        StatusCode::OK,
+        &json!({"models":models,"proof":proof,"imageInput":true}),
+    )
 }
 
 #[derive(Deserialize, Serialize)]
@@ -129,6 +133,44 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
 struct Message {
     role: String,
     content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    images: Vec<String>,
+}
+
+fn validate_image(url: &str) -> Result<usize, StatusCode> {
+    let (prefix, data) = url.split_once(',').ok_or(StatusCode::BAD_REQUEST)?;
+    if !matches!(
+        prefix,
+        "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/webp;base64"
+    ) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let valid = match prefix {
+        "data:image/png;base64" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "data:image/jpeg;base64" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        _ => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
+    };
+    if !valid {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(bytes.len())
+}
+
+fn study_message(message: Message) -> Value {
+    if message.images.is_empty() {
+        return json!({"role":message.role,"content":message.content});
+    }
+    let mut content = vec![json!({"type":"input_text","text":message.content})];
+    content.extend(
+        message
+            .images
+            .into_iter()
+            .map(|url| json!({"type":"input_image","image_url":url})),
+    );
+    json!({"role":"user","content":content})
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -163,6 +205,19 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
     }
     let limit = model.context_window as usize * 9 / 10;
     let mut size = t.input.len() * 12;
+    let mut bytes = 0;
+    for m in &t.input {
+        if m.role != "user" && !m.images.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        for url in &m.images {
+            bytes += validate_image(url)?;
+            size += 1024;
+            if bytes > 20 * 1024 * 1024 || size >= limit {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+        }
+    }
     let texts = std::iter::once(&t.instructions).chain(t.input.iter().map(|m| &m.content));
     if size + texts.clone().map(String::len).sum::<usize>() >= limit {
         for text in texts {
@@ -178,7 +233,7 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
         }
     }
     let mut headers = HeaderMap::new();
-    let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":t.instructions,"input":t.input});
+    let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":t.instructions,"input":t.input.into_iter().map(study_message).collect::<Vec<_>>()});
     if model.subscription {
         let key = format!("shale-{}", t.page);
         headers.insert(

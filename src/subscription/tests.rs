@@ -1406,6 +1406,7 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
         .await
         .unwrap();
     assert_eq!(list["proof"], mac("server"));
+    assert_eq!(list["imageInput"], true);
     assert_eq!(list["models"][0]["contextWindow"], 7782);
     assert_eq!(list["models"][0]["id"], route_id("gpt-test"));
     assert_eq!(list["models"][0]["verbosity"], true);
@@ -1466,6 +1467,27 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
             .unwrap()
             .contains_key(&format!("session-id:{key}"))
     );
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUFoFAAEiAN3UvgCaAAAAAElFTkSuQmCC";
+    for (index, invalid) in [
+        (0, "https://example.invalid/a.png"),
+        (1, png),
+        (0, "data:image/png;base64,ZmFrZQ=="),
+    ] {
+        let mut bad = turn.clone();
+        bad["input"][index]["images"] = json!([invalid]);
+        assert_eq!(post(&bad).send().await.unwrap().status(), 400);
+    }
+    let mut visual = turn.clone();
+    visual["input"][2]["images"] = json!([png]);
+    let res = post(&visual).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("response.completed"));
+    let calls = upstream_requests(&f).await;
+    let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert_eq!(
+        body["input"][2]["content"],
+        json!([{"type":"input_text","text":"next"},{"type":"input_image","image_url":png}])
+    );
     if let Some(script) = std::env::var_os("SHALE_TEST_CLIENT") {
         let mut store = crate::providers::ProviderStore::default();
         store.upsert(serde_json::from_value(json!({"name":"Study fixture","baseUrl":f.server.uri(),"apiKey":"external-only","protocol":"responses","enabled":true,"models":[{"modelId":"gpt-test","visible":true,"toolMode":"direct"}]})).unwrap()).unwrap();
@@ -1487,14 +1509,18 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
             .unwrap();
         assert!(result.success());
         let calls = upstream_requests(&f).await;
-        assert_eq!(calls.len(), 4);
+        assert_eq!(calls.len(), 5);
         let bodies: Vec<Value> = calls
             .iter()
-            .skip(1)
+            .skip(2)
             .map(|r| serde_json::from_slice(&r.body).unwrap())
             .collect();
         for (i, b) in bodies.iter().enumerate() {
             assert_eq!(b["input"].as_array().unwrap().len(), 1 + i * 2);
+            assert_eq!(b["input"][0]["content"][1]["image_url"], png);
+            if i > 0 {
+                assert!(b["input"][2]["content"].is_string());
+            }
             assert!(b["instructions"].as_str().unwrap().contains("Shale"));
             assert!(b.get("tools").is_none() && !b.to_string().contains("multi_agent"));
         }
