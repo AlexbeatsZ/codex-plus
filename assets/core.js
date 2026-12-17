@@ -3,7 +3,7 @@
   // Shared by every codex-plus page script. Injected right after bridge.js.
   // The app's main world shadows bare `String`, so capture the native one.
   const String = window.String;
-  const VERSION = 2;
+  const VERSION = 3;
   if (window.__codexPlusCore?.version === VERSION) return;
   window.__codexPlusCore?.destroy?.();
 
@@ -176,6 +176,37 @@
     return !!observer && subscribers.has(key);
   }
 
+  // Desktop may have a richer settings response than the vault's usage GET.
+  // Read only an already loaded, fresh result for the current seat. Never refetch.
+  function desktopUsageFlag(account) {
+    if (!account?.active || !account.accountId || !account.email) return;
+    try {
+      const element = document.querySelector("#root button, #root main, #root nav");
+      if (!element) return;
+      const key = Object.keys(element).find(k => k.startsWith("__reactFiber$"));
+      let fiber = element[key];
+      for (let depth = 0; fiber && depth < 120; depth++, fiber = fiber.return) {
+        const cache = fiber.memoizedProps?.value?.getQueryCache?.();
+        if (!cache?.findAll) continue;
+        const rows = cache.findAll({ queryKey: ["rate-limit-status"] }).filter(({ state }) => {
+          const age = Date.now() - state.dataUpdatedAt;
+          return state.status === "success" && !state.isInvalidated && age >= 0 && age < 30 * 60_000 &&
+            state.data?.account_id === account.accountId &&
+            state.data.email?.toLowerCase() === account.email.toLowerCase();
+        });
+        if (rows.length === 1) return rows[0].state.data.show_unified_usage_in_settings;
+      }
+    } catch { /* The desktop's React tree and cache are optional. */ }
+  }
+
+  // Settings presentation only. Missing data must not imply a separate allowance.
+  function usageScopeLabel(usage, account) {
+    const shared = usage?.show_unified_usage_in_settings ?? desktopUsageFlag(account);
+    if (shared === true) return "ChatGPT 与 Codex 共享额度";
+    if (shared === false) return "未显示 ChatGPT 共享额度";
+    return "共享状态未知";
+  }
+
   function destroy() {
     observer?.disconnect();
     observer = null;
@@ -201,5 +232,6 @@
     formatUtc8Time,
     formatUtc8DateTime,
     formatUtc8Reset,
+    usageScopeLabel,
   };
 })();

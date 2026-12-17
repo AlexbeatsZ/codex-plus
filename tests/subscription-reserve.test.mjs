@@ -124,6 +124,7 @@ test("API overview and subscription config display account quota in UTC+8 and su
       return {
         status: "ok",
         usage: {
+          show_unified_usage_in_settings: payload.recordId === "a",
           rate_limit: {
             primary_window: { used_percent: payload.recordId === "b" ? 20 : 60, limit_window_seconds: 18000, reset_at: resetSec },
             secondary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: resetSec + 86400 },
@@ -143,6 +144,8 @@ test("API overview and subscription config display account quota in UTC+8 and su
     dom.window.__codexPlusApi.open(); await flush();
     const overview = dom.window.document.querySelector("[data-api-sub-overview]");
     assert.ok(overview);
+    assert.match(overview.querySelector('[data-sub-usage-account="a"]').textContent, /ChatGPT 与 Codex 共享额度/);
+    assert.match(overview.querySelector('[data-sub-usage-account="b"]').textContent, /未显示 ChatGPT 共享额度/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 40%/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 80%/);
     assert.match(overview.textContent, /11月19日 18:31/);

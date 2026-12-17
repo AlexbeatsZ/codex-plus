@@ -586,6 +586,7 @@ impl QuotaTracker {
             Some(Usage {
                 plan_type: None,
                 credits: None,
+                show_unified_usage_in_settings: None,
                 rate_limit_reset_credits: None,
                 rate_limit: Some(RateLimit {
                     allowed: None,
@@ -1376,6 +1377,7 @@ pub(super) fn usage_event(value: &Value) -> Option<Usage> {
     Some(Usage {
         plan_type: None,
         credits: None,
+        show_unified_usage_in_settings: None,
         rate_limit_reset_credits: None,
         rate_limit: Some(RateLimit {
             allowed: None,

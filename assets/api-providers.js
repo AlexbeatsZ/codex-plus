@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 22;
+  const VERSION = 23;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -359,18 +359,19 @@
     } else if (!windows.length) {
       footer = `<div class="cp-sub-usage-status"><span>${entry ? "额度信息暂不可用" : "额度待读取"}</span><button type="button" class="cp-api-button" data-sub-usage-retry="${esc(recordId)}">读取</button></div>`;
     }
-    return `${bars}${footer}${accountExtrasMarkup(entry?.usage)}`;
+    return `${bars}${footer}${accountExtrasMarkup(entry?.usage, recordId)}`;
   }
 
-  function accountExtrasMarkup(usage) {
+  function accountExtrasMarkup(usage, recordId) {
     if (!usage) return "";
-    const parts = [];
+    const account = state.subscriptionAccounts.find(row => row.recordId === recordId);
+    const parts = [core.usageScopeLabel(usage, account)];
     const credits = usage.credits;
     if (credits?.unlimited === true) parts.push("余额 不限");
     else if (credits && Number.isFinite(Number(credits.balance))) parts.push(`余额 ${Number(credits.balance).toLocaleString("zh-CN", { maximumFractionDigits: 2 })} credits`);
     const resets = Number(usage.rate_limit_reset_credits?.available_count);
     if (Number.isFinite(resets)) parts.push(`重置卡 ${resets} 张`);
-    return parts.length ? `<div class="cp-sub-usage-status" data-sub-usage-extras><span>${esc(parts.join(" · "))}</span></div>` : "";
+    return `<div class="cp-sub-usage-status" data-sub-usage-extras><span>${esc(parts.join(" · "))}</span></div>`;
   }
 
   function priorityExitHintText(id, exit) {

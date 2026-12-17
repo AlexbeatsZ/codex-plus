@@ -124,8 +124,21 @@ pub struct AccountSummary {
     pub active: bool,
 }
 
+// This optional display hint must never invalidate an otherwise usable quota response.
+fn usage_display_flag<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Usage {
+    #[serde(
+        default,
+        deserialize_with = "usage_display_flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_unified_usage_in_settings: Option<bool>,
     #[serde(default)]
     pub plan_type: Option<String>,
     #[serde(default)]
@@ -944,6 +957,30 @@ mod tests {
             vault.validate_switch(&target.record_id),
             Err(AccountError::UnsupportedCredentialStore(_))
         ));
+    }
+
+    #[test]
+    fn usage_display_hint_is_optional_and_strictly_boolean() {
+        for (field, expected) in [
+            (Some(json!(true)), Some(true)),
+            (Some(json!(false)), Some(false)),
+            (Some(json!(null)), None),
+            (Some(json!("false")), None),
+            (Some(json!(1)), None),
+            (None, None),
+        ] {
+            let mut raw = json!({"rate_limit":{"allowed":true}});
+            if let Some(value) = field {
+                raw["show_unified_usage_in_settings"] = value;
+            }
+            let usage: Usage = serde_json::from_value(raw).unwrap();
+            let view = serde_json::to_value(usage).unwrap();
+            assert_eq!(view["rate_limit"]["allowed"], true);
+            assert_eq!(
+                view.get("show_unified_usage_in_settings").cloned(),
+                expected.map(Value::Bool)
+            );
+        }
     }
 
     #[tokio::test]

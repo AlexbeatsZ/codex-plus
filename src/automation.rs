@@ -978,6 +978,7 @@ mod tests {
                 }),
             }),
             credits: None,
+            show_unified_usage_in_settings: None,
             rate_limit_reset_credits: None,
         }
     }

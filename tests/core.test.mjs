@@ -67,3 +67,35 @@ test("converts timestamps to UTC+8 regardless of local timezone", () => {
   assert.equal(core.formatUtc8Reset(utcMs / 1000, sameDayNow), "11月19日 18:31");
   assert.match(core.timezoneConversionNote(), /UTC\+8/);
 });
+
+test("desktop usage hint is read-only, fresh and limited to the matching active seat", () => {
+  const dom = setup('<div id="root"><button>Menu</button></div>');
+  try {
+    const { usageScopeLabel } = dom.window.__codexPlusCore;
+    const account = { active: true, accountId: "team", email: "Me@example.test" };
+    const button = dom.window.document.querySelector("button");
+    const data = { account_id: "team", email: "me@example.test", show_unified_usage_in_settings: true };
+    const state = { status: "success", dataUpdatedAt: Date.now(), data };
+    const rows = [{ state }];
+    const lookups = [];
+    const cache = { findAll: ({ queryKey }) => { lookups.push(queryKey.join("/")); return rows; } };
+    button.__reactFiber$test = { return: { memoizedProps: { value: { getQueryCache: () => cache } } } };
+    assert.equal(usageScopeLabel({}, account), "ChatGPT 与 Codex 共享额度");
+    assert.equal(usageScopeLabel({ show_unified_usage_in_settings: false }, account), "未显示 ChatGPT 共享额度");
+    assert.equal(usageScopeLabel({}, { ...account, active: false }), "共享状态未知");
+    assert.deepEqual(lookups, ["rate-limit-status"]);
+    for (const change of [{ email: "peer@example.test" }, { accountId: "different" }, { email: "" }]) {
+      assert.equal(usageScopeLabel({}, { ...account, ...change }), "共享状态未知");
+    }
+    rows.push({ state });
+    assert.equal(usageScopeLabel({}, account), "共享状态未知");
+    rows.pop();
+    state.isInvalidated = true;
+    assert.equal(usageScopeLabel({}, account), "共享状态未知");
+    state.isInvalidated = false;
+    state.dataUpdatedAt -= 31 * 60_000;
+    assert.equal(usageScopeLabel({}, account), "共享状态未知");
+    cache.findAll = () => { throw Error("unavailable"); };
+    assert.equal(usageScopeLabel({}, account), "共享状态未知");
+  } finally { dom.window.close(); }
+});

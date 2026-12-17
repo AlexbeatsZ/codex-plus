@@ -7,6 +7,8 @@
 不另建凭据管理。模型别名、可见性与普通 API 共用编辑器和重新发现规则。
 未勾选和后续新导入的账户都不自动参与。手动切换、导入、网页登录入口保持原有职责。
 
+账户卡片与账户列表共用[共享额度展示规则](account-switch-lifecycle.md#ui-与额度)。展示字段与 5 小时、每周实际剩余量独立，不修改保留阈值、路由、顺序或绑定。不能按模型标识推测 ChatGPT Instant 的计量待遇。
+
 配置在 `.codex-plus/subscription.json`，只保存启用、recordId 顺序、模型设置、逐账户保留额度及可选 HTTP 代理；
 失效凭据版本在 `.codex-plus/subscription-rejected.json`，不含 token。真实凭据仍只有账户 vault 一份。
 模型使用稳定的 `cp-pool-` routeId，显示为“订阅 · 模型别名”。
