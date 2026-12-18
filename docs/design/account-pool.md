@@ -264,9 +264,21 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 
 ## Shale 学习接口（0.3.34）
 
-在同一回环 Broker 增加仅限文本的 /shale/v1/models 和 /shale/v1/responses。它复用现有 SubscriptionApi 和外部 ProviderStore，不启动 Codex 线程，也不改动原生网关的任务、窗口与压缩记录验证。复用其他项目代码前须重新审查各自 docs/design/ 的适用条件。
+在同一回环 Broker 增加 /shale/v1/models 和 /shale/v1/responses。它复用现有 SubscriptionApi 和外部 ProviderStore，不启动 Codex 线程，也不改动原生网关的任务、窗口与压缩记录验证。复用其他项目代码前须重新审查各自 docs/design/ 的适用条件。
 
 - 每次启动生成独立的 256 位格式随机凭证（两个 UUID v4，实际随机位 244），和端口一起原子保存到已有私有状态目录的 shale-endpoint.json。仅同一系统用户的可信应用可使用，禁止放入日志、笔记、同步或渲染进程。首个请求以随机 nonce 和双向 HMAC-SHA256 验证端口，后续学习请求使用独立 Bearer。启动器退出后残留文件不能证明服务在线。
-- 0.3.36 起目录顶部返回 imageInput，表明本机协议能接收图片，具体识图取决于所选上游模型。可见路由给出标签、来源类别、有效窗口、推理强度和详略能力。请求按当前目录复查，保留原文字格式，用户角色可附 images 数组。仅接受带 MIME 前缀的 PNG、JPEG、WebP Base64 数据 URL，检验文件头，解码后合计上限 20 MiB，每张预估 1024 token。按原顺序重建 input_image。拒绝远端地址、磁盘路径、助手附图和任意额外字段、工具、服务端引用及原生身份。大小先按 HTTP 限额，再按本机 o200k 估计窗口的 90% 限制。所有上游字段由 Broker 重建。
+- 0.3.36 起目录顶部返回 imageInput，表明本机协议能接收图片，具体识图取决于所选上游模型。可见路由给出标签、来源类别、有效窗口、推理强度和详略能力。请求按当前目录复查，保留原文字格式，用户角色可附 images 数组。仅接受带 MIME 前缀的 PNG、JPEG、WebP Base64 数据 URL，检验文件头，解码后合计上限 20 MiB，每张预估 1024 token。按原顺序重建 input_image。拒绝远端地址、磁盘路径、助手附图和任意额外字段、服务端引用及原生身份。大小先按 HTTP 限额，再按本机 o200k 估计窗口的 90% 限制。所有上游字段由 Broker 重建。
 - 订阅分配沿用已勾选池、优先与保留策略。Shale 页标识仅用作独立 session-id 与 prompt_cache_key，不触发开发会话自动继续。外部 API 必须选择其单独路由，不向外部 API 转交该页标识。不模拟 ChatGPT Chat 的计费或客户端身份。
 - 合成上游验收可设置 SHALE_TEST_CLIENT 指向 Shale/tests/desktop-agent-plus.mjs 和 SHALE_TEST_APP 指向签名应用可执行文件后运行 cargo test --locked shale_stateless。不要向测试脚本传真实服务配置。
+
+### Shale 函数工具与额度快照（0.3.37）
+
+模型目录顶层的 `functionTools: true` 表示本地协议接受 Responses 函数。具体模型是否支持函数仍取决于上游。只传 `input` 的图文请求保持原行为。工具的发现、授权、执行和中止均由 Shale 掌管，Broker 不运行函数、不发现开发工具，不向其他进程开放执行入口。复用其他项目代码时，须重新审查 `docs/design/` 的适用条件。
+
+- 请求的 `input` 保持为以用户问题结束的图文消息。另传可选的 `tools` 数组，每项为 `type: function`、唯一的 1–64 位 ASCII 字母数字或下划线、连字符名称 `name`、`description`、对象类型的 `parameters` 和可选的 `strict`（默认 false）。拒绝远程 MCP 声明和非函数类型。
+- 续轮在顶层 `toolItems` 按顺序发送已声明函数的 `function_call`（call_id、name、arguments）和 `function_call_output`（call_id、output）。标识唯一，输出逐一匹配，最后一项必须为调用结果。可附 `reasoning` 的 encrypted_content 与 summary（summary_text 数组）。不传上游的 id、status 及其他字段。订阅池有工具时会请求返回加密推理内容。
+- Broker 将工具声明和记录计入原有窗口预算，并将记录追加到上游 input。模型只发出函数调用时也保持流式事件。工具中间过程不在 Broker 持久化。使用 `cargo test --locked shale_` 检查合成订阅请求、函数事件、结果回放、预算和拒绝路径。
+- 流式完成事件保留上游提供的 response.usage，包括 input_tokens、input_tokens_details.cached_tokens、output_tokens。缺少用量时本接口不补估计值。
+- 经校验的模型目录顶层 `quotas` 为已保存订阅账号数组。只列出 `label`（订阅账号 N）、可选的 `updatedAt`、`windows`。窗口仅含 `name`、0–100 的 `remaining` 及可选的 `resetsAt`。两个时间均为 Unix 毫秒。池内账号按调度设置顺序优先，其他账号接在后面。序号随成员和排序变化，不能用于账号绑定。
+- 目录按本机账号文件名清点，不读取凭据内容，也不查询上游。金额、邮箱、原始账号名和标识均不返回。当前进程已有的用量查询及响应事件可更新内存快照，快照时间仅表示最近一次观测。已过重置时间的窗口和无效百分比省略。若没有可用快照，windows 为空数组，省略 updatedAt，不表示额度为零。该视图不参与调度。
+- 正式启动与 --attach-existing 都需取得 launcher 独占锁，--broker-only 仅供隔离 debug 测试。已有进程必须等待下次显式启动新版，不能直接让两个正式 Broker 共用日用目录。

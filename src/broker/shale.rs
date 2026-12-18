@@ -9,6 +9,7 @@ use base64::Engine;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -119,12 +120,16 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
         return reject(StatusCode::UNAUTHORIZED, "unauthorized");
     }
     let proof = mac(&s.secret, &format!("server:{nonce}"));
-    let Ok(models) = tokio::task::spawn_blocking(move || catalog(&s.apis)).await else {
+    let Ok((models, quotas)) = tokio::task::spawn_blocking(move || {
+        (catalog(&s.apis), s.apis.subscription.display_quotas())
+    })
+    .await
+    else {
         return reject(StatusCode::SERVICE_UNAVAILABLE, "catalog");
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"proof":proof,"imageInput":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true}),
     )
 }
 
@@ -172,9 +177,106 @@ fn study_message(message: Message) -> Value {
     );
     json!({"role":"user","content":content})
 }
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Tool {
+    Function {
+        name: String,
+        description: String,
+        parameters: Value,
+        #[serde(default)]
+        strict: bool,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum ToolItem {
+    FunctionCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    FunctionCallOutput {
+        call_id: String,
+        output: String,
+    },
+    Reasoning {
+        encrypted_content: String,
+        #[serde(default)]
+        summary: Vec<Summary>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Summary {
+    SummaryText { text: String },
+}
+
+// Only Shale owns tool execution. Rebuild stateless Responses items rather
+// than accepting arbitrary input, tool servers or references to stored state.
+fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode> {
+    if tools.is_empty() && items.is_empty() {
+        return Ok(String::new());
+    }
+    let invalid = StatusCode::BAD_REQUEST;
+    let mut names = HashSet::new();
+    for Tool::Function {
+        name, parameters, ..
+    } in tools
+    {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            || parameters["type"] != "object"
+            || !names.insert(name)
+        {
+            return Err(invalid);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut pending = HashSet::new();
+    for item in items {
+        match item {
+            ToolItem::FunctionCall { call_id, name, .. } => {
+                if !names.contains(name) || call_id.trim().is_empty() || !seen.insert(call_id) {
+                    return Err(invalid);
+                }
+                pending.insert(call_id);
+            }
+            ToolItem::FunctionCallOutput { call_id, .. } => {
+                if !pending.remove(call_id) {
+                    return Err(invalid);
+                }
+            }
+            ToolItem::Reasoning {
+                encrypted_content, ..
+            } => {
+                if encrypted_content.trim().is_empty() {
+                    return Err(invalid);
+                }
+            }
+        }
+    }
+    if !pending.is_empty()
+        || (!items.is_empty() && !matches!(items.last(), Some(ToolItem::FunctionCallOutput { .. })))
+    {
+        return Err(invalid);
+    }
+    serde_json::to_string(&(tools, items)).map_err(|_| invalid)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Turn {
+    #[serde(default)]
+    tools: Vec<Tool>,
+    #[serde(default, rename = "toolItems")]
+    tool_items: Vec<ToolItem>,
     page: String,
     model: String,
     instructions: String,
@@ -218,7 +320,10 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
             }
         }
     }
-    let texts = std::iter::once(&t.instructions).chain(t.input.iter().map(|m| &m.content));
+    let payload = tool_payload(&t.tools, &t.tool_items)?;
+    let texts = std::iter::once(&t.instructions)
+        .chain(std::iter::once(&payload))
+        .chain(t.input.iter().map(|m| &m.content));
     if size + texts.clone().map(String::len).sum::<usize>() >= limit {
         for text in texts {
             if size >= limit || text.len() > model.context_window as usize * 32 {
@@ -233,7 +338,15 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
         }
     }
     let mut headers = HeaderMap::new();
-    let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":t.instructions,"input":t.input.into_iter().map(study_message).collect::<Vec<_>>()});
+    let mut input = t.input.into_iter().map(study_message).collect::<Vec<_>>();
+    input.extend(t.tool_items.into_iter().map(|item| json!(item)));
+    let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":t.instructions,"input":input});
+    if !t.tools.is_empty() {
+        body["tools"] = json!(t.tools);
+        if model.subscription {
+            body["include"] = json!(["reasoning.encrypted_content"]);
+        }
+    }
     if model.subscription {
         let key = format!("shale-{}", t.page);
         headers.insert(

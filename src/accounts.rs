@@ -95,6 +95,23 @@ impl AccountPaths {
         self.state_dir.join("accounts")
     }
 
+    /// Inventory for the local quota display. Don't open credentials, migrate
+    /// files or create a live-account backup on a model-directory request.
+    pub(crate) fn saved_record_ids(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.accounts_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".json")?;
+                validate_record_id(id).ok()?;
+                entry.file_type().ok()?.is_file().then(|| id.to_owned())
+            })
+            .collect()
+    }
+
     pub fn pending_action(&self) -> PathBuf {
         self.state_dir.join("pending-action.json")
     }
