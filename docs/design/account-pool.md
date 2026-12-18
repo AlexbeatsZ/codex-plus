@@ -279,6 +279,10 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 - 订阅分配沿用已勾选池、优先与保留策略。Shale 页标识仅用作独立 session-id 与 prompt_cache_key，不触发开发会话自动继续。外部 API 必须选择其单独路由，不向外部 API 转交该页标识。不模拟 ChatGPT Chat 的计费或客户端身份。
 - 合成上游验收可设置 SHALE_TEST_CLIENT 指向 Shale/tests/desktop-agent-plus.mjs 和 SHALE_TEST_APP 指向签名应用可执行文件后运行 cargo test --locked shale_stateless。不要向测试脚本传真实服务配置。
 
+### 订阅流结束（0.3.39）
+
+识别单行 JSON 终态即可停止读取，向下游补齐缺失的 SSE 空行，保留原事件及用量。仅在正常 EOF 时解析没有行尾的最后一条数据。缺失终态、读错误、空闲超时均走失败路径，记录 subscription.stream.interrupted 的 eof、transport 或 idle_timeout，不记录正文或凭据。已交付的输出不重放。其他项目复用前须重新审查 docs/design/，尤其是事件格式和失败语义。
+
 ### Shale 函数工具与额度快照（0.3.37）
 
 模型目录顶层的 `functionTools: true` 表示本地协议接受 Responses 函数。具体模型是否支持函数仍取决于上游。只传 `input` 的图文请求保持原行为。工具的发现、授权、执行和中止均由 Shale 掌管，Broker 不运行函数、不发现开发工具，不向其他进程开放执行入口。复用其他项目代码时，须重新审查 `docs/design/` 的适用条件。

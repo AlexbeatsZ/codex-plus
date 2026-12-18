@@ -705,6 +705,59 @@ async fn unknown_429_or_permission_errors_do_not_rotate_or_leak_body() {
     }
 }
 #[tokio::test]
+async fn terminal_line_is_framed_even_when_the_upstream_omits_the_blank_line() {
+    for ending in ["", "\n", "\r\n", "\r\n\r", "\n\n", "\r\n\r\n"] {
+        let f = fixture().await;
+        let body = event(json!({"type":"response.output_text.delta","delta":"正文"}))
+            + r#"data: {"type":"response.completed","response":{"status":"completed"}}"#
+            + ending;
+        mount(&f, "a", 200, body.clone()).await;
+        let (_, text) = send(&f).await;
+        assert!(text.starts_with(&body));
+        assert!(text.replace("\r\n", "\n").ends_with("\n\n"), "{text:?}");
+        assert!(!text.contains("response.failed"));
+        assert_eq!(text.matches("response.completed").count(), 1);
+    }
+}
+
+#[test]
+fn terminal_padding_handles_all_splits_and_never_completes_truncated_json() {
+    for kind in [
+        "response.completed",
+        "response.failed",
+        "response.incomplete",
+        "error",
+    ] {
+        let frame = event(json!({"type":kind})).replace('\n', "\r\n");
+        for split in 0..=frame.len() {
+            let mut guard = SseGuard::default();
+            let (left, right) = frame.as_bytes().split_at(split);
+            guard.push(left);
+            let mut sent = left.to_vec();
+            if !guard.terminal {
+                guard.push(right);
+                sent.extend_from_slice(right);
+            }
+            sent.extend_from_slice(guard.finish(true));
+            assert!(guard.terminal);
+            assert_eq!(
+                String::from_utf8(sent).unwrap().replace("\r\n", "\n"),
+                frame.replace("\r\n", "\n")
+            );
+        }
+    }
+    for (line, eof) in [
+        (r#"data: {"type":"response.completed""#, true),
+        (r#"data: {"type":"response.completed"}"#, false),
+    ] {
+        let mut guard = SseGuard::default();
+        guard.push(line.as_bytes());
+        assert!(guard.finish(eof).is_empty());
+        assert!(!guard.terminal);
+    }
+}
+
+#[tokio::test]
 async fn unfinished_stream_gets_explicit_failure_and_is_not_replayed() {
     let f = fixture().await;
     mount(

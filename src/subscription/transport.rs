@@ -87,6 +87,7 @@ pub(super) struct SseGuard {
     pub(super) buffer: Vec<u8>,
     pub(super) committed: bool,
     pub(super) terminal: bool,
+    terminal_padding: &'static [u8],
     pub(super) failure: Option<Value>,
     pub(super) quota_updates: Vec<crate::accounts::Usage>,
 }
@@ -99,6 +100,18 @@ impl SseGuard {
                 json!({"sample":sample,"inputTokens":input,"cachedTokens":cached,"uncachedTokens":input.saturating_sub(cached)}),
             );
         }
+    }
+
+    // A terminal data line can end at a transport boundary. The relay stops
+    // reading there, so supply any missing SSE delimiter before closing.
+    pub(super) fn finish(&mut self, clean_eof: bool) -> &'static [u8] {
+        if clean_eof && !self.terminal && !self.buffer.is_empty() {
+            self.push(b"\n");
+            if self.terminal {
+                return b"\n\n";
+            }
+        }
+        self.terminal_padding
     }
 
     pub(super) fn push(&mut self, bytes: &[u8]) {
@@ -130,6 +143,12 @@ impl SseGuard {
                 self.terminal = true;
             } else if kind.starts_with("response.output_item.") || kind.ends_with(".delta") {
                 self.committed = true;
+            }
+            if self.terminal {
+                if !self.buffer.starts_with(b"\n") && !self.buffer.starts_with(b"\r\n") {
+                    self.terminal_padding = b"\n";
+                }
+                break;
             }
         }
         if self.buffer.len() > PRELUDE_LIMIT {

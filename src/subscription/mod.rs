@@ -837,6 +837,7 @@ impl SubscriptionApi {
                         let _activity = activity;
                         if let Some(sample) = child_sample { guard.log_cache_usage(&router.paths, sample); }
                         yield Ok::<Bytes, std::io::Error>(Bytes::from(prefix));
+                        let mut reason = "eof";
                         while !guard.terminal {
                             match tokio::time::timeout(IDLE_TIMEOUT, tail.next()).await {
                                 Ok(Some(Ok(bytes))) => {
@@ -848,10 +849,21 @@ impl SubscriptionApi {
                                     }
                                     yield Ok(bytes);
                                 }
-                                _ => break,
+                                Ok(None) => break,
+                                Ok(Some(Err(_))) => { reason = "transport"; break; }
+                                Err(_) => { reason = "idle_timeout"; break; }
                             }
                         }
+                        let padding = guard.finish(reason == "eof");
+                        if !padding.is_empty() {
+                            yield Ok(Bytes::from_static(padding));
+                        }
                         if !guard.terminal {
+                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", json!({"reason":reason}));
+                            // Never delimit a pending JSON line on transport failure.
+                            if guard.buffer.is_empty() {
+                                yield Ok(Bytes::from_static(b"\n"));
+                            }
                             yield Ok(Bytes::from("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_stream_error\",\"message\":\"账户池上游流中断；已输出内容不会自动重放\"}}}\n\n"));
                         }
                     };
