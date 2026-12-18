@@ -23,11 +23,16 @@
       && ("inputTokens" in value.total || "outputTokens" in value.total);
   }
 
-  function nativeUsage(fiber) {
+  function nativeUsage(fiber, summary) {
     const seen = new Set();
     for (let hook = fiber.memoizedState; hook && !seen.has(hook) && seen.size < 80; hook = hook.next) {
       seen.add(hook);
       if (!isTokenUsage(hook.memoizedState) && !isTokenUsage(hook.queue?.value)) continue;
+      // The accessory and the hook may be from the previous render. Verify
+      // their relationship before reading the newer shared snapshot.
+      if (summary && ![hook.memoizedState, hook.queue?.value].some(info =>
+        isTokenUsage(info) && info.last.totalTokens === summary.usedTokens
+        && info.modelContextWindow === summary.contextWindow)) continue;
       // useSyncExternalStore's shared queue reads the current subscription even
       // when the DOM's fiber pointer refers to the previous React alternate.
       try {
@@ -43,15 +48,24 @@
     const key = Object.getOwnPropertyNames(element).find((name) => name.startsWith("__reactFiber$"));
     let hostId = null;
     let threadId = null;
+    let summary = null;
     let native = { found: false, info: null };
     for (let fiber = element[key], depth = 0; fiber && depth < 100; fiber = fiber.return, depth++) {
       const props = fiber.memoizedProps;
-      if (!native.found) native = nativeUsage(fiber);
-      if (!props || typeof props !== "object") continue;
-      const host = props.hostId || props.permissionsHostId;
+      const host = props?.hostId || props?.permissionsHostId;
+      const id = props?.conversationId || props?.threadId;
+      if (threadId && ((id && id !== threadId) || (host && host !== hostId))) break;
       if (!hostId && typeof host === "string" && host) hostId = host;
-      const id = props.conversationId || props.threadId;
-      if (typeof id === "string" && id) { threadId = id; break; }
+      if (!native.found) native = nativeUsage(fiber, summary);
+      if (!threadId && typeof id === "string" && id) {
+        threadId = id;
+        // New composers pass the ring through the model picker. Its own
+        // conversationId precedes the component subscribing to token usage.
+        const usage = props.leadingAccessory?.props?.contextUsage;
+        if (!hostId || count(usage?.usedTokens) == null || !count(usage?.contextWindow)) break;
+        summary = usage;
+      }
+      if (threadId && native.found) break;
     }
     threadId ||= location.pathname.match(/\/threads?\/([a-f0-9-]{36})(?:\/|$)/i)?.[1];
     const ref = threadId ? { threadId, hostId: hostId || "local" } : null;

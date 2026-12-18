@@ -95,6 +95,23 @@ impl AccountPaths {
         self.state_dir.join("accounts")
     }
 
+    /// Inventory for the local quota display. Don't open credentials, migrate
+    /// files or create a live-account backup on a model-directory request.
+    pub(crate) fn saved_record_ids(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.accounts_dir()) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(".json")?;
+                validate_record_id(id).ok()?;
+                entry.file_type().ok()?.is_file().then(|| id.to_owned())
+            })
+            .collect()
+    }
+
     pub fn pending_action(&self) -> PathBuf {
         self.state_dir.join("pending-action.json")
     }
@@ -124,8 +141,21 @@ pub struct AccountSummary {
     pub active: bool,
 }
 
+// This optional display hint must never invalidate an otherwise usable quota response.
+fn usage_display_flag<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(Value::deserialize(d)?.as_bool())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Usage {
+    #[serde(
+        default,
+        deserialize_with = "usage_display_flag",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub show_unified_usage_in_settings: Option<bool>,
     #[serde(default)]
     pub plan_type: Option<String>,
     #[serde(default)]
@@ -944,6 +974,30 @@ mod tests {
             vault.validate_switch(&target.record_id),
             Err(AccountError::UnsupportedCredentialStore(_))
         ));
+    }
+
+    #[test]
+    fn usage_display_hint_is_optional_and_strictly_boolean() {
+        for (field, expected) in [
+            (Some(json!(true)), Some(true)),
+            (Some(json!(false)), Some(false)),
+            (Some(json!(null)), None),
+            (Some(json!("false")), None),
+            (Some(json!(1)), None),
+            (None, None),
+        ] {
+            let mut raw = json!({"rate_limit":{"allowed":true}});
+            if let Some(value) = field {
+                raw["show_unified_usage_in_settings"] = value;
+            }
+            let usage: Usage = serde_json::from_value(raw).unwrap();
+            let view = serde_json::to_value(usage).unwrap();
+            assert_eq!(view["rate_limit"]["allowed"], true);
+            assert_eq!(
+                view.get("show_unified_usage_in_settings").cloned(),
+                expected.map(Value::Bool)
+            );
+        }
     }
 
     #[tokio::test]

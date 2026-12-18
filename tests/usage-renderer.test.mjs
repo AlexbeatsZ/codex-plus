@@ -17,6 +17,25 @@ function setup(usage) {
   return dom;
 }
 
+test("usage scope follows this account's latest successful response, including missing flags", async () => {
+  const replies = [true, false, undefined, "true"];
+  let calls = 0;
+  const dom = setup(async () => ({
+    usage: { ...quota(25), show_unified_usage_in_settings: replies[calls++] },
+  }));
+  try {
+    dom.window.__codexPlusAccounts.open();
+    const doc = dom.window.document;
+    for (const label of ["ChatGPT 与 Codex 共享额度", "未显示 ChatGPT 共享额度", "共享状态未知", "共享状态未知"]) {
+      await flush();
+      assert.equal(doc.querySelector(".cp-account-extras").textContent, label);
+      assert.match(doc.body.textContent, /剩余 75%/);
+      if (calls < replies.length) doc.querySelector("[data-cp-usage-retry]").click();
+    }
+    assert.equal(calls, replies.length);
+  } finally { dom.window.close(); }
+});
+
 test("a failed usage query can be retried per account", async () => {
   let calls = 0;
   const dom = setup(async () => {

@@ -83,13 +83,37 @@ pub(super) enum Prepared {
 
 #[derive(Default)]
 pub(super) struct SseGuard {
+    token_counts: Option<(u64, u64)>,
     pub(super) buffer: Vec<u8>,
     pub(super) committed: bool,
     pub(super) terminal: bool,
+    terminal_padding: &'static [u8],
     pub(super) failure: Option<Value>,
     pub(super) quota_updates: Vec<crate::accounts::Usage>,
 }
 impl SseGuard {
+    pub(super) fn log_cache_usage(&mut self, paths: &AccountPaths, sample: u64) {
+        if let Some((input, cached)) = self.token_counts.take() {
+            crate::runtime::append_log(
+                paths,
+                "subscription.cache.child_usage",
+                json!({"sample":sample,"inputTokens":input,"cachedTokens":cached,"uncachedTokens":input.saturating_sub(cached)}),
+            );
+        }
+    }
+
+    // A terminal data line can end at a transport boundary. The relay stops
+    // reading there, so supply any missing SSE delimiter before closing.
+    pub(super) fn finish(&mut self, clean_eof: bool) -> &'static [u8] {
+        if clean_eof && !self.terminal && !self.buffer.is_empty() {
+            self.push(b"\n");
+            if self.terminal {
+                return b"\n\n";
+            }
+        }
+        self.terminal_padding
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
         while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
@@ -111,9 +135,20 @@ impl SseGuard {
                 self.failure = Some(value);
                 self.terminal = true;
             } else if matches!(kind, "response.completed" | "response.incomplete") {
+                let usage = &value["response"]["usage"];
+                self.token_counts = usage["input_tokens"]
+                    .as_u64()
+                    .zip(usage["input_tokens_details"]["cached_tokens"].as_u64())
+                    .filter(|(input, cached)| cached <= input);
                 self.terminal = true;
             } else if kind.starts_with("response.output_item.") || kind.ends_with(".delta") {
                 self.committed = true;
+            }
+            if self.terminal {
+                if !self.buffer.starts_with(b"\n") && !self.buffer.starts_with(b"\r\n") {
+                    self.terminal_padding = b"\n";
+                }
+                break;
             }
         }
         if self.buffer.len() > PRELUDE_LIMIT {

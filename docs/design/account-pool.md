@@ -7,6 +7,8 @@
 不另建凭据管理。模型别名、可见性与普通 API 共用编辑器和重新发现规则。
 未勾选和后续新导入的账户都不自动参与。手动切换、导入、网页登录入口保持原有职责。
 
+账户卡片与账户列表共用[共享额度展示规则](account-switch-lifecycle.md#ui-与额度)。展示字段与 5 小时、每周实际剩余量独立，不修改保留阈值、路由、顺序或绑定。不能按模型标识推测 ChatGPT Instant 的计量待遇。
+
 配置在 `.codex-plus/subscription.json`，只保存启用、recordId 顺序、模型设置、逐账户保留额度及可选 HTTP 代理；
 失效凭据版本在 `.codex-plus/subscription-rejected.json`，不含 token。真实凭据仍只有账户 vault 一份。
 模型使用稳定的 `cp-pool-` routeId，显示为“订阅 · 模型别名”。
@@ -126,6 +128,14 @@ broker 生命周期内每 5 分钟串行检查，启动时检查一次，不新�
 官方 Codex 后端以 Responses 的 `session-id` 派生缓存亲和性；请求体中的 `prompt_cache_key` 仍完整透传，不能因存在该字段省略会话请求头。
 2026-10-28 本机同模型历史记录显示聚合订阅缓存明显少于官方直连，修复后的实际命中改善待用户加载新版后自然使用观察，不额外消耗额度测试。
 
+### 子代理首请求与轮次路由（0.3.38）
+
+- 原生网关已经决定渠道，订阅池只在已获准的候选中排序。仅对带有可区分的父子线程标识和 `collab_spawn` 的生成请求，在子线程无有效绑定时参考父线程账户。HTTP 缺失时读取原生 `client_metadata` 镜像。绑定仍写子线程自己，不能写入共用的 session 或父线程。已有子绑定、强制优先、额度、保留、冷却、临时退出和失败重试沿用原规则。审批不继承父绑定。
+- 同父线程、同父轮次（如有）、同实际模型、指令、工具声明和缓存键的未绑定子线程共用一次等待。首个请求正常发送，其他并发请求等其进入可交付流或结束，单个等待上限 12 秒。失败或取消通过丢弃 watch 发送端唤醒所有等待者。等待不持有账户占用，放行后重读配置并执行额度检查。不发送预热请求，不拼接输出。首个输出不保证上游已写缓存。
+- 对有有效线程与轮次 UUID 的请求，Broker 在接受上游流后保存首次返回的 `x-codex-turn-state`。只在同一账户、线程和轮次后续请求中使用。换号或换轮丢弃，不采信入站值，不返回桌面端，防止切回官方渠道时夹带。状态仅在进程内保留，最长 30 分钟，每项最多 8 KiB。轮次、对比样本和并发分组各限 256 项。复用其他项目代码前须重新审查各自 `docs/design/` 的适用条件。
+- Mac 内嵌 0.178.0-alpha.5 连接本机模拟 Responses 时，完整 fork 与父线程的 instructions 和 prompt_cache_key 相同，父线程 8 个顶层工具中有两个用户交互工具未给子线程。首条 developer 消息的 id 也不同。两个请求中存在差异不能证明服务端分词顺序或具体断点。保留原始工具列表、请求键和上下文，不向子线程补发未授权工具，不更改 MCP 设置。
+- 对有有效原生轮次的请求，仅在内存中比较字段摘要和前 512 项 input（忽略 message 顶层 id）。子线程首次发出有效流及后续工具变化时记 `subscription.cache.prefix`，包含等待毫秒数、同账户与否、变化字段名和共同输入项数。缺少可比样本时 diff 为空。按进程内 sample 与首请求 `subscription.cache.child_usage` 对应，后者仅使用上游实际提供的 input_tokens 和 cached_tokens。日志不写请求内容、摘要、工具定义、缓存键或路由头。对比未缓存输入总量和等待时间时要区分模型、任务长度和切号，不直接换算为额度百分比。
+
 ## 路由与失败边界
 
 - 先检查可用性，再应用优先池、会话绑定与周额度评分；顺序详见“双池调度”。受限时只在用户已勾选范围内换账户。
@@ -220,10 +230,10 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 已绑定且可用的会话默认先沿用原账户；新会话先按手动顺序尝试额外优先池，再尝试自动池。
 `forcePriority` 默认 false，显式开启后额外优先池覆盖既有绑定，优先账户均不可用时仍可沿用原绑定。
 成功收到有效流后才记录绑定；上游在输出前额度失败时继续有限轮换，已有文本/工具输出后仍不重放。
-绑定键优先用 HTTP `thread-id`、其次 `session-id`，原头及 `prompt_cache_key` 仍完整转发。
+绑定键优先用经核对的原生线程标识（含 `thread-id`），其次 `session-id`，原头及 `prompt_cache_key` 仍完整转发。
 绑定持久化在 `.codex-plus/subscription-affinity.json`，仅含会话标识、recordId 和时间，
 有效期 30 天、最多 4096 项，不保存凭据或请求内容；重启 broker 保持绑定。
-缺少会话头的请求每次作为新会话处理。
+缺少线程标识和会话头的请求每次作为新会话处理。
 
 使用现有逐账户异步锁与额度缓存，冷缓存查询最多 6 并发，总预算 25 秒；缓存默认 15 秒，
 距保留/周目标 5 个百分点以内缩短为 3 秒。查询未知不授权调用。响应头与标准 SSE 额度事件
@@ -259,3 +269,28 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 ## 0.3.26 订阅目录
 
 固定订阅 API 在模型选择器中的前缀为 `Codex/`，官方登录无前缀。名称只在构建展示目录时生成。启用可见模型前须确认精确匹配的官方能力模板，保存成功与当前客户端就绪分开展示。隐藏预载只提供能力，不授予账户池访问权。详见 [模型选择与同步](api-provider-routing.md) 和 [本轮校验](mobile-remote-providers.md)。
+
+## Shale 学习接口（0.3.34）
+
+在同一回环 Broker 增加 /shale/v1/models 和 /shale/v1/responses。它复用现有 SubscriptionApi 和外部 ProviderStore，不启动 Codex 线程，也不改动原生网关的任务、窗口与压缩记录验证。复用其他项目代码前须重新审查各自 docs/design/ 的适用条件。
+
+- 每次启动生成独立的 256 位格式随机凭证（两个 UUID v4，实际随机位 244），和端口一起原子保存到已有私有状态目录的 shale-endpoint.json。仅同一系统用户的可信应用可使用，禁止放入日志、笔记、同步或渲染进程。首个请求以随机 nonce 和双向 HMAC-SHA256 验证端口，后续学习请求使用独立 Bearer。启动器退出后残留文件不能证明服务在线。
+- 0.3.36 起目录顶部返回 imageInput，表明本机协议能接收图片，具体识图取决于所选上游模型。可见路由给出标签、来源类别、有效窗口、推理强度和详略能力。请求按当前目录复查，保留原文字格式，用户角色可附 images 数组。仅接受带 MIME 前缀的 PNG、JPEG、WebP Base64 数据 URL，检验文件头，解码后合计上限 20 MiB，每张预估 1024 token。按原顺序重建 input_image。拒绝远端地址、磁盘路径、助手附图和任意额外字段、服务端引用及原生身份。大小先按 HTTP 限额，再按本机 o200k 估计窗口的 90% 限制。所有上游字段由 Broker 重建。
+- 订阅分配沿用已勾选池、优先与保留策略。Shale 页标识仅用作独立 session-id 与 prompt_cache_key，不触发开发会话自动继续。外部 API 必须选择其单独路由，不向外部 API 转交该页标识。不模拟 ChatGPT Chat 的计费或客户端身份。
+- 合成上游验收可设置 SHALE_TEST_CLIENT 指向 Shale/tests/desktop-agent-plus.mjs 和 SHALE_TEST_APP 指向签名应用可执行文件后运行 cargo test --locked shale_stateless。不要向测试脚本传真实服务配置。
+
+### 订阅流结束（0.3.39）
+
+识别单行 JSON 终态即可停止读取，向下游补齐缺失的 SSE 空行，保留原事件及用量。仅在正常 EOF 时解析没有行尾的最后一条数据。缺失终态、读错误、空闲超时均走失败路径，记录 subscription.stream.interrupted 的 eof、transport 或 idle_timeout，不记录正文或凭据。已交付的输出不重放。其他项目复用前须重新审查 docs/design/，尤其是事件格式和失败语义。
+
+### Shale 函数工具与额度快照（0.3.37）
+
+模型目录顶层的 `functionTools: true` 表示本地协议接受 Responses 函数。具体模型是否支持函数仍取决于上游。只传 `input` 的图文请求保持原行为。工具的发现、授权、执行和中止均由 Shale 掌管，Broker 不运行函数、不发现开发工具，不向其他进程开放执行入口。复用其他项目代码时，须重新审查 `docs/design/` 的适用条件。
+
+- 请求的 `input` 保持为以用户问题结束的图文消息。另传可选的 `tools` 数组，每项为 `type: function`、唯一的 1–64 位 ASCII 字母数字或下划线、连字符名称 `name`、`description`、对象类型的 `parameters` 和可选的 `strict`（默认 false）。拒绝远程 MCP 声明和非函数类型。
+- 续轮在顶层 `toolItems` 按顺序发送已声明函数的 `function_call`（call_id、name、arguments）和 `function_call_output`（call_id、output）。标识唯一，输出逐一匹配，最后一项必须为调用结果。可附 `reasoning` 的 encrypted_content 与 summary（summary_text 数组）。不传上游的 id、status 及其他字段。订阅池有工具时会请求返回加密推理内容。
+- Broker 将工具声明和记录计入原有窗口预算，并将记录追加到上游 input。模型只发出函数调用时也保持流式事件。工具中间过程不在 Broker 持久化。使用 `cargo test --locked shale_` 检查合成订阅请求、函数事件、结果回放、预算和拒绝路径。
+- 流式完成事件保留上游提供的 response.usage，包括 input_tokens、input_tokens_details.cached_tokens、output_tokens。缺少用量时本接口不补估计值。
+- 经校验的模型目录顶层 `quotas` 为已保存订阅账号数组。只列出 `label`（订阅账号 N）、可选的 `updatedAt`、`windows`。窗口仅含 `name`、0–100 的 `remaining` 及可选的 `resetsAt`。两个时间均为 Unix 毫秒。池内账号按调度设置顺序优先，其他账号接在后面。序号随成员和排序变化，不能用于账号绑定。
+- 目录按本机账号文件名清点，不读取凭据内容，也不查询上游。金额、邮箱、原始账号名和标识均不返回。当前进程已有的用量查询及响应事件可更新内存快照，快照时间仅表示最近一次观测。已过重置时间的窗口和无效百分比省略。若没有可用快照，windows 为空数组，省略 updatedAt，不表示额度为零。该视图不参与调度。
+- 正式启动与 --attach-existing 都需取得 launcher 独占锁，--broker-only 仅供隔离 debug 测试。已有进程必须等待下次显式启动新版，不能直接让两个正式 Broker 共用日用目录。

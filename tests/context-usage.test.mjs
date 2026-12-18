@@ -102,6 +102,64 @@ test("a tooltip cannot borrow usage from outside its nearest conversation bounda
   } finally { close(dom); }
 });
 
+function pickerFixture() {
+  const fixtureState = fixture({ native: null });
+  const { owner, footer } = fixtureState;
+  const info = usage(5000, 4000, 200);
+  const contextUsage = { usedTokens: info.last.totalTokens, contextWindow: info.modelContextWindow };
+  owner.memoizedProps.leadingAccessory = { props: { contextUsage } };
+  footer.memoizedProps.contextUsage = { ...contextUsage, usedTokens: 123 }; // stale DOM alternate
+  const hook = { memoizedState: info, queue: { value: info, getSnapshot: () => info } };
+  const composer = { memoizedProps: { permissionsHostId: "local" }, memoizedState: hook };
+  owner.return = { memoizedProps: { ...owner.memoizedProps }, return: composer };
+  return { ...fixtureState, composer, contextUsage, subscription: hook };
+}
+
+test("model picker accessory finds the outer composer subscription and follows live updates", () => {
+  const { dom, rows, tick, subscription, contextUsage } = pickerFixture();
+  try {
+    tick();
+    assert.equal(rows().输入, "5,000");
+    assert.equal(rows().缓存命中, "80.0%");
+    const current = usage(7500, 7000, 300);
+    current.last.totalTokens++;
+    subscription.queue.getSnapshot = () => current;
+    tick();
+    assert.equal(rows().输入, "7,500");
+    assert.equal(rows().输出, "300");
+    contextUsage.usedTokens = current.last.totalTokens;
+    subscription.queue.value = current;
+    tick();
+    assert.equal(rows().缓存命中, "93.3%");
+    dom.window.__codexPlusModelRouting = { tokenUsage: () => usage(9999) };
+    subscription.queue.getSnapshot = () => null;
+    tick();
+    assert.equal(rows().输入, "—");
+  } finally { close(dom); }
+});
+
+test("outer subscriptions require matching thread, host and exact accessory counts", () => {
+  const { dom, rows, tick, composer, contextUsage, owner } = pickerFixture();
+  try {
+    for (const [object, key, value] of [
+      [owner.return.memoizedProps, "conversationId", "other"],
+      [composer.memoizedProps, "threadId", "other"],
+      [composer.memoizedProps, "permissionsHostId", "remote"],
+      [contextUsage, "usedTokens", contextUsage.usedTokens + 1],
+      [contextUsage, "contextWindow", contextUsage.contextWindow - 1],
+      [owner.memoizedProps, "leadingAccessory", null],
+    ]) {
+      const original = object[key];
+      object[key] = value;
+      tick();
+      assert.equal(rows().输入, "—", key);
+      object[key] = original;
+      tick();
+      assert.equal(rows().输入, "5,000");
+    }
+  } finally { close(dom); }
+});
+
 test("native usage stays unknown when the tooltip has no conversation identity", () => {
   const { dom, rows } = fixture({ threadId: null });
   try { assert.equal(rows().输入, "—"); } finally { close(dom); }

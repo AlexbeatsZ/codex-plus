@@ -63,7 +63,7 @@ fn rollout(paths: &AccountPaths, thread: &str) -> anyhow::Result<PathBuf> {
 
 // The native client can split metadata between the header and its body mirror.
 // Never choose one identity for routing and a different one for the rollout.
-pub(super) fn metadata(headers: &HeaderMap, body: &Value) -> anyhow::Result<Value> {
+pub(crate) fn metadata(headers: &HeaderMap, body: &Value) -> anyhow::Result<Value> {
     let client = &body["client_metadata"];
     let mut merged = json!({});
     let mut merge = |key: &str, value: &Value| -> anyhow::Result<()> {

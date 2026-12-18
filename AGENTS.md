@@ -8,7 +8,22 @@
 
 ## 版本与部署
 
-- 2026-12-16 OMEN 渠道源码 0.3.33-omen，正式入口版本以本机 .codex-plus/release.json 为准。
+- 2026-12-18 OMEN 渠道源码 0.3.40-omen，正式入口版本以本机 .codex-plus/release.json 为准。
+
+- 用户要求自 2026-12-18 起每次 codex-plus 更新均全平台发布。Mac base、Windows ROG、Windows OMEN 使用相同基础版本，各自构建、发布 GitHub Release 并核对固定入口和 release.json。保留运行中的会话，分别报告发布、部署和进程加载状态。受阻的渠道须明确列出。见 docs/design/host-releases.md。
+
+- 0.3.40 Mac base 修复新版模型选择器内的会话累计与 258k 圆环。当前 Mac 页面已单独热更新，旧 launcher 重注入可能覆盖，显式启动新版后持久生效。见 docs/design/context-usage.md。复用代码前须重新审查目标项目的组件结构和会话边界。
+
+- 0.3.39 Mac base 补齐订阅流终态空行，异常断流可查 subscription.stream.interrupted。仅下次显式启动加载，当前会话不重启。见 docs/design/account-pool.md。
+
+- 0.3.38 Mac base 订阅池新增子代理首次选号参考父绑定、同批首请求最多等待 12 秒和同账户同轮次路由状态复用。保留原始工具与缓存键。显式启动后用 subscription.cache.prefix 和 subscription.cache.child_usage 观察真实命中和等待开销。复用代码前须重新审查 docs/design/ 的适用条件。
+
+- 0.3.37 Mac base 的 Shale 模型目录声明 functionTools，允许 Shale 在工具轮传入函数声明及成对调用记录。工具执行与权限归 Shale。模型目录的 quotas 只列已保存账号的匿名本地快照，时间采用 Unix 毫秒。回归用 cargo test --locked shale_。Mac 固定入口已原位更新并验签，未重启现有进程。下次显式启动 codex-plus 才加载新版。复用其他项目代码前须重新审查 docs/design/ 的适用条件。
+
+- 0.3.36 Mac base 支持 Shale 学习请求中的图片。模型目录返回 imageInput，学习接口只允许用户消息附带 PNG、JPEG 或 WebP 数据，按请求限制 20 MiB。与 Shale 0.2.29 签名实包、模拟上游联调通过。旧进程需用户显式启动新版后才会切换。
+- 0.3.35 Mac base 逐账户显示共享额度提示。常规用量接口可能省略该字段，仅当前账户可用桌面端已加载、同席位的用量提示补充。显示信息不参与调度。复用其他项目代码时须重新审查 `docs/design/` 的适用条件。
+
+- 0.3.34 Mac base 新增 Shale 文本学习接口，复用订阅池、会话绑定与外部模型。新进程启动后才生成专属 shale-endpoint.json。见 docs/design/account-pool.md 和 cargo test --locked shale_stateless。生产订阅回答未实测。
 
 - 0.3.33 自动继续 v4 拆分 Chat 与 Codex。Chat 只在可见聊天检测到生成、限额阻断及解除后尝试原生提交。Codex 分页检查末轮并在发送前复核。网关合并互补标识，拒绝冲突、缺失和压缩能力版本漂移。复用外部代码前重新审查 `docs/design/` 的适用条件。Windows 构建与安装分开，保留正在运行的入口。
 
@@ -21,7 +36,7 @@
 
 - 0.3.26 保留隐藏预载，仅在原生 model/list 确认路由后显示并允许选择，发送前再次核对本轮能力。官方 GPT-6.3 Astra、订阅池 Codex/GPT-6.3 Astra、外接 来源/模型。未确认继续本地拒绝，不自动重发。
 
-- 公共源码 `main` 为 0.3.33（内嵌 local-tools 0.3.4）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
+- 公共源码 `main` 为 0.3.40（内嵌 local-tools 0.3.4）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
 - 0.3.24（2026-12-01，Mac base 已文件发布）：目录失败改为拒绝；普通官方、订阅和外接模型转发前核对本轮 rollout 的实际窗口、模型与 `comp_hash`，补上带 `exec` / 无工具的回退漏网。258400 时上下文圆环本身变红，不增加图标；这只是窗口提醒，不能单凭数值断定回退。本机官方 Astra 目录当前为 272000（有效 258400）、`code_mode_only`、`comp_hash=3000`，已确认的同窗模型仍正常发送。详见 `docs/design/mobile-remote-providers.md` 0.3.24 节；Mac 正式入口已固定证书签名并原子替换，Release `v0.3.24` 已上传（实现源码 ef31eb0）；launcher 80325 / ChatGPT 80330 / Tunnel 99599 未重启，需下次显式启动加载。Windows 本次未更新。
 - 2026-11-23 Mac 源码已迁到 `/Users/meta/Developer/codex-plus`；local-tools 0.3.2 的跨机 Mac 默认根已同步更新，Mac runtime 已在新物理目录重建并通过真实工具调用。仅重载 MCP，不中断当前 Codex/launcher；旧项目兼容链接已按用户授权退役；当前官方 GUI 的活动路径缓存需正常退出后另行收尾。OMEN 已迁 `C:/Users/Meta/source/repos/codex-plus`，跨机 OMEN 默认根同步切换；ROG 默认路由已随授权迁移切到 source/repos/codex-plus；设备实际切换与重启验收由 ROG 目录迁移任务记录。
 - 0.3.23（2026-11-26）：订阅账户改为额外优先池 + 自动分配池。`accountOrder` 仍仅保存用户明确授权参与的账户；`accountPriority` 手动排序，自动池按周剩余百分比 / 距重置天数排序，5h 仅作可用性检查。默认会话绑定优先，`forcePriority` 才覆盖已有绑定；绑定记录在 `subscription-affinity.json`（30 天 / 4096 项）。优先目标完成恢复自动分配，5h 耗尽仅暂停；兼容旧临时条件。现有弹窗 API v19 显示新会话目标、双池、周评分和折叠退出/保留设置。详见 `docs/design/account-pool.md`。已三端文件部署并上传 `v0.3.23` / `v0.3.23-rog` / `v0.3.23-omen`，进程未重启；Windows 来源分别为 ROG d95ae18 / OMEN 39864b8，Mac 为 4dde8fc。发布验收记录见当月日志。

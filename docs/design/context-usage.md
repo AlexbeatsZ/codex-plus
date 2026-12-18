@@ -6,8 +6,8 @@
 统计优先读取该原生 tooltip 的 React 祖先已经订阅的 TokenUsageInfo，展示其中的
 `total`。按 `total` / `last` 和 token 字段识别数据，不依赖组件名、压缩变量名或 hook
 序号；对于原生 external store hook，通过其共享 queue 的 getSnapshot 读取当前订阅，
-避免 DOM 指向旧 React alternate 时数值停更。只沿所属 tooltip 的祖先查找，遇到最近
-conversationId / threadId 边界即停止；没有明确会话身份不能使用统计。
+避免 DOM 指向旧 React alternate 时数值停更。只沿所属 tooltip 的祖先查找，以最近的
+conversationId / threadId 确定归属；没有明确会话身份不能使用统计。
 
 旧版原生界面没有该订阅数据时，仍通过模型路由模块按 hostId / threadId 查询
 conversation manager 的 `latestTokenUsageInfo`。原生订阅明确返回空或读取失败时保持
@@ -43,3 +43,15 @@ thread 路径；不能使用其他会话的全局选择或最近一次统计。�
 也是 272000，即有效 258400。title、无障碍描述与原生 tooltip 的补充文字都说明
 “258k 可能来自默认回退，部分 Astra 官方窗口也是这个值”。真正拒绝发送由原生网关
 根据本轮模型能力证据执行，不能仅凭红圈拒绝合法 Astra 请求。
+
+## 0.3.40 模型选择器中的圆环
+
+Mac 桌面端 26.1215.22330 将圆环作为 `leadingAccessory` 传入模型选择器。
+选择器带有会话 ID，原生用量订阅却在外层输入框组件。普通结构仍在第一个会话标识处停止。
+只有选择器同时提供宿主和 `leadingAccessory.props.contextUsage` 的精确用量及窗口时，
+才沿这一条祖先链继续。遇到不同会话或宿主先停止，再考虑读取订阅。
+
+用选择器传入的 `usedTokens` 和 `contextWindow` 分别匹配订阅渲染值或共享队列里的
+`last.totalTokens` 和 `modelContextWindow`。确认归属后读取实时快照。
+DOM 持有的圆环可能仍是上次渲染版本，实时快照也可能已经更新，不能要求三者数值同时相等。
+复用到其他项目时须重新审查对应设计文档和组件边界。

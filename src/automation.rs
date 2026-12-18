@@ -95,6 +95,10 @@ pub struct ResetCreditEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 struct AutoContinueEntry {
+    #[serde(default)]
+    resume_since: i64,
+    #[serde(default)]
+    claimed_turn: Option<String>,
     enabled: bool,
     updated_at: i64,
 }
@@ -131,8 +135,19 @@ impl Automation {
         let mut rules: HashMap<String, ResetCreditRule> =
             crate::store::load_or_quarantine(&paths.state_dir.join("reset-credit-rules.json"));
         rules.retain(|_, rule| rule.enabled());
-        let auto_continue: HashMap<String, AutoContinueEntry> =
+        let mut auto_continue: HashMap<String, AutoContinueEntry> =
             crate::store::load_or_quarantine(&paths.state_dir.join("auto-continue.json"));
+        // Upgrading must not submit an unattended prompt for a pre-upgrade task.
+        if auto_continue.values().any(|entry| entry.resume_since == 0) {
+            for entry in auto_continue.values_mut().filter(|v| v.resume_since == 0) {
+                entry.resume_since = unix_now() as i64;
+            }
+            if crate::store::save(&paths.state_dir.join("auto-continue.json"), &auto_continue)
+                .is_err()
+            {
+                crate::runtime::append_log(&paths, "continue.migration_unavailable", json!({}));
+            }
+        }
         Arc::new(Self {
             paths,
             state: Mutex::new(AutomationState {
@@ -283,7 +298,38 @@ impl Automation {
             .filter(|(_, entry)| entry.enabled)
             .map(|(id, _)| (id, true))
             .collect();
-        json!({"status": "ok", "threads": threads})
+        let resume_since: HashMap<_, _> = guard
+            .auto_continue
+            .iter()
+            .map(|(k, v)| (k, v.resume_since))
+            .collect();
+        let claimed: HashMap<_, _> = guard
+            .auto_continue
+            .iter()
+            .filter_map(|(k, v)| v.claimed_turn.as_ref().map(|turn| (k, turn)))
+            .collect();
+        json!({"status":"ok","threads":threads,"resumeSince":resume_since,"claimed":claimed})
+    }
+
+    // Reserve before submitting. A lost reply must not cause a second send after reload.
+    pub fn claim_continue(&self, thread: &str, turn: &str) -> anyhow::Result<Value> {
+        anyhow::ensure!(
+            !turn.is_empty() && turn.len() <= 128 && !turn.chars().any(char::is_control),
+            "无效回合"
+        );
+        let mut guard = self.state.lock().unwrap();
+        let mut next = guard.auto_continue.clone();
+        let Some(entry) = next.get_mut(thread).filter(|e| e.enabled) else {
+            return Ok(json!({"status":"ok","claimed":false}));
+        };
+        if entry.claimed_turn.as_deref() == Some(turn) {
+            return Ok(json!({"status":"ok","claimed":false}));
+        }
+        entry.claimed_turn = Some(turn.to_owned());
+        self.persist_auto_continue_locked(&next)?;
+        guard.auto_continue = next;
+        crate::runtime::append_log(&self.paths, "continue.reserved", json!({}));
+        Ok(json!({"status":"ok","claimed":true}))
     }
 
     pub fn set_auto_continue(&self, thread_id: String, enabled: bool) -> anyhow::Result<Value> {
@@ -291,9 +337,15 @@ impl Automation {
         {
             let mut guard = self.state.lock().unwrap();
             if enabled {
+                let previous = guard
+                    .auto_continue
+                    .get(&thread_id)
+                    .and_then(|e| e.claimed_turn.clone());
                 guard.auto_continue.insert(
                     thread_id.clone(),
                     AutoContinueEntry {
+                        resume_since: now,
+                        claimed_turn: previous,
                         enabled: true,
                         updated_at: now,
                     },
@@ -383,28 +435,62 @@ impl Automation {
             )
         };
 
-        let official_ready = if check_official {
-            if let Some(ready) = cached_official {
-                Some(ready)
-            } else {
-                let checked = self.check_official_ready(subscription).await;
-                if let Some(ready) = checked {
-                    let mut guard = self.state.lock().unwrap();
-                    if guard.reset_credit_version == version {
-                        guard.official_ready_cache = Some((Instant::now(), version, ready));
-                    }
-                }
-                checked
+        // Keep both checks inside the renderer bridge's 30s deadline. A timeout
+        // means unknown and never authorizes a send.
+        let official = async {
+            if !check_official {
+                return None;
             }
-        } else {
-            None
+            if let Some(ready) = cached_official {
+                return Some(ready);
+            }
+            let checked = self.check_official_ready(subscription).await;
+            if let Some(ready) = checked {
+                let mut guard = self.state.lock().unwrap();
+                if guard.reset_credit_version == version {
+                    guard.official_ready_cache = Some((Instant::now(), version, ready));
+                }
+            }
+            checked
         };
-
-        let pool_ready = if check_pool {
-            Some(subscription.pool_has_available_account().await)
-        } else {
-            None
+        let pool = async {
+            if check_pool {
+                Some(subscription.pool_has_available_account().await)
+            } else {
+                None
+            }
         };
+        let budget = Duration::from_secs(25);
+        let (official_ready, pool_ready) = tokio::join!(
+            tokio::time::timeout(budget, official),
+            tokio::time::timeout(budget, pool)
+        );
+        let official_ready = official_ready.ok().flatten();
+        let pool_ready = pool_ready.ok().flatten();
+        // Paginated thread/read replies sometimes omit model. Return only the
+        // channel of enabled threads, never account identities or prompt data.
+        let mut channels = HashMap::new();
+        if let Ok(bytes) = std::fs::read(self.paths.state_dir.join("native-thread-routes.json"))
+            && let Ok(routes) = serde_json::from_slice::<Value>(&bytes)
+        {
+            let guard = self.state.lock().unwrap();
+            for (id, entry) in &guard.auto_continue {
+                if !entry.enabled {
+                    continue;
+                }
+                let key = &routes[id.as_str()];
+                if let Some(route) = key["route"].as_str().or_else(|| key.as_str()) {
+                    let ch = if crate::subscription::is_pool_route(route) {
+                        "subscription"
+                    } else if route.starts_with("cp-") {
+                        "external"
+                    } else {
+                        "official"
+                    };
+                    channels.insert(id.clone(), ch);
+                }
+            }
+        }
 
         json!({
             "status": "ok",
@@ -413,7 +499,7 @@ impl Automation {
             "lastResetEvent": last_reset_event,
             "officialReady": official_ready,
             "poolReady": pool_ready,
-            "threadFailures": thread_failures,
+            "threadFailures": thread_failures, "channels":channels,
         })
     }
 
@@ -978,6 +1064,7 @@ mod tests {
                 }),
             }),
             credits: None,
+            show_unified_usage_in_settings: None,
             rate_limit_reset_credits: None,
         }
     }
@@ -1212,4 +1299,31 @@ mod tests {
         assert_eq!(next, None);
         assert_eq!(automation.list_rules()["resetCreditVersion"], 1);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn resume_claim_survives_restart_and_never_replays_a_legacy_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = AccountPaths {
+        codex_home: temp.path().join("home"),
+        state_dir: temp.path().to_owned(),
+        usage_endpoint: String::new(),
+    };
+    crate::store::save(
+        &paths.state_dir.join("auto-continue.json"),
+        &json!({"t":{"enabled":true,"updatedAt":5}}),
+    )
+    .unwrap();
+    let a = Automation::new(paths.clone());
+    let since = a.get_auto_continue()["resumeSince"]["t"].as_i64().unwrap();
+    assert!(since > 5);
+    assert_eq!(a.claim_continue("t", "old").unwrap()["claimed"], true);
+    drop(a);
+    let b = Automation::new(paths);
+    assert_eq!(b.get_auto_continue()["resumeSince"]["t"], since);
+    assert_eq!(b.claim_continue("t", "old").unwrap()["claimed"], false);
+    assert_eq!(b.claim_continue("t", "new").unwrap()["claimed"], true);
+    b.set_auto_continue("t".into(), false).unwrap();
+    assert_eq!(b.claim_continue("t", "other").unwrap()["claimed"], false);
 }

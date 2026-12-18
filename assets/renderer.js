@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 18;
+  const VERSION = 19;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -485,7 +485,7 @@
       <div class="cp-account-main">
         <div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>
         <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
-        <div class="cp-account-usage">${usageMarkup(usageState, id)}${extrasMarkup(usageState, id)}</div>
+        <div class="cp-account-usage">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
       </div>
       <div class="cp-account-row-actions"><button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || state.switching || state.deleting || state.webLoginStarting ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || state.switching || state.deleting || state.webLoginStarting ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
     </div>`;
@@ -560,9 +560,10 @@
     }
   }
 
-  function extrasMarkup(entry, recordId) {
+  function extrasMarkup(entry, account) {
     if (!entry?.usage) return "";
-    const parts = [];
+    const recordId = String(account.recordId || "");
+    const parts = [`<span>${escapeHtml(core.usageScopeLabel(entry.usage, account))}</span>`];
     const balance = creditsText(entry.usage.credits);
     if (balance) parts.push(`<span>余额 <strong>${escapeHtml(balance)}</strong> credits</span>`);
     const resets = resetCount(entry.usage);
@@ -575,7 +576,6 @@
         ? `<button type="button" class="cp-reset-toggle" data-cp-reset-toggle="${escapeHtml(recordId)}" aria-expanded="${panel?.open === true}">${escapeHtml(label)}${panel?.open ? " ▾" : " ▸"}</button>${badge}`
         : `<span>${escapeHtml(label)}</span>${badge}`);
     }
-    if (!parts.length && !panel?.open) return "";
     return `<div class="cp-account-extras">${parts.join("")}</div>${panel?.open ? resetPanelMarkup(recordId, panel) : ""}`;
   }
 

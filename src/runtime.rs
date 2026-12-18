@@ -75,7 +75,7 @@ pub fn append_log(paths: &AccountPaths, event: &str, details: serde_json::Value)
         "details": details,
     });
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "{value}");
+        let _ = file.write_all(format!("{value}\n").as_bytes());
     }
 }
 
