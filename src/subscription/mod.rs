@@ -146,63 +146,73 @@ impl SubscriptionApi {
         if !config.enabled || config.account_order.is_empty() {
             return false;
         }
-        let now = unix_now() as i64;
-        for id in &config.account_order {
-            if self.is_rejected_current(id) {
-                continue;
+        let mut ids = config.account_order.iter();
+        let mut reads = futures_util::stream::FuturesUnordered::new();
+        for id in ids.by_ref().take(3) {
+            reads.push(self.available_for_continue(&config, id));
+        }
+        while let Some(ready) = reads.next().await {
+            if ready {
+                return true;
             }
-            let non_quota_cooling = {
-                let states = self.state.lock().unwrap();
-                states.iter().any(|((record_id, _), state)| {
-                    record_id == id
-                        && state.retry_at > unix_now()
-                        && state.reason != CoolReason::Quota
-                })
-            };
-            if non_quota_cooling {
-                continue;
+            if let Some(id) = ids.next() {
+                reads.push(self.available_for_continue(&config, id));
             }
-            let quota_cooling = {
-                let states = self.state.lock().unwrap();
-                states.iter().any(|((record_id, _), state)| {
-                    record_id == id
-                        && state.retry_at > unix_now()
-                        && state.reason == CoolReason::Quota
-                })
-            };
-            let usage = match self.quota.latest_unexpired_usage(id) {
-                Some(u) if !quota_cooling => Some(u),
-                _ => self.fetch_usage(id).await.ok(),
-            };
-            let Some(usage) = usage else {
-                continue;
-            };
-            if !crate::automation::is_usage_available(&usage, now) {
-                continue;
-            }
-            let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
-            let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
-            if let Some(temp) = temporary
-                && self.check_temporary_time_only(id, temp).is_some()
-            {
-                continue;
-            }
-            if reserve.is_some() || temporary.is_some() {
-                if self.evaluate_policies(id, &usage, reserve, temporary, None)
-                    != quota::ReserveStatus::Ready
-                {
-                    continue;
-                }
-            }
-            if let Some(reserve) = reserve
-                && quota::near_reserve(&usage, reserve)
-                && self.is_foreground_busy(id)
-            {
-                continue;
-            }
-            return true;
         }
         false
+    }
+
+    async fn available_for_continue(&self, config: &SubscriptionConfig, id: &str) -> bool {
+        let now = unix_now() as i64;
+        if self.is_rejected_current(id) {
+            return false;
+        }
+        let non_quota_cooling = {
+            let states = self.state.lock().unwrap();
+            states.iter().any(|((record_id, _), state)| {
+                record_id == id && state.retry_at > unix_now() && state.reason != CoolReason::Quota
+            })
+        };
+        if non_quota_cooling {
+            return false;
+        }
+        let quota_cooling = {
+            let states = self.state.lock().unwrap();
+            states.iter().any(|((record_id, _), state)| {
+                record_id == id && state.retry_at > unix_now() && state.reason == CoolReason::Quota
+            })
+        };
+        let usage = match self.quota.latest_unexpired_usage(id) {
+            Some(u) if !quota_cooling => Some(u),
+            _ => self.fetch_usage(id).await.ok(),
+        };
+        let Some(usage) = usage else {
+            return false;
+        };
+        if !crate::automation::is_usage_available(&usage, now) {
+            return false;
+        }
+        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
+        let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
+        if let Some(temp) = temporary
+            && self.check_temporary_time_only(id, temp).is_some()
+        {
+            return false;
+        }
+        if reserve.is_some() || temporary.is_some() {
+            if self.evaluate_policies(id, &usage, reserve, temporary, None)
+                != quota::ReserveStatus::Ready
+            {
+                return false;
+            }
+        }
+        if let Some(reserve) = reserve
+            && quota::near_reserve(&usage, reserve)
+            && self.is_foreground_busy(id)
+        {
+            return false;
+        }
+        true
     }
 
     pub fn view(&self) -> anyhow::Result<Value> {
