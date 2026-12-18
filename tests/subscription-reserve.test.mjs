@@ -14,7 +14,7 @@ async function setup(config = {}, quotaStates = [], usages = {}) {
     if (path === "/api-providers/list") return { status: "ok", providers: [{ id: "chatgpt-subscription", kind: "subscription", name: "ChatGPT 订阅", enabled: true, models: [] }] };
     if (path === "/api-providers/subscription/get") return {
       status: "ok", config: { enabled: true, accountPriority: ["a", "b"], accountOrder: ["a", "b"], models: [], proxyUrl: "", ...config },
-      accounts: [{ recordId: "a", email: "a@example.test" }, { recordId: "b", email: "b@example.test" }], quotaStates,
+      accounts: [...new Set(["a", "b", ...(config.accountOrder || [])])].map(recordId => ({ recordId, email: `${recordId}@example.test` })), quotaStates,
     };
     if (path === "/accounts/usage") return { status: "ok", usage: usages[payload.recordId] };
     if (path === "/api-providers/subscription/save") { saves.push(structuredClone(payload)); return { status: "ok", config: payload }; }
@@ -28,6 +28,35 @@ async function setup(config = {}, quotaStates = [], usages = {}) {
   const set = (id, key, value) => { const node = input(id, key); node.value = value; node.dispatchEvent(new dom.window.Event("input", { bubbles: true })); };
   return { dom, saves, input, set };
 }
+
+test("Shift-click moves only the selected priority account to either edge and saves the order", async () => {
+  const accountOrder = ["a", "b", "c", "d", "e"];
+  const { dom, saves } = await setup({ accountOrder, accountPriority: ["a", "b", "c", "d"] });
+  const { document, MouseEvent } = dom.window;
+  const arrow = direction => document.querySelector(`[data-sub-${direction}="c"]`);
+  const ranks = () => Array.from(document.querySelectorAll("[data-sub-up]"), b => b.dataset.subUp);
+  try {
+    assert.match(arrow("up").title, /Shift.*置顶/);
+    arrow("up").dispatchEvent(new MouseEvent("click", { shiftKey: true }));
+    assert.deepEqual(ranks(), ["c", "a", "b", "d"]);
+    assert.ok(arrow("up").disabled);
+    assert.equal(document.activeElement, arrow("down"));
+    await dom.window.__codexPlusApi.flushSaves();
+    assert.deepEqual(saves.at(-1).accountPriority, ranks());
+    assert.match(arrow("down").title, /Shift.*置底/);
+    arrow("down").dispatchEvent(new MouseEvent("click", { shiftKey: true }));
+    assert.deepEqual(ranks(), ["a", "b", "d", "c"]);
+    assert.ok(arrow("down").disabled);
+    assert.equal(document.activeElement, arrow("up"));
+    await dom.window.__codexPlusApi.flushSaves();
+    assert.deepEqual(saves.at(-1).accountPriority, ranks());
+    assert.deepEqual(saves.at(-1).accountOrder, accountOrder);
+    arrow("up").click();
+    assert.deepEqual(ranks(), ["a", "b", "c", "d"]);
+    arrow("down").click();
+    assert.deepEqual(ranks(), ["a", "b", "d", "c"]);
+  } finally { dom.window.close(); }
+});
 
 test("auto activation defaults off, persists through reorder and saves explicit opt-in", async () => {
   const { dom, saves } = await setup();
