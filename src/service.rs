@@ -36,6 +36,10 @@ impl BridgeService {
             "/accounts/reset-credits/rules/set" => self.set_reset_credit_rule(payload),
             "/automation/auto-continue/get" => Ok(self.apis.automation.get_auto_continue()),
             "/automation/auto-continue/set" => self.set_auto_continue(payload),
+            "/automation/auto-continue/claim" => self.apis.automation.claim_continue(
+                payload["threadId"].as_str().unwrap_or_default(),
+                payload["turnId"].as_str().unwrap_or_default(),
+            ),
             "/automation/status" => self.automation_status(payload).await,
             "/accounts/import" => self.import(payload).await,
             "/accounts/delete" => self.delete(payload).await,

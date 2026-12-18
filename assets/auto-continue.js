@@ -2,7 +2,7 @@
   "use strict";
   const core = window.__codexPlusCore;
   const String = window.String;
-  const VERSION = 4;
+  const VERSION = 6;
   if (window.__codexPlusAutoContinue?.version === VERSION) return;
   window.__codexPlusAutoContinue?.destroy?.();
 
@@ -23,6 +23,13 @@
   const recentAutoDispatches = new Map();
   const inFlightDispatches = new Set();
   const handledTurns = new Map();
+  const resumeSince = new Map();
+  const channels = new Map();
+  const paused = new Map();
+  let loadRetry = null;
+  let durable = false;
+  let lastCheck = "starting";
+  let sentCount = 0;
   const chatStates = new Map();
   const buttons = new Map();
   const diagnostics = [];
@@ -118,8 +125,89 @@
     return window.__codexPlusModelRouting?.conversationManager?.("local") || null;
   }
 
+  // 0.178 may retain the local app-server client on a parent scope after the
+  // composer has been re-mounted. Only use its existing public request methods.
+  let localReader = null;
+  let lastLookup = 0;
+  let lookup = "idle";
+  function localThreadReader() {
+    if (localReader || Date.now() - lastLookup < 10000) return localReader;
+    lastLookup = Date.now();
+    const root = document.getElementById("root");
+    const key = (el, prefix) => el && Object.getOwnPropertyNames(el).find(k => k.startsWith(prefix));
+    let fiber = root?.[key(root,"__reactContainer$")];
+    if (!fiber) {
+      const btn = document.querySelector("[data-composer-navigation-target=reasoning],button[aria-haspopup=menu]");
+      fiber = btn?.[key(btn,"__reactFiber$")];
+      for (let i=0; i<200 && fiber?.return; i++) fiber=fiber.return;
+    }
+    if (!fiber) {lookup="no-root";return null;}
+    lookup="root";
+    const stack=[fiber.stateNode?.current || fiber], seen=new Set(), nodes=new Set(), families=new Set();
+    function candidate(obj) {
+      if (!obj || typeof obj !== "object") return;
+      if (typeof obj.sendRequest === "function" && typeof obj.enqueueRequest === "function"
+          && typeof obj.requestPromises?.get === "function" && obj.hostId === "local") {
+        localReader=obj;
+      }
+    }
+    function family(map) {
+      if (!(map instanceof Map) || families.has(map)) return;
+      families.add(map); lookup="scope";
+      for (const members of map.values()) {
+        if (!(members instanceof Map)) continue;
+        const entry=members.get("local");
+        if (!entry) continue;
+        lookup="local";
+        try {
+          const raw=entry.value;
+          const value=typeof raw?.latest === "function" ? raw.latest() : raw;
+          candidate(value);
+          candidate(value?.requestClient);
+        } catch {}
+        if (localReader) return;
+      }
+    }
+    function scope(v,depth=0) {
+      if (localReader || depth>8 || !v || typeof v!=="object" || nodes.has(v)) return;
+      nodes.add(v);
+      try {
+        candidate(v);
+        candidate(v.requestClient);
+        family(v.familyBindings);
+        if (v.node) scope(v.node,depth+1);
+        if (v.scope) scope(v.scope,depth+1);
+        if (v.chain instanceof Map) for (const node of v.chain.values()) scope(node,depth+1);
+        if (v.familyBindings instanceof Map) {
+          scope(v.parent,depth+1);
+          if (v.retainedScopeEntries instanceof Map)
+            for (const group of v.retainedScopeEntries.values())
+              if (group instanceof Map) for (const child of group.values()) scope(child?.node,depth+1);
+        }
+      } catch {}
+    }
+    while(stack.length && seen.size<50000 && !localReader) {
+      const f=stack.pop();
+      if (!f || seen.has(f))continue;
+      seen.add(f);
+      scope(f.memoizedProps?.value); scope(f.memoizedProps?.scope); scope(f.memoizedProps?.requestClient);
+      let d=f.dependencies?.firstContext;
+      for(let n=0; d && n<40; n++,d=d.next)scope(d.memoizedValue);
+      let h=f.memoizedState;
+      for(let i=0;h && i<80;i++,h=h.next){
+        const v=h.memoizedState;
+        scope(v);scope(v?.current);
+        if(Array.isArray(v))for(const part of v.slice(0,4))scope(part);
+      }
+      if(f.child)stack.push(f.child);
+      if(f.sibling)stack.push(f.sibling);
+    }
+    if (localReader) lookup="bound";
+    return localReader;
+  }
+
   function getRequestClient() {
-    return window.__codexPlusModelRouting?.requestClient?.("local") || getManager()?.requestClient || null;
+    return window.__codexPlusModelRouting?.requestClient?.("local") || getManager()?.requestClient || localThreadReader();
   }
 
   function threadIdForElement(element) {
@@ -138,24 +226,40 @@
 
   function isQuotaError(error) {
     if (!error) return false;
-    const info = typeof error === "string" ? error : (error.codexErrorInfo || error.errorInfo || error.code || error.type || "");
-    if (/image_gen|pool_disabled/i.test([error.limitId, info, error.message, error.additionalDetails].join(" "))) return false;
-    if (info === "usageLimitExceeded") return true;
-    const text = [
-      typeof error === "string" ? error : "",
-      typeof info === "string" ? info : "",
-      typeof error.message === "string" ? error.message : "",
-      typeof error.additionalDetails === "string" ? error.additionalDetails : "",
-    ].join(" ");
-    if (/image_gen/i.test(text)) return false;
-    return QUOTA_ERROR_RE.test(text);
+    const text = typeof error === "string" ? error : JSON.stringify(error);
+    if (/image_gen|pool_disabled|subscription_disabled|work_policy_violation/i.test(text)) return false;
+    return QUOTA_ERROR_RE.test(text) || /\b429\s+Too Many Requests|(?:http_?status_?code|status_?code|status|code)["' ]*[:=]\s*["']?429\b/i.test(text);
+  }
+
+  function seconds(value) {
+    const n = Number(value);
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? n / 1000 : n;
+    return typeof value === "string" ? Date.parse(value) / 1000 || 0 : 0;
+  }
+
+  function turnEnd(turn) {
+    return seconds(turn.completedAt ?? turn.completed_at ?? turn.completedAtMs ?? turn.startedAt ?? turn.started_at);
+  }
+
+  function hasDraft(id) {
+    for (const [picker] of buttons) {
+      if (!picker.isConnected || keyForPicker(picker) !== id) continue;
+      const container = picker.closest("form,.composer,.ComposerLayoutFooter,[data-composer]") || picker.parentElement;
+      if (!container) continue;
+      for (const edit of container.querySelectorAll("textarea,[contenteditable=true]")) {
+        if (String(edit.value || edit.textContent || "").trim()) return true;
+      }
+      if (container.querySelector("input[type=file]")?.files?.length ||
+          container.querySelector("[data-attachment-id], [data-testid=attachment]")) return true;
+    }
+    return false;
   }
 
   function channelForModel(model, fallbackChannel = "") {
     const id = String(model || "");
     if (id.startsWith("cp-pool-")) return "subscription";
     if (id.startsWith("cp-")) return "external";
-    if (!id && (fallbackChannel === "subscription" || fallbackChannel === "official")) return fallbackChannel;
+    if (!id && ["external","official","subscription"].includes(fallbackChannel)) return fallbackChannel;
     return "official";
   }
 
@@ -169,7 +273,7 @@
       || window.__codexPlusModelRouting?.threadModel?.(threadId)
       || "",
     );
-    return channelForModel(model, fallbackChannel);
+    return channelForModel(model, channels.get(threadId) || fallbackChannel);
   }
 
   function isThreadObjectIdle(thread) {
@@ -201,6 +305,7 @@
       const res = await client.sendRequest("thread/read", { threadId, includeTurns }, { priority: "background", timeoutMs: 8000 });
       return res?.thread || res || null;
     } catch {
+      if (client === localReader) localReader=null;
       return null;
     }
   }
@@ -212,7 +317,7 @@
     if (live.turns?.length) return live;
     try {
       const res = await getRequestClient().sendRequest("thread/turns/list",
-        { threadId, limit: 1, sortDirection: "desc" }, { priority: "background", timeoutMs: 8000 });
+        { threadId, limit: 1, sortDirection: "desc", itemsView: "notLoaded" }, { priority: "background", timeoutMs: 8000 });
       if (Array.isArray(res?.data)) return { ...live, turns: res.data };
     } catch (error) {
       if (!/unknown method|method not found|unsupported|-32601/i.test(String(error?.message || error))) return null;
@@ -224,6 +329,7 @@
   function armWaiting(threadId, channel, source, threadRecord = null) {
     if (!threadId || !enabledThreads.has(threadId)) return;
     const turnId = threadRecord?.turns?.at(-1)?.id;
+    paused.delete(threadId);
     if (waitingThreads.has(threadId) || (turnId && handledTurns.get(threadId) === turnId)) return;
     const resolvedChannel = channelForThread(threadId, channel, threadRecord);
     if (resolvedChannel === "external") {
@@ -271,6 +377,7 @@
     }
     if (enabled) {
       enabledThreads.add(threadId);
+      resumeSince.set(threadId, Math.floor(Date.now()/1000));
     } else {
       enabledThreads.delete(threadId);
       chatStates.delete(threadId);
@@ -284,6 +391,7 @@
       }
       recentAutoDispatches.delete(threadId);
       waitingThreads.delete(threadId);
+      paused.delete(threadId);
       consecutiveFailures.delete(threadId);
     }
     refreshButtons();
@@ -303,6 +411,10 @@
     stateLoaded = true;
     try {
       const result = await core.invoke("/automation/auto-continue/get", {});
+      if (destroyed) return;
+      durable = !!result?.resumeSince;
+      for (const [id, since] of Object.entries(result?.resumeSince || {})) resumeSince.set(id, Number(since));
+      for (const [id, turn] of Object.entries(result?.claimed || {})) handledTurns.set(id, turn);
       const threads = result?.threads;
       if (threads && typeof threads === "object") {
         for (const [id, on] of Object.entries(threads)) {
@@ -316,6 +428,7 @@
       }
     } catch (error) {
       stateLoaded = false;
+      if (!destroyed) loadRetry = setTimeout(loadPersistedState, 5000);
       diagnostic("auto-continue-load-failed", { message: String(error?.message || error) });
     }
   }
@@ -333,6 +446,7 @@
         draftPicker = null;
         void setThreadEnabled(threadId, true);
       }
+      paused.delete(threadId);
       if (!inFlightDispatches.has(threadId)) {
         clearWaiting(threadId, "user-turn-started");
       }
@@ -351,7 +465,7 @@
       const turn = params.turn || {};
       const status = String(turn.status || "").toLowerCase();
       if (status === "failed" && isQuotaError(turn.error)) {
-        armWaiting(threadId, "", "turn-completed-failed");
+        armWaiting(threadId, "", "turn-completed-failed", {turns:[turn]});
       } else if (status === "completed" || status === "interrupted" || status === "cancelled") {
         clearWaiting(threadId, `turn-${status}`);
       }
@@ -360,13 +474,13 @@
 
   function bindManager() {
     const manager = getManager();
-    if (manager && manager !== subscribedManager) {
+    if (manager !== subscribedManager) {
       if (unsubscribeManager) {
         try { unsubscribeManager(); } catch {}
         unsubscribeManager = null;
       }
       subscribedManager = null;
-      const addCb = manager.events?.addNotificationCallback;
+      const addCb = manager?.events?.addNotificationCallback;
       if (typeof addCb === "function") {
         unsubscribeManager = addCb.call(
           manager.events,
@@ -389,26 +503,49 @@
     const manager = getManager();
     const client = getRequestClient();
     if (!manager && !client) return false;
-    if (manager && (!manager.getConversation?.(threadId) || !isThreadIdle(manager, threadId))) {
-      diagnostic("auto-continue-deferred-busy", { threadId });
+    const cached = manager?.getConversation?.(threadId);
+    if ((cached && !isThreadObjectIdle(cached)) || hasDraft(threadId)) {
+      lastCheck = "busy-or-draft";
       return false;
     }
-    if (!subscribedManager && client) {
-      const live = await readLatest(threadId);
-      if (!live || !isThreadObjectIdle(live) || live.canAcceptDirectInput === false) return false;
-      const last = live.turns?.at(-1);
-      if (!last || last.status !== "failed" || (pending.turnId && last.id !== pending.turnId)
-          || channelForThread(threadId, pending.channel, live) !== pending.channel) {
-        clearWaiting(threadId, "turn-or-channel-changed");
-        return false;
-      }
-      pending.turnId = last.id;
+    const live = client ? await readLatest(threadId) : cached;
+    if (!live || !isThreadObjectIdle(live) || live.canAcceptDirectInput === false) {
+      lastCheck = "deferred";
+      return false;
     }
-    if (destroyed || !enabledThreads.has(threadId) || waitingThreads.get(threadId) !== pending) return false;
+    const last = live.turns?.at(-1);
+    // Some old managers only issue a quota notification without a turn list.
+    if (!last && (client || pending.turnId || durable)) return false;
+    if ((last && (last.status !== "failed" || (pending.turnId && last.id !== pending.turnId)
+        || (!pending.turnId && !isQuotaError(last.error))))
+        || channelForThread(threadId, pending.channel, live) !== pending.channel) {
+      clearWaiting(threadId, "turn-or-channel-changed");
+      return false;
+    }
+    if (last) pending.turnId = last.id;
+    if (pending.turnId && handledTurns.get(threadId) === pending.turnId) {
+      clearWaiting(threadId, "already-sent");
+      return false;
+    }
+    if (durable && !pending.turnId) return false;
+    if (!(cached && typeof manager?.sendFollowUpMessage === "function") && typeof client?.sendRequest !== "function") return false;
+    if (destroyed || !enabledThreads.has(threadId) || waitingThreads.get(threadId) !== pending || hasDraft(threadId)) return false;
     inFlightDispatches.add(threadId);
-    recentAutoDispatches.set(threadId, Date.now());
+    let claimed = false;
     try {
-      if (typeof manager?.sendFollowUpMessage === "function") {
+      if (durable) {
+        const result = await core.invoke("/automation/auto-continue/claim", {threadId, turnId:pending.turnId});
+        if (!result?.claimed) { clearWaiting(threadId, "already-reserved"); return false; }
+        claimed = true;
+        handledTurns.set(threadId, pending.turnId);
+        if (destroyed || !enabledThreads.has(threadId) || waitingThreads.get(threadId) !== pending || hasDraft(threadId)
+            || !isThreadIdle(manager,threadId)) {
+          clearWaiting(threadId,"changed-after-reservation");
+          return false;
+        }
+      }
+      recentAutoDispatches.set(threadId, Date.now());
+      if (cached && typeof manager?.sendFollowUpMessage === "function") {
         await manager.sendFollowUpMessage(threadId, { prompt: CONTINUE_PROMPT });
       } else if (typeof client?.sendRequest === "function") {
         await client.sendRequest("turn/start", {
@@ -420,10 +557,17 @@
       }
       if (pending.turnId) handledTurns.set(threadId, pending.turnId);
       if (waitingThreads.get(threadId) === pending) waitingThreads.delete(threadId);
+      lastCheck = "sent"; sentCount++;
       diagnostic("auto-continue-sent", { threadId, transport: manager ? "manager" : "requestClient" });
       refreshButtons();
       return true;
     } catch (error) {
+      lastCheck = "send-unconfirmed";
+      if (claimed) {
+        paused.set(threadId,"发送结果未确认，为避免重复，已停止重发。请检查最后一轮。");
+        clearWaiting(threadId,"delivery-unknown");
+        return false;
+      }
       diagnostic("auto-continue-send-failed", { threadId, message: String(error?.message || error) });
       const entry = waitingThreads.get(threadId);
       if (entry) {
@@ -443,30 +587,54 @@
     const manager = getManager();
     const client = getRequestClient();
     for (const threadId of enabledThreads) {
-      if (inFlightDispatches.has(threadId)) continue;
-      if (threadId.startsWith("chat:") || waitingThreads.has(threadId)) continue;
-      const failure = failures[threadId];
-      const fresh = Number(failure?.at || 0) * 1000 > (recentAutoDispatches.get(threadId) || 0);
-      if (subscribedManager) {
-        if (fresh && isThreadIdle(manager, threadId)) {
-          const conv = manager.getConversation?.(threadId);
-          if (conv?.turns?.at(-1)?.status === "failed") armWaiting(threadId, failure.channel, "backend", conv);
-        }
-        continue;
-      }
-      if (!client) continue;
-      const live = await readLatest(threadId);
+      if (inFlightDispatches.has(threadId) || threadId.startsWith("chat:")) continue;
+      const was = waitingThreads.get(threadId);
+      const cached = manager?.getConversation?.(threadId);
+      if (cached && !isThreadObjectIdle(cached)) { lastCheck="busy"; continue; }
+      if (!client && !cached) { lastCheck="no-client-"+lookup; continue; }
+      // Manager notifications can be dropped on reload. Read the latest turn even
+      // when the manager has a listener, and never submit on a failed read.
+      const live = client ? await readLatest(threadId) : cached;
       if (destroyed) return;
-      if (!live || !isThreadObjectIdle(live)) continue;
+      if (!live || !isThreadObjectIdle(live)) { lastCheck="unreadable"; continue; }
+      if (!enabledThreads.has(threadId) || waitingThreads.get(threadId) !== was) continue;
       const last = live.turns?.at(-1);
-      if (last?.status !== "failed") {
-        if (last?.status === "completed") consecutiveFailures.delete(threadId);
+      if (!last) { lastCheck="no-turn"; continue; }
+      if (last.status !== "failed") {
+        if (was) clearWaiting(threadId, "latest-not-failed");
+        paused.delete(threadId);
+        if (last.status === "completed") consecutiveFailures.delete(threadId);
+        lastCheck="not-failed";
         continue;
       }
-      const matchesFailure = fresh && last.startedAt && Number(last.startedAt) <= failure.at
-        && (!last.completedAt || failure.at <= Number(last.completedAt) + 2);
-      if (isQuotaError(last.error) || (matchesFailure && !/image_gen|pool_disabled/i.test(JSON.stringify(last.error)))) {
-        armWaiting(threadId, failure?.channel, "latest-turn", live);
+      if (was?.turnId && was.turnId !== last.id) clearWaiting(threadId, "newer-failure");
+      const failure = failures[threadId];
+      const start = seconds(last.startedAt ?? last.started_at ?? last.startedAtMs);
+      const end = seconds(last.completedAt ?? last.completed_at ?? last.completedAtMs);
+      const matches = failure && start && failure.at >= start && (!end || failure.at <= end + 2)
+        && failure.at * 1000 > (recentAutoDispatches.get(threadId) || 0);
+      if (!isQuotaError(last.error) && (!matches || /image_gen|pool_disabled/i.test(JSON.stringify(last.error)))) {
+        clearWaiting(threadId, "unrelated-failure"); lastCheck="other-error"; continue;
+      }
+      if (handledTurns.get(threadId) && handledTurns.get(threadId) === last.id) {
+        clearWaiting(threadId, "reserved"); lastCheck="reserved"; continue;
+      }
+      const channel = channelForThread(threadId, matches ? failure.channel : "", live);
+      const current = waitingThreads.get(threadId);
+      if (current && current.channel !== channel) clearWaiting(threadId, "channel-updated");
+      if (!waitingThreads.has(threadId)) {
+        const since = resumeSince.get(threadId) || 0;
+        if (durable && (!last.id || !since || (turnEnd(last) || (matches && failure.at) || 0) < since)) {
+          paused.set(threadId,"此回合早于修复或缺少时间标记。请手动继续一次，后续限额中断将自动检测。");
+          lastCheck="prior-failure"; continue;
+        }
+        armWaiting(threadId,channel,"latest-turn",live);
+      }
+      const pending = waitingThreads.get(threadId);
+      if (pending) {
+        pending.turnId = last.id;
+        if (matches && failure.retryAt) pending.retryAfter = seconds(failure.retryAt)*1000;
+        lastCheck="waiting-"+pending.channel;
       }
     }
   }
@@ -492,6 +660,8 @@
       const failures = status.threadFailures && typeof status.threadFailures === "object"
         ? status.threadFailures
         : {};
+      channels.clear();
+      for (const [id, channel] of Object.entries(status.channels || {})) channels.set(id,channel);
       await inspectEnabledThreadsViaClient(failures);
 
       const now = Date.now();
@@ -502,7 +672,7 @@
           continue;
         }
         const resetBumped = resetVer > entry.lastResetVersion;
-        if (!resetBumped && now < entry.nextCheckAt) continue;
+        if (now < (entry.retryAfter || 0) || (!resetBumped && now < entry.nextCheckAt)) continue;
         if (entry.channel === "subscription") {
           if (status.poolReady === true) readyIds.push(threadId);
         } else if (entry.channel === "official") {
@@ -518,6 +688,7 @@
         await dispatchContinue(readyIds[i]);
       }
     } catch (error) {
+      lastCheck="poll-failed";
       diagnostic("auto-continue-poll-failed", { message: String(error?.message || error) });
     } finally {
       polling = false;
@@ -702,12 +873,13 @@
     button.setAttribute("data-active", active ? "true" : "false");
     button.setAttribute("data-waiting", waiting ? "true" : "false");
     button.setAttribute("aria-pressed", active ? "true" : "false");
-    const label = waiting ? "待续跑" : "自动继续";
-    const title = waiting
+    const notice = active && paused.get(threadId);
+    const label = notice ? "待确认" : waiting ? "待续跑" : "自动继续";
+    const title = notice || (waiting
       ? "当前任务因额度不足中断，额度恢复后将自动发送继续"
       : active
         ? "已开启：当前任务若因额度不足中断，额度恢复后自动发送继续"
-        : "开启后：当前任务若因额度不足中断，额度恢复后自动发送继续";
+        : "开启后，当前任务若因额度不足中断，额度恢复后自动发送继续");
     const hint = chat ? title + "（仅当前可见聊天，需检测到生成中断和限额解除，草稿或附件会取消续跑）" : title;
     if (button.title !== hint) button.title = hint;
     if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
@@ -822,7 +994,7 @@
       diagnostics,
     },
     health: () => ({
-      installed: !destroyed,
+      installed: !destroyed, version:VERSION, lastCheck, sentCount,
       managerBound: !!subscribedManager,
       clientBound: !!getRequestClient(),
       enabledCount: enabledThreads.size,
@@ -831,6 +1003,7 @@
     }),
     destroy() {
       destroyed = true;
+      if (loadRetry) clearTimeout(loadRetry);
       if (scanTimer) clearTimeout(scanTimer);
       if (chatTimer) clearInterval(chatTimer);
       if (observer) { observer.disconnect(); observer = null; }
