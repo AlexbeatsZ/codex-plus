@@ -383,3 +383,164 @@ async fn priority_exit_demotes_to_auto_while_preserving_orthogonal_temporary_joi
     assert!(!end.account_order.contains(&c));
     assert!(!end.account_temporary.contains_key(&c));
 }
+
+mod cache_tests {
+    use super::*;
+    use crate::subscription::cache::{Request, TURN_STATE};
+
+    fn uid() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    fn body(thread: &str, turn: &str, parent: Option<&str>) -> Value {
+        let mut value = json!({"model":"gpt-test","stream":true,"input":[{"type":"message","id":uid(),"role":"user","content":"private-text"}],
+            "instructions":"private-instructions","tools":[{"name":"exec"}],
+            "prompt_cache_key":"private-key","client_metadata":{"thread_id":thread,"turn_id":turn}});
+        if let Some(parent) = parent {
+            value["client_metadata"]["x-openai-subagent"] = json!("collab_spawn");
+            value["client_metadata"]["x-codex-parent-thread-id"] = json!(parent);
+        }
+        value
+    }
+
+    async fn run(f: &Fixture, body: &Value) -> String {
+        let mut headers = HeaderMap::new();
+        headers.insert("session-id", "shared-session".parse().unwrap());
+        headers.insert(TURN_STATE, "untrusted".parse().unwrap());
+        let response = f.api.responses(headers, body.clone(), false).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key(TURN_STATE));
+        let account = response.headers()["x-codex-plus-account-record"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        account
+    }
+
+    #[tokio::test]
+    async fn parent_is_only_a_preference_for_new_spawned_threads() {
+        let mut f = fixture().await;
+        let parent = uid();
+        let child = body(&uid(), &uid(), Some(&parent));
+        let parent_key = format!("thread-id:{parent}");
+        f.api.bind_session(Some(&parent_key), &f.ids[1]);
+        f.config.account_priority = vec![f.ids[2].clone()];
+        f.config.save(&f.api.paths).unwrap();
+        assert_eq!(run(&f, &child).await, f.ids[1]);
+        f.api.bind_session(Some(&parent_key), &f.ids[0]);
+        assert_eq!(run(&f, &child).await, f.ids[1]);
+        let mut other = body(&uid(), &uid(), Some(&parent));
+        other["client_metadata"]["x-openai-subagent"] = json!("review");
+        assert_eq!(run(&f, &other).await, f.ids[2]);
+        f.api
+            .quota
+            .observe_event(&f.ids[0], Some(usage(100., 20., 1)));
+        assert_eq!(
+            run(&f, &body(&uid(), &uid(), Some(&parent))).await,
+            f.ids[2]
+        );
+        assert_eq!(
+            f.api.bound_account(Some(&parent_key)),
+            Some(f.ids[0].clone())
+        );
+        f.config.force_priority = true;
+        f.config.save(&f.api.paths).unwrap();
+        assert_eq!(run(&f, &child).await, f.ids[2]);
+    }
+
+    #[tokio::test]
+    async fn turn_state_stays_on_the_original_account_thread_and_turn() {
+        let f = fixture().await;
+        f.server.reset().await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)
+            .insert_header(TURN_STATE,"private-state")
+            .set_body_string("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2000,\"input_tokens_details\":{\"cached_tokens\":1600}}}}\n\n"))
+            .mount(&f.server).await;
+        let (parent, turn) = (uid(), uid());
+        let first = body(&parent, &turn, None);
+        let mut child = body(&uid(), &turn, Some(&parent));
+        child["tools"] = json!([]);
+        run(&f, &first).await;
+        run(&f, &first).await;
+        run(&f, &child).await;
+        f.api
+            .cool(&f.ids[0], "*", CoolReason::Quota, unix_now() + 60);
+        assert_eq!(run(&f, &first).await, f.ids[1]);
+        run(&f, &first).await;
+        run(&f, &body(&parent, &uid(), None)).await;
+        let requests = f.server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 6);
+        for (i, request) in requests.iter().enumerate() {
+            assert_eq!(
+                request.headers.get(TURN_STATE).map(|h| h.to_str().unwrap()),
+                matches!(i, 1 | 4).then_some("private-state")
+            );
+        }
+        let sent: Value = serde_json::from_slice(&requests[2].body).unwrap();
+        for name in ["tools", "instructions", "prompt_cache_key", "input"] {
+            assert_eq!(sent[name], child[name]);
+        }
+        let log = std::fs::read_to_string(f.api.paths.log_path()).unwrap();
+        assert!(!log.contains("private-"));
+        assert!(log.contains("\"uncachedTokens\":400"));
+        assert!(log.contains("\"commonInputItems\":1"));
+        assert!(log.contains("\"sameToolSet\":false"));
+    }
+
+    #[tokio::test]
+    async fn waiting_child_rechecks_the_pool_before_any_upstream_work() {
+        let mut f = fixture().await;
+        let parent = uid();
+        let b = body(&uid(), &uid(), Some(&parent));
+        let sibling = body(&uid(), &uid(), Some(&parent));
+        let mut leader = Request::new(&f.api, &HeaderMap::new(), &b);
+        leader.stagger(&f.api.cache, &b).await;
+        let mut waiting = Box::pin(f.api.responses(HeaderMap::new(), sibling, false));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        f.config.enabled = false;
+        f.config.save(&f.api.paths).unwrap();
+        drop(leader);
+        let response = waiting.await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(f.server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn siblings_wait_together_and_release_on_first_output_or_cancellation() {
+        let f = fixture().await;
+        let parent = uid();
+        let b = body(&uid(), &uid(), Some(&parent));
+        let sibling = body(&uid(), &uid(), Some(&parent));
+        let headers = HeaderMap::new();
+        for cancel in [false, true] {
+            let mut leader = Request::new(&f.api, &headers, &b);
+            leader.stagger(&f.api.cache, &b).await;
+            let mut a = Request::new(&f.api, &headers, &sibling);
+            let mut c = Request::new(&f.api, &headers, &body(&uid(), &uid(), Some(&parent)));
+            let mut different = b.clone();
+            different["tools"] = json!([]);
+            let mut independent = Request::new(&f.api, &headers, &different);
+            independent.stagger(&f.api.cache, &different).await;
+            assert_eq!(independent.wait_ms, None);
+            let mut waiting = Box::pin(async {
+                tokio::join!(
+                    a.stagger(&f.api.cache, &sibling),
+                    c.stagger(&f.api.cache, &sibling)
+                )
+            });
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            if cancel {
+                drop(leader)
+            } else {
+                leader.accepted(&f.api, &f.ids[0], None, &b);
+            }
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .unwrap();
+            assert!(a.wait_ms.is_some() && c.wait_ms.is_some());
+        }
+    }
+}

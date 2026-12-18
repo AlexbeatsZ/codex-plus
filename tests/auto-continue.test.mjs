@@ -503,3 +503,143 @@ test("paged latest turn prevents stale, unreadable and duplicate auto-dispatch",
     assert.equal(fullReads, 0);
   } finally { ctrl.destroy(); window.close(); }
 });
+
+const failureId = "12345678-4444-4444-8444-555555555555";
+const limited = {id:"turn-quota", status:"failed", startedAt:1700000000, completedAt:1700000040,
+  error:{message:"exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
+  codex_error_info:{response_too_many_failed_attempts:{http_status_code:429}}}};
+test("recovers a 429 failure after event loss with manager bound, without a reset card", async()=>{
+  let ready=false;
+  const f=createFixture({threadId:failureId,initialEnabled:{[failureId]:true},
+    conversation:{latestModel:"cp-pool-test",status:"idle",turns:[limited]},
+    statusHandler:()=>({status:"ok",poolReady:ready,officialReady:false,threadFailures:{}})});
+  try{
+    await flush();
+    const w=f.ctrl.state.waitingThreads.get(failureId);
+    assert.equal(w?.channel,"subscription");
+    w.nextCheckAt=0;
+    await f.ctrl.pollOnce();
+    assert.equal(f.sent.length,0);
+    ready=true;
+    await f.ctrl.pollOnce(); await f.ctrl.pollOnce();
+    assert.equal(f.sent.length,1);
+  }finally{f.close()}
+});
+test("structured 429 without text must wait, a manual turn cancels the pending retry", async()=>{
+  const err={codexErrorInfo:{responseTooManyFailedAttempts:{httpStatusCode:429}}};
+  const f=createFixture({threadId:failureId,initialEnabled:{[failureId]:true},conversation:{latestModel:"cp-pool-test",status:"idle",turns:[{...limited,error:err}]},
+    statusHandler:()=>({status:"ok",poolReady:true,threadFailures:{}})});
+  try{
+    await flush();
+    const w=f.ctrl.state.waitingThreads.get(failureId);
+    assert.equal(w?.turnId,limited.id); w.nextCheckAt=0;
+    f.conversations.get(failureId).turns.push({id:"manual",status:"completed"});
+    await f.ctrl.pollOnce();
+    assert.equal(f.sent.length,0);
+    assert.equal(f.ctrl.state.waitingThreads.size,0);
+  }finally{f.close()}
+});
+
+test("migration leaves pre-upgrade work paused, a new pool turn survives reload and cannot double-send", async()=>{
+  const id=failureId;
+  const dom=new JSDOM('<body><div class="composer"><textarea></textarea><button aria-haspopup="menu">GPT-6.3 Astra</button></div></body>',
+    {runScripts:"dangerously",url:"http://localhost/threads/"+id});
+  const w=dom.window;
+  let turn=limited, ready=false, deliveries=0, claims=0, busy=false;
+  const claimed={};
+  const client={async sendRequest(method,params){
+    if(method==="thread/read")return {thread:{id,status:busy?"active":"idle",turns:[]}};
+    if(method==="thread/turns/list")return {data:[turn]};
+    if(method==="turn/start"){deliveries++;return {}}
+    throw Error(method)
+  }};
+  w.__codexPlusModelRouting={requestClient:()=>client, conversationManager:()=>manager};
+  const manager={events:{addNotificationCallback(){return ()=>{}}},getConversation:()=>null};
+  w.codexPlusInvoke=async(path,p)=>{
+    if(path.endsWith("/get"))return {status:"ok",threads:{[id]:true},resumeSince:{[id]:limited.completedAt+60},claimed:{...claimed}};
+    if(path.endsWith("/claim")){
+      assert.equal(p.threadId,id);
+      assert.equal(p.turnId,"new");
+      assert.ok(!claimed[id]); claims++;claimed[id]=p.turnId;return {status:"ok",claimed:true};
+    }
+    if(path==="/automation/status")return {status:"ok",channels:{[id]:"subscription"},poolReady:p.checkPool && ready,officialReady:false};
+    throw Error(path)
+  };
+  w.eval(coreScript);
+  const load=async()=>{w.__codexPlusAutoContinue?.destroy();delete w.__codexPlusAutoContinue;w.eval(script);await flush();return w.__codexPlusAutoContinue};
+  try{
+    const old=await load();assert.equal(old.health().lastCheck,"prior-failure");
+    assert.equal(old.state.waitingThreads.size,0);
+    turn={...limited,id:"new",completedAt:limited.completedAt+99};
+    await old.pollOnce();assert.equal(old.state.waitingThreads.get(id)?.channel,"subscription");
+    const ctrl=await load();assert.ok(ctrl.state.waitingThreads.get(id));
+    ctrl.state.waitingThreads.get(id).nextCheckAt=0;
+    await ctrl.pollOnce();assert.equal(deliveries,0);
+    ready=true;busy=true;await ctrl.pollOnce();assert.equal(claims,0);busy=false;
+    w.document.querySelector("textarea").value="unsent draft";await ctrl.pollOnce();assert.equal(claims,0);
+    w.document.querySelector("textarea").value="";
+    await Promise.all([ctrl.pollOnce(),ctrl.pollOnce()]);assert.equal(deliveries,1);
+    const again=await load();await again.pollOnce();assert.equal(claims,1);
+    assert.equal(again.state.waitingThreads.size,0);
+  }finally{w.__codexPlusAutoContinue?.destroy();w.close()}
+});
+
+test("desktop local client in parent scope reads paged turns and sends once without a manager", async () => {
+  const dom = new JSDOM('<body><div id="root"></div></body>', {
+    runScripts: "dangerously", url: "app://-/index.html"
+  });
+  const w = dom.window;
+  const id = failureId;
+  let turn = limited, sends = 0, claims = 0;
+  const client = {
+    hostId: "local", requestPromises: new w.Map(), enqueueRequest() {},
+    async sendRequest(method, p) {
+      assert.equal(p.threadId, id);
+      if (method === "thread/read") return {thread: {id, status: "idle", turns: []}};
+      if (method === "thread/turns/list") {
+        assert.equal(p.itemsView, "notLoaded");
+        return {data: [turn]};
+      }
+      if (method === "turn/start") {
+        sends++;
+        throw Error("simulated lost acknowledgement");
+      }
+      throw Error(method);
+    }
+  };
+  const local = {value: {latest: () => ({requestClient: client})}};
+  const familyBindings = new w.Map([[{}, new w.Map([["local", local]])]]);
+  const node = {familyBindings: new w.Map(), parent: {familyBindings}};
+  w.document.getElementById("root").__reactContainer$test = {
+    dependencies: {firstContext: {memoizedValue: {node}}}
+  };
+  w.codexPlusInvoke = async (path, p) => {
+    if (path.endsWith("/get")) return {status: "ok", threads: {[id]: true},
+      resumeSince: {[id]: limited.completedAt + 1}, claimed: {}};
+    if (path.endsWith("/claim")) {
+      claims++;
+      assert.equal(p.turnId, "later");
+      return {status: "ok", claimed: true};
+    }
+    if (path === "/automation/status") return {status: "ok", channels: {[id]: "subscription"}, poolReady: true};
+    throw Error(path);
+  };
+  w.eval(coreScript);
+  w.eval(script);
+  const ctrl = w.__codexPlusAutoContinue;
+  try {
+    await flush();
+    assert.equal(ctrl.health().clientBound, true);
+    assert.equal(ctrl.health().lastCheck, "prior-failure");
+    assert.equal(ctrl.state.waitingThreads.size, 0);
+    turn = {...limited, id: "later", completedAt: limited.completedAt + 120};
+    await ctrl.pollOnce();
+    assert.equal(ctrl.state.waitingThreads.get(id)?.channel, "subscription");
+    ctrl.state.waitingThreads.get(id).nextCheckAt = 0;
+    await ctrl.pollOnce();
+    assert.equal(ctrl.health().lastCheck, "send-unconfirmed");
+    await ctrl.pollOnce();
+    assert.equal(sends, 1);
+    assert.equal(claims, 1);
+  } finally { ctrl.destroy(); w.close(); }
+});

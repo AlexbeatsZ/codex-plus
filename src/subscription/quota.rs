@@ -50,6 +50,7 @@ pub(super) struct QuotaTracker {
 struct Observation {
     // Distinguish a concurrent update from the age of the complete snapshot.
     updated_at: Instant,
+    observed_unix: Option<u64>,
     usage: Option<Usage>,
     at: Instant,
 }
@@ -428,6 +429,7 @@ impl QuotaTracker {
             // Keep the high-water mark for delayed events, but require a fresh GET.
             entry.at = Instant::now() - CACHE_TTL;
             entry.updated_at = Instant::now();
+            entry.observed_unix = None;
         }
     }
 
@@ -551,6 +553,7 @@ impl QuotaTracker {
                 usage,
                 at: now,
                 updated_at: now,
+                observed_unix: Some(unix_now()),
             },
         );
     }
@@ -586,6 +589,7 @@ impl QuotaTracker {
             Some(Usage {
                 plan_type: None,
                 credits: None,
+                show_unified_usage_in_settings: None,
                 rate_limit_reset_credits: None,
                 rate_limit: Some(RateLimit {
                     allowed: None,
@@ -683,13 +687,85 @@ impl QuotaTracker {
                 usage: Some(usage),
                 at,
                 updated_at: now,
+                observed_unix: Some(unix_now()),
             },
         );
         Some(result)
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DisplayQuota {
+    label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<u64>,
+    windows: Vec<DisplayWindow>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DisplayWindow {
+    name: String,
+    remaining: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resets_at: Option<i64>,
+}
+
 impl SubscriptionApi {
+    /// Read the process's last observations without performing an account
+    /// refresh. Never expose identifiers, plan metadata or raw usage here.
+    pub(crate) fn display_quotas(&self) -> Vec<DisplayQuota> {
+        let mut ids = self.paths.saved_record_ids();
+        let order: HashMap<_, _> = SubscriptionConfig::load(&self.paths)
+            .unwrap_or_default()
+            .account_order
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        ids.sort_unstable();
+        ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+        let now = unix_now() as i64;
+        let cache = self.quota.observations.lock().unwrap();
+        ids.iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let entry = cache.get(id);
+                let updated_at = entry.and_then(|e| e.observed_unix).map(|t| t * 1000);
+                let windows: Vec<_> = entry
+                    .filter(|_| updated_at.is_some())
+                    .and_then(|e| e.usage.as_ref())
+                    .into_iter()
+                    .flat_map(windows)
+                    .enumerate()
+                    .filter_map(|(i, window)| {
+                        if window.reset_at.is_some_and(|reset| reset <= now) {
+                            return None;
+                        }
+                        let name = match window.limit_window_seconds {
+                            Some(604800) => "每周".into(),
+                            Some(s) if s > 0 && s % 86400 == 0 => format!("{} 天", s / 86400),
+                            Some(s) if s > 0 && s % 3600 == 0 => format!("{} 小时", s / 3600),
+                            Some(s) if s > 0 && s % 60 == 0 => format!("{} 分钟", s / 60),
+                            _ => format!("窗口 {}", i + 1),
+                        };
+                        Some(DisplayWindow {
+                            name,
+                            remaining: remaining(window)?,
+                            resets_at: window.reset_at.and_then(|t| t.checked_mul(1000)),
+                        })
+                    })
+                    .collect();
+                DisplayQuota {
+                    label: format!("订阅账号 {}", index + 1),
+                    updated_at: updated_at.filter(|_| !windows.is_empty()),
+                    windows,
+                }
+            })
+            .collect()
+    }
+
     fn save_temporary_ledger(
         &self,
         temporary: &HashMap<String, TemporaryProgress>,
@@ -1376,6 +1452,7 @@ pub(super) fn usage_event(value: &Value) -> Option<Usage> {
     Some(Usage {
         plan_type: None,
         credits: None,
+        show_unified_usage_in_settings: None,
         rate_limit_reset_credits: None,
         rate_limit: Some(RateLimit {
             allowed: None,

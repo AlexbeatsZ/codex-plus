@@ -26,6 +26,7 @@ pub const AUTO_REVIEW_MODEL: &str = "codex-auto-review";
 mod config;
 pub use config::SubscriptionConfig;
 mod activation;
+mod cache;
 mod quota;
 mod scheduling;
 
@@ -52,6 +53,7 @@ pub struct SubscriptionApi {
     activity: Arc<Mutex<activation::Activity>>,
     foreground: Arc<tokio::sync::Notify>,
     usage_observed: Arc<tokio::sync::Notify>,
+    cache: Arc<cache::Cache>,
     affinity: Arc<Mutex<HashMap<String, scheduling::Binding>>>,
 }
 
@@ -117,6 +119,7 @@ impl SubscriptionApi {
             activity: Arc::default(),
             foreground: Arc::default(),
             usage_observed: Arc::default(),
+            cache: Arc::default(),
             affinity: Arc::new(Mutex::new(affinity)),
         }
     }
@@ -146,63 +149,73 @@ impl SubscriptionApi {
         if !config.enabled || config.account_order.is_empty() {
             return false;
         }
-        let now = unix_now() as i64;
-        for id in &config.account_order {
-            if self.is_rejected_current(id) {
-                continue;
+        let mut ids = config.account_order.iter();
+        let mut reads = futures_util::stream::FuturesUnordered::new();
+        for id in ids.by_ref().take(3) {
+            reads.push(self.available_for_continue(&config, id));
+        }
+        while let Some(ready) = reads.next().await {
+            if ready {
+                return true;
             }
-            let non_quota_cooling = {
-                let states = self.state.lock().unwrap();
-                states.iter().any(|((record_id, _), state)| {
-                    record_id == id
-                        && state.retry_at > unix_now()
-                        && state.reason != CoolReason::Quota
-                })
-            };
-            if non_quota_cooling {
-                continue;
+            if let Some(id) = ids.next() {
+                reads.push(self.available_for_continue(&config, id));
             }
-            let quota_cooling = {
-                let states = self.state.lock().unwrap();
-                states.iter().any(|((record_id, _), state)| {
-                    record_id == id
-                        && state.retry_at > unix_now()
-                        && state.reason == CoolReason::Quota
-                })
-            };
-            let usage = match self.quota.latest_unexpired_usage(id) {
-                Some(u) if !quota_cooling => Some(u),
-                _ => self.fetch_usage(id).await.ok(),
-            };
-            let Some(usage) = usage else {
-                continue;
-            };
-            if !crate::automation::is_usage_available(&usage, now) {
-                continue;
-            }
-            let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
-            let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
-            if let Some(temp) = temporary
-                && self.check_temporary_time_only(id, temp).is_some()
-            {
-                continue;
-            }
-            if reserve.is_some() || temporary.is_some() {
-                if self.evaluate_policies(id, &usage, reserve, temporary, None)
-                    != quota::ReserveStatus::Ready
-                {
-                    continue;
-                }
-            }
-            if let Some(reserve) = reserve
-                && quota::near_reserve(&usage, reserve)
-                && self.is_foreground_busy(id)
-            {
-                continue;
-            }
-            return true;
         }
         false
+    }
+
+    async fn available_for_continue(&self, config: &SubscriptionConfig, id: &str) -> bool {
+        let now = unix_now() as i64;
+        if self.is_rejected_current(id) {
+            return false;
+        }
+        let non_quota_cooling = {
+            let states = self.state.lock().unwrap();
+            states.iter().any(|((record_id, _), state)| {
+                record_id == id && state.retry_at > unix_now() && state.reason != CoolReason::Quota
+            })
+        };
+        if non_quota_cooling {
+            return false;
+        }
+        let quota_cooling = {
+            let states = self.state.lock().unwrap();
+            states.iter().any(|((record_id, _), state)| {
+                record_id == id && state.retry_at > unix_now() && state.reason == CoolReason::Quota
+            })
+        };
+        let usage = match self.quota.latest_unexpired_usage(id) {
+            Some(u) if !quota_cooling => Some(u),
+            _ => self.fetch_usage(id).await.ok(),
+        };
+        let Some(usage) = usage else {
+            return false;
+        };
+        if !crate::automation::is_usage_available(&usage, now) {
+            return false;
+        }
+        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
+        let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
+        if let Some(temp) = temporary
+            && self.check_temporary_time_only(id, temp).is_some()
+        {
+            return false;
+        }
+        if reserve.is_some() || temporary.is_some() {
+            if self.evaluate_policies(id, &usage, reserve, temporary, None)
+                != quota::ReserveStatus::Ready
+            {
+                return false;
+            }
+        }
+        if let Some(reserve) = reserve
+            && quota::near_reserve(&usage, reserve)
+            && self.is_foreground_busy(id)
+        {
+            return false;
+        }
+        true
     }
 
     pub fn view(&self) -> anyhow::Result<Value> {
@@ -429,7 +442,7 @@ impl SubscriptionApi {
             if let Some(headers) = headers {
                 // Codex uses hyphenated HTTP headers for prompt-cache affinity.
                 // Underscored names are JSON metadata fields, not these headers.
-                for name in ["session-id", "thread-id"] {
+                for name in ["session-id", "thread-id", cache::TURN_STATE] {
                     if let Some(value) = headers.get(name) {
                         request = request.header(name, value);
                     }
@@ -615,6 +628,32 @@ impl SubscriptionApi {
                 "Codex 账户池需要 stream=true",
             );
         }
+        // Wait before acquiring any quota reservation. A sibling may have consumed
+        // the remaining allowance or the user may have edited the pool meanwhile.
+        let mut request = cache::Request::new(self, &headers, &body);
+        request.stagger(&self.cache, &body).await;
+        let config = if request.wait_ms.is_some() {
+            match SubscriptionConfig::load(&self.paths) {
+                Ok(current)
+                    if current.enabled
+                        && current
+                            .models
+                            .iter()
+                            .any(|m| m.visible && m.model_id == model) =>
+                {
+                    current
+                }
+                _ => {
+                    return error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "pool_disabled",
+                        "账户池或所选模型已停用",
+                    );
+                }
+            }
+        } else {
+            config
+        };
         let client = match config.client() {
             Ok(c) => c,
             Err(_) => {
@@ -630,7 +669,7 @@ impl SubscriptionApi {
         let mut busy = false;
         let quota_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         let (scheduled, mut reserved, mut unknown) = self
-            .scheduled_accounts(&config, &model, &headers, &client)
+            .scheduled_accounts(&config, &model, &request, &client)
             .await;
         // Scheduling may complete an exit policy. Do not reuse that stale policy.
         let config = match SubscriptionConfig::load(&self.paths) {
@@ -643,7 +682,6 @@ impl SubscriptionApi {
                 );
             }
         };
-        let session_key = scheduling::session_key(&headers);
         let mut quota_budget =
             quota_deadline.saturating_duration_since(tokio::time::Instant::now());
         for id in &scheduled {
@@ -716,8 +754,9 @@ impl SubscriptionApi {
                 }
             };
             tried += 1;
+            let upstream_headers = request.headers(&self.cache, id, &headers);
             let response = match self
-                .authenticated_request(id, &client, &endpoint, Some(&body), Some(&headers))
+                .authenticated_request(id, &client, &endpoint, Some(&body), Some(&upstream_headers))
                 .await
             {
                 Ok(Some(response)) => response,
@@ -731,6 +770,7 @@ impl SubscriptionApi {
                 }
             };
             let status = response.status();
+            let turn_state = response.headers().get(cache::TURN_STATE).cloned();
             self.observe_headers_and_temporary(id, response.headers());
             let retry_after = response
                 .headers()
@@ -779,7 +819,7 @@ impl SubscriptionApi {
                     mut tail,
                     mut guard,
                 }) => {
-                    self.bind_session(session_key.as_deref(), id);
+                    self.bind_session(request.key.as_deref(), id);
                     for update in guard.quota_updates.drain(..) {
                         self.observe_event_and_temporary(id, Some(update));
                     }
@@ -788,26 +828,42 @@ impl SubscriptionApi {
                     {
                         self.cool(id, &model, reason, until);
                     }
+                    request.accepted(self, id, turn_state, &body);
+                    let child_sample = request.child_sample;
                     let router = self.clone();
                     let record_id = id.clone();
                     let model = model.clone();
                     let stream = async_stream::stream! {
                         let _activity = activity;
+                        if let Some(sample) = child_sample { guard.log_cache_usage(&router.paths, sample); }
                         yield Ok::<Bytes, std::io::Error>(Bytes::from(prefix));
+                        let mut reason = "eof";
                         while !guard.terminal {
                             match tokio::time::timeout(IDLE_TIMEOUT, tail.next()).await {
                                 Ok(Some(Ok(bytes))) => {
                                     guard.push(&bytes);
+                                    if let Some(sample) = child_sample { guard.log_cache_usage(&router.paths, sample); }
                                     for update in guard.quota_updates.drain(..) { router.observe_event_and_temporary(&record_id, Some(update)); }
                                     if let Some(value) = &guard.failure {
                                         if let Some((reason, until)) = recoverable(value, retry_after) { router.cool(&record_id,&model,reason,until); }
                                     }
                                     yield Ok(bytes);
                                 }
-                                _ => break,
+                                Ok(None) => break,
+                                Ok(Some(Err(_))) => { reason = "transport"; break; }
+                                Err(_) => { reason = "idle_timeout"; break; }
                             }
                         }
+                        let padding = guard.finish(reason == "eof");
+                        if !padding.is_empty() {
+                            yield Ok(Bytes::from_static(padding));
+                        }
                         if !guard.terminal {
+                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", json!({"reason":reason}));
+                            // Never delimit a pending JSON line on transport failure.
+                            if guard.buffer.is_empty() {
+                                yield Ok(Bytes::from_static(b"\n"));
+                            }
                             yield Ok(Bytes::from("event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"upstream_stream_error\",\"message\":\"账户池上游流中断；已输出内容不会自动重放\"}}}\n\n"));
                         }
                     };

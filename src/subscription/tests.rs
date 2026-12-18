@@ -705,6 +705,59 @@ async fn unknown_429_or_permission_errors_do_not_rotate_or_leak_body() {
     }
 }
 #[tokio::test]
+async fn terminal_line_is_framed_even_when_the_upstream_omits_the_blank_line() {
+    for ending in ["", "\n", "\r\n", "\r\n\r", "\n\n", "\r\n\r\n"] {
+        let f = fixture().await;
+        let body = event(json!({"type":"response.output_text.delta","delta":"正文"}))
+            + r#"data: {"type":"response.completed","response":{"status":"completed"}}"#
+            + ending;
+        mount(&f, "a", 200, body.clone()).await;
+        let (_, text) = send(&f).await;
+        assert!(text.starts_with(&body));
+        assert!(text.replace("\r\n", "\n").ends_with("\n\n"), "{text:?}");
+        assert!(!text.contains("response.failed"));
+        assert_eq!(text.matches("response.completed").count(), 1);
+    }
+}
+
+#[test]
+fn terminal_padding_handles_all_splits_and_never_completes_truncated_json() {
+    for kind in [
+        "response.completed",
+        "response.failed",
+        "response.incomplete",
+        "error",
+    ] {
+        let frame = event(json!({"type":kind})).replace('\n', "\r\n");
+        for split in 0..=frame.len() {
+            let mut guard = SseGuard::default();
+            let (left, right) = frame.as_bytes().split_at(split);
+            guard.push(left);
+            let mut sent = left.to_vec();
+            if !guard.terminal {
+                guard.push(right);
+                sent.extend_from_slice(right);
+            }
+            sent.extend_from_slice(guard.finish(true));
+            assert!(guard.terminal);
+            assert_eq!(
+                String::from_utf8(sent).unwrap().replace("\r\n", "\n"),
+                frame.replace("\r\n", "\n")
+            );
+        }
+    }
+    for (line, eof) in [
+        (r#"data: {"type":"response.completed""#, true),
+        (r#"data: {"type":"response.completed"}"#, false),
+    ] {
+        let mut guard = SseGuard::default();
+        guard.push(line.as_bytes());
+        assert!(guard.finish(eof).is_empty());
+        assert!(!guard.terminal);
+    }
+}
+
+#[tokio::test]
 async fn unfinished_stream_gets_explicit_failure_and_is_not_replayed() {
     let f = fixture().await;
     mount(
@@ -1356,4 +1409,324 @@ async fn manual_switch_waits_for_rotating_refresh_and_uses_renewed_credentials()
     let live: Value =
         serde_json::from_slice(&std::fs::read(f.router.paths.live_auth()).unwrap()).unwrap();
     assert_eq!(live["tokens"]["refresh_token"], "new-a");
+}
+
+#[tokio::test]
+async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    crate::native_gateway::archive_official(paths,&json!({"models":[{"slug":"gpt-test","context_window":8192,"tool_mode":"direct","support_verbosity":true,"supported_reasoning_levels":[{"effort":"high"}]}]})).unwrap();
+    mount(&f, "a", 200, success()).await;
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone()),
+    )
+    .await
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    assert_ne!(secret, broker.token());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1", broker.port());
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let mac = |side: &str| {
+        let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+        ring::hmac::sign(&k, format!("{side}:{nonce}").as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        client
+            .get(format!("{url}/models"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    AccountVault::new(paths.clone())
+        .import_auth(&auth("outside-pool", false))
+        .unwrap();
+    let now = unix_now();
+    f.router.quota.record(&f.ids[0], Some(serde_json::from_value(json!({"rate_limit":{
+        "primary_window":{"used_percent":12.5,"limit_window_seconds":18000,"reset_at":now+4000},
+        "secondary_window":{"used_percent":70,"limit_window_seconds":604800,"reset_at":now+7000}
+    }})).unwrap()));
+    f.router.quota.record(&f.ids[1], Some(serde_json::from_value(json!({"rate_limit":{
+        "primary_window":{"used_percent":12.5,"limit_window_seconds":18000,"reset_at":now-1},
+        "secondary_window":{"used_percent":101,"limit_window_seconds":604800,"reset_at":now+9000}
+    }})).unwrap()));
+    let list: Value = client
+        .get(format!("{url}/models"))
+        .bearer_auth(mac("client"))
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["proof"], mac("server"));
+    assert_eq!(list["imageInput"], true);
+    assert_eq!(list["functionTools"], true);
+    let stamp = list["quotas"][0]["updatedAt"].as_u64().unwrap();
+    assert!((now * 1000..=unix_now() * 1000).contains(&stamp));
+    assert_eq!(
+        list["quotas"],
+        json!([
+            {"label":"订阅账号 1","updatedAt":stamp,"windows":[
+                {"name":"5 小时","remaining":87.5,"resetsAt":(now+4000)*1000},
+                {"name":"每周","remaining":30.0,"resetsAt":(now+7000)*1000}]},
+            {"label":"订阅账号 2","windows":[]},
+            {"label":"订阅账号 3","windows":[]}
+        ])
+    );
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+    f.router.quota.clear();
+    assert_eq!(list["models"][0]["contextWindow"], 7782);
+    assert_eq!(list["models"][0]["id"], route_id("gpt-test"));
+    assert_eq!(list["models"][0]["verbosity"], true);
+    let turn = json!({"page":"a".repeat(64),"model":route_id("gpt-test"),"instructions":"study",
+        "input":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"next"}],"effort":"high","verbosity":"medium"});
+    let post = |t: &Value| {
+        client
+            .post(format!("{url}/responses"))
+            .bearer_auth(secret)
+            .json(t)
+    };
+    let mut bad = turn.clone();
+    bad["tools"] = json!([{"type":"shell"}]);
+    assert_eq!(post(&bad).send().await.unwrap().status(), 422);
+    bad = turn.clone();
+    bad["input"][1]["role"] = json!("developer");
+    assert_eq!(post(&bad).send().await.unwrap().status(), 400);
+    bad = turn.clone();
+    bad["model"] = json!("gpt-test");
+    assert_eq!(post(&bad).send().await.unwrap().status(), 404);
+    bad = turn.clone();
+    bad["input"][0]["content"] = json!("hello ".repeat(9000));
+    assert_eq!(post(&bad).send().await.unwrap().status(), 413);
+    assert_eq!(
+        client
+            .post(format!("{url}/responses"))
+            .bearer_auth(broker.token())
+            .json(&turn)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(upstream_requests(&f).await.is_empty());
+    let res = post(&turn)
+        .header("thread-id", "not-native")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("response.completed"));
+    let calls = upstream_requests(&f).await;
+    assert_eq!(calls.len(), 1);
+    let body: Value = serde_json::from_slice(&calls[0].body).unwrap();
+    assert_eq!(body["model"], "gpt-test");
+    assert_eq!(body["instructions"], "study");
+    assert_eq!(body["input"], turn["input"]);
+    assert_eq!(body["text"]["verbosity"], "medium");
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["store"], false);
+    assert!(body.get("tools").is_none());
+    let key = format!("shale-{}", "a".repeat(64));
+    assert!(
+        f.router
+            .affinity
+            .lock()
+            .unwrap()
+            .contains_key(&format!("session-id:{key}"))
+    );
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUFoFAAEiAN3UvgCaAAAAAElFTkSuQmCC";
+    for (index, invalid) in [
+        (0, "https://example.invalid/a.png"),
+        (1, png),
+        (0, "data:image/png;base64,ZmFrZQ=="),
+    ] {
+        let mut bad = turn.clone();
+        bad["input"][index]["images"] = json!([invalid]);
+        assert_eq!(post(&bad).send().await.unwrap().status(), 400);
+    }
+    let mut visual = turn.clone();
+    visual["input"][2]["images"] = json!([png]);
+    let res = post(&visual).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("response.completed"));
+    let calls = upstream_requests(&f).await;
+    let body: Value = serde_json::from_slice(&calls[1].body).unwrap();
+    assert_eq!(
+        body["input"][2]["content"],
+        json!([{"type":"input_text","text":"next"},{"type":"input_image","image_url":png}])
+    );
+    if let Some(script) = std::env::var_os("SHALE_TEST_CLIENT") {
+        let mut store = crate::providers::ProviderStore::default();
+        store.upsert(serde_json::from_value(json!({"name":"Study fixture","baseUrl":f.server.uri(),"apiKey":"external-only","protocol":"responses","enabled":true,"models":[{"modelId":"gpt-test","visible":true,"toolMode":"direct"}]})).unwrap()).unwrap();
+        store.save(paths).unwrap();
+        Mock::given(method("POST"))
+            .and(header("Authorization", "Bearer external-only"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(success()),
+            )
+            .mount(&f.server)
+            .await;
+        let result = tokio::process::Command::new("node")
+            .arg(script)
+            .arg(paths.state_dir.join("shale-endpoint.json"))
+            .status()
+            .await
+            .unwrap();
+        assert!(result.success());
+        let calls = upstream_requests(&f).await;
+        assert_eq!(calls.len(), 5);
+        let bodies: Vec<Value> = calls
+            .iter()
+            .skip(2)
+            .map(|r| serde_json::from_slice(&r.body).unwrap())
+            .collect();
+        for (i, b) in bodies.iter().enumerate() {
+            assert_eq!(b["input"].as_array().unwrap().len(), 1 + i * 2);
+            assert_eq!(b["input"][0]["content"][1]["image_url"], png);
+            if i > 0 {
+                assert!(b["input"][2]["content"].is_string());
+            }
+            assert!(b["instructions"].as_str().unwrap().contains("Shale"));
+            if let Some(tools) = b.get("tools") {
+                assert!(
+                    tools
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|t| t["type"] == "function")
+                );
+            }
+            assert!(b.get("previous_response_id").is_none());
+        }
+        assert_eq!(bodies[0]["reasoning"]["effort"], "high");
+        assert_eq!(bodies[0]["text"]["verbosity"], "medium");
+        assert!(bodies[0]["prompt_cache_key"].is_string());
+        assert_eq!(bodies[0]["prompt_cache_key"], bodies[1]["prompt_cache_key"]);
+        assert!(bodies[2].get("prompt_cache_key").is_none());
+    }
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    crate::native_gateway::archive_official(
+        paths,
+        &json!({"models":[{
+            "slug":"gpt-test","context_window":8192,"tool_mode":"direct"
+        }]}),
+    )
+    .unwrap();
+    let call =
+        json!({"type":"function_call","call_id":"fixture-id","name":"read_file","arguments":"{}"});
+    let usage =
+        json!({"input_tokens":480,"input_tokens_details":{"cached_tokens":128},"output_tokens":23});
+    let stream = event(json!({"type":"response.created","response":{"id":"fixture"}}))
+        + &event(json!({"type":"response.output_item.done","output_index":0,"item":call}))
+        + &event(
+            json!({"type":"response.completed","response":{"id":"fixture","status":"completed","output":[call],"usage":usage}}),
+        );
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let content = if body["input"].as_array().unwrap().len() == 1 {
+                stream.clone()
+            } else {
+                success()
+            };
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(content)
+        })
+        .mount(&f.server)
+        .await;
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone()),
+    )
+    .await
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1/responses", broker.port());
+    let post = |t: &Value| {
+        client
+            .post(&url)
+            .bearer_auth(manifest["secret"].as_str().unwrap())
+            .json(t)
+    };
+    let mut turn = json!({"page":"b".repeat(64),"model":route_id("gpt-test"),"instructions":"study",
+        "input":[{"role":"user","content":"question"}],
+        "tools":[{"type":"function","name":"read_file","description":"read note","parameters":{"type":"object","properties":{}},"strict":false}]});
+    let res = post(&turn).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    let text = res.text().await.unwrap();
+    assert!(
+        text.contains("response.output_item.done")
+            && text.contains("fixture-id")
+            && text.contains("response.completed")
+    );
+    assert!(!text.contains("response.output_text.delta"));
+    let completed = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("data:")?).ok())
+        .find(|e| e["type"] == "response.completed")
+        .unwrap();
+    assert_eq!(completed["response"]["usage"], usage);
+    let result = json!({"type":"function_call_output","call_id":"fixture-id","output":"example"});
+    for invalid in [
+        json!([call]),
+        json!([result]),
+        json!([call, result, result]),
+        json!([call, result, call, result]),
+        json!([{"type":"function_call","call_id":"fixture-id","name":"other","arguments":"{}"},result]),
+        json!([{"type":"reasoning","encrypted_content":"","summary":[]},call,result]),
+    ] {
+        turn["toolItems"] = invalid;
+        assert_eq!(post(&turn).send().await.unwrap().status(), 400);
+    }
+    turn["toolItems"] = json!([{"type":"item_reference","id":"remote"}]);
+    assert_eq!(post(&turn).send().await.unwrap().status(), 422);
+    turn["toolItems"] =
+        json!([{"type":"reasoning","encrypted_content":"fixture","summary":[]},call,result]);
+    let mut too_large = turn.clone();
+    too_large["toolItems"][2]["output"] = json!("token ".repeat(8000));
+    assert_eq!(post(&too_large).send().await.unwrap().status(), 413);
+    let res = post(&turn).send().await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert!(res.text().await.unwrap().contains("OK"));
+    let requests = upstream_requests(&f).await;
+    assert_eq!(requests.len(), 2);
+    for req in &requests {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(body["tools"], turn["tools"]);
+        assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(body["store"], false);
+        assert!(body.get("toolItems").is_none());
+    }
+    let body: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(
+        &body["input"].as_array().unwrap()[1..],
+        turn["toolItems"].as_array().unwrap()
+    );
+    broker.shutdown().await;
 }

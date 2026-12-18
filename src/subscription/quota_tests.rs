@@ -1351,3 +1351,26 @@ async fn pool_has_available_account_waits_while_near_reserve_account_is_busy() {
     drop(first);
     assert!(f.router.pool_has_available_account().await);
 }
+
+#[tokio::test]
+async fn slow_usage_does_not_hide_ready_account_for_auto_continue() {
+    let f = fixture().await;
+    Mock::given(method("GET"))
+        .and(path("/usage"))
+        .and(header("chatgpt-account-id", "a"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_delay(Duration::from_secs(5))
+                .set_body_json(usage(100.0, 100.0)),
+        )
+        .mount(&f.server)
+        .await;
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            f.router.pool_has_available_account()
+        )
+        .await
+        .expect("ready account should win without waiting for the stalled read")
+    );
+}

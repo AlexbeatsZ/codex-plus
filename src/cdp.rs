@@ -30,7 +30,7 @@ const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(45);
 const LIVENESS_INTERVAL: Duration = Duration::from_secs(5);
 /// 对端完全停止读取时 socket 写缓冲最终会写满，写入本身也必须有时限。
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-const HEARTBEAT_SCRIPT: &str = "(() => { const accounts = window.__codexPlusAccounts?.health?.(); if (!accounts?.ready || !accounts?.observerReady) window.__codexPlusAccounts?.install?.(); const routing = window.__codexPlusModelRouting; const models = routing?.health?.() || null; if (!models?.ready) routing?.install?.(); return {accounts,api:!!window.__codexPlusApi,models}; })()";
+const HEARTBEAT_SCRIPT: &str = "(() => { const accounts = window.__codexPlusAccounts?.health?.(); if (!accounts?.ready || !accounts?.observerReady) window.__codexPlusAccounts?.install?.(); const routing = window.__codexPlusModelRouting; const models = routing?.health?.() || null; if (!models?.ready) routing?.install?.(); return {accounts,api:!!window.__codexPlusApi,models,resume:window.__codexPlusAutoContinue?.health?.()}; })()";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -396,6 +396,7 @@ async fn run_target_session_with_tuning(
     let mut pending_heartbeat: Option<u64> = None;
     let mut heartbeat_deadline = Instant::now() + tuning.heartbeat_timeout;
     let mut routing_ready = false;
+    let mut prev_resume = Value::Null;
     loop {
         tokio::select! {
             next = socket.next() => {
@@ -407,6 +408,22 @@ async fn run_target_session_with_tuning(
                 // count as the heartbeat reply while none is in flight.
                 if pending_heartbeat.is_some() && value.get("id").and_then(Value::as_u64) == pending_heartbeat {
                     pending_heartbeat = None;
+                    if let Some(state) = value.pointer("/result/result/value/resume") {
+                        let stage = state["lastCheck"].as_str().unwrap_or_default();
+                        let safe = json!({
+                            "client":state["clientBound"].as_bool(),
+                            "manager":state["managerBound"].as_bool(),
+                            "enabled":state["enabledCount"].as_u64(),
+                            "waiting":state["waitingCount"].as_u64(),
+                            "sent":state["sentCount"].as_u64(),
+                            "version":state["version"].as_u64(),
+                            "stage":if stage.len()<32 && stage.bytes().all(|c| c.is_ascii_lowercase() || c==b'-') {stage} else {"unknown"}
+                        });
+                        if safe != prev_resume {
+                            crate::runtime::append_log(service.paths(), "continue.health", safe.clone());
+                            prev_resume = safe;
+                        }
+                    }
                     let models = value.pointer("/result/result/value/models");
                     let ready = models.and_then(|model| model.get("ready")).and_then(Value::as_bool) == Some(true);
                     if ready != routing_ready {
