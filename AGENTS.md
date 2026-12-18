@@ -8,7 +8,7 @@
 
 ## 版本与部署
 
-- 0.3.37 Mac base 的 Shale 模型目录声明 functionTools，允许 Shale 在工具轮传入函数声明及成对调用记录。工具执行与权限归 Shale。模型目录的 quotas 只列已保存账号的匿名本地快照，时间采用 Unix 毫秒。回归用 cargo test --locked shale_。本轮只构建独立签名发布包，未替换日用固定入口或重启。复用其他项目代码前须重新审查 docs/design/ 的适用条件。
+- 0.3.37 Mac base 的 Shale 模型目录声明 functionTools，允许 Shale 在工具轮传入函数声明及成对调用记录。工具执行与权限归 Shale。模型目录的 quotas 只列已保存账号的匿名本地快照，时间采用 Unix 毫秒。回归用 cargo test --locked shale_。Mac 固定入口已原位更新并验签，未重启现有进程。下次显式启动 codex-plus 才加载新版。复用其他项目代码前须重新审查 docs/design/ 的适用条件。
 
 - 0.3.36 Mac base 支持 Shale 学习请求中的图片。模型目录返回 imageInput，学习接口只允许用户消息附带 PNG、JPEG 或 WebP 数据，按请求限制 20 MiB。与 Shale 0.2.29 签名实包、模拟上游联调通过。旧进程需用户显式启动新版后才会切换。
 - 0.3.35 Mac base 逐账户显示共享额度提示。常规用量接口可能省略该字段，仅当前账户可用桌面端已加载、同席位的用量提示补充。显示信息不参与调度。复用其他项目代码时须重新审查 `docs/design/` 的适用条件。
