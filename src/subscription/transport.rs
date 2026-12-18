@@ -83,6 +83,7 @@ pub(super) enum Prepared {
 
 #[derive(Default)]
 pub(super) struct SseGuard {
+    token_counts: Option<(u64, u64)>,
     pub(super) buffer: Vec<u8>,
     pub(super) committed: bool,
     pub(super) terminal: bool,
@@ -90,6 +91,16 @@ pub(super) struct SseGuard {
     pub(super) quota_updates: Vec<crate::accounts::Usage>,
 }
 impl SseGuard {
+    pub(super) fn log_cache_usage(&mut self, paths: &AccountPaths, sample: u64) {
+        if let Some((input, cached)) = self.token_counts.take() {
+            crate::runtime::append_log(
+                paths,
+                "subscription.cache.child_usage",
+                json!({"sample":sample,"inputTokens":input,"cachedTokens":cached,"uncachedTokens":input.saturating_sub(cached)}),
+            );
+        }
+    }
+
     pub(super) fn push(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
         while let Some(end) = self.buffer.iter().position(|b| *b == b'\n') {
@@ -111,6 +122,11 @@ impl SseGuard {
                 self.failure = Some(value);
                 self.terminal = true;
             } else if matches!(kind, "response.completed" | "response.incomplete") {
+                let usage = &value["response"]["usage"];
+                self.token_counts = usage["input_tokens"]
+                    .as_u64()
+                    .zip(usage["input_tokens_details"]["cached_tokens"].as_u64())
+                    .filter(|(input, cached)| cached <= input);
                 self.terminal = true;
             } else if kind.starts_with("response.output_item.") || kind.ends_with(".delta") {
                 self.committed = true;

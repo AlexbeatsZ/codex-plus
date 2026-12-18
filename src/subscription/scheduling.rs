@@ -44,6 +44,15 @@ pub(super) fn weekly_score(usage: &Usage) -> Option<f64> {
 }
 
 impl SubscriptionApi {
+    pub(super) fn bound_account(&self, key: Option<&str>) -> Option<String> {
+        self.affinity
+            .lock()
+            .unwrap()
+            .get(key?)
+            .filter(|b| unix_now().saturating_sub(b.touched_at) < AFFINITY_TTL)
+            .map(|b| b.record_id.clone())
+    }
+
     pub(super) fn bind_session(&self, key: Option<&str>, id: &str) {
         let Some(key) = key else { return };
         let now = unix_now();
@@ -100,7 +109,7 @@ impl SubscriptionApi {
         &self,
         config: &SubscriptionConfig,
         model: &str,
-        headers: &HeaderMap,
+        request: &cache::Request,
         client: &reqwest::Client,
     ) -> (Vec<String>, usize, usize) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
@@ -183,15 +192,7 @@ impl SubscriptionApi {
         }
         let current = SubscriptionConfig::load(&self.paths).unwrap_or_else(|_| config.clone());
         candidates.retain(|(id, _, _)| current.account_order.contains(id));
-        let key = session_key(headers);
-        let bound = key.as_ref().and_then(|k| {
-            self.affinity
-                .lock()
-                .unwrap()
-                .get(k)
-                .filter(|b| unix_now().saturating_sub(b.touched_at) < AFFINITY_TTL)
-                .map(|b| b.record_id.clone())
-        });
+        let bound = request.preferred(self);
         candidates.sort_by(|a, b| {
             let priority = |id: &String| current.account_priority.iter().position(|p| p == id);
             let affinity = |id: &String| bound.as_ref() == Some(id);
