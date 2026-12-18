@@ -8,6 +8,8 @@
 
 ## 版本与部署
 
+- 用户要求自 2026-12-18 起每次 codex-plus 更新均全平台发布。Mac base、Windows ROG、Windows OMEN 使用相同基础版本，各自构建、发布 GitHub Release 并核对固定入口和 release.json。保留运行中的会话，分别报告发布、部署和进程加载状态。受阻的渠道须明确列出。见 docs/design/host-releases.md。
+
 - 0.3.40 Mac base 修复新版模型选择器内的会话累计与 258k 圆环。当前 Mac 页面已单独热更新，旧 launcher 重注入可能覆盖，显式启动新版后持久生效。见 docs/design/context-usage.md。复用代码前须重新审查目标项目的组件结构和会话边界。
 
 - 0.3.39 Mac base 补齐订阅流终态空行，异常断流可查 subscription.stream.interrupted。仅下次显式启动加载，当前会话不重启。见 docs/design/account-pool.md。

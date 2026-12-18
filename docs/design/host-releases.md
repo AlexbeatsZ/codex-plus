@@ -6,13 +6,23 @@ check that merely skips registration does not satisfy the OMEN component boundar
 | Branch | Release | Contents | Deployment |
 | --- | --- | --- | --- |
 | `main` | `0.3.40` | Shared launcher and ordinary local-tools; no AI Decision/Todoist adapter | Common development and macOS base release |
-| `codex/omen` | `0.3.33-omen` | Shared functionality; adapter source, imports, tests and compiled modules are absent | OMEN |
-| `codex/rog` | `0.3.33-rog` | Shared launcher and 41 generic development tools; business connector is independently deployed | ROG |
+| `codex/omen` | `0.3.40-omen` | Shared functionality; adapter source, imports, tests and compiled modules are absent | OMEN |
+| `codex/rog` | `0.3.40-rog` | Shared launcher and 41 generic development tools; business connector is independently deployed | ROG |
 
 `release-channel.json` records the branch, version and component inventory.
 Both hosts retain their existing project directory and `codex-plus.exe` entry
 point. Account/provider data and private Tunnel configuration are not shared.
 The independent AI Decision service remains outside this repository.
+
+## Release scope
+
+Since 2026-12-18 every codex-plus update ships on all three channels.
+Use the same base version for the signed Mac arm64 archive and the two
+host-specific Windows executables. Publish and verify each GitHub Release
+and its asset. Check each fixed entry and release record independently.
+Keep live sessions running and report activation separately. If a channel
+is blocked, name it and record the remaining work. Recheck branch ownership
+and installation paths before using this procedure in another project.
 
 ## Maintaining shared fixes
 
