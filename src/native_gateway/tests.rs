@@ -1341,6 +1341,24 @@ fn fork_pre_turn_auto_compaction_verifies_same_model_parent_and_rejects_cross_mo
     let body = json!({"model":"astra","tools":[{"type":"custom","name":"exec"}],"client_metadata":{"x-codex-turn-metadata":json!({"request_kind":"compaction","compaction":{"trigger":"auto","reason":"context_limit","phase":"pre_turn"},"thread_id":child,"turn_id":child_turn}).to_string()}});
     client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).unwrap();
 
+    let mut paginated = meta.clone();
+    paginated["payload"]["history_base"] = json!({"thread_id":parent});
+    fs::write(
+        &child_trace,
+        format!("{paginated}\n{same_settings}\n{child_started}\n"),
+    )
+    .unwrap();
+    client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).unwrap();
+    paginated["payload"]["history_base"] = json!({"thread_id":child});
+    fs::write(
+        &child_trace,
+        format!("{paginated}\n{same_settings}\n{child_started}\n"),
+    )
+    .unwrap();
+    assert!(
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).is_err()
+    );
+
     // Retry on the forked child after a failed first turn also recovers cleanly.
     let retry_turn = uuid::Uuid::new_v4().to_string();
     let child_failed = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":child_turn,"error":{"message":"compact failed"}}});
@@ -1420,4 +1438,77 @@ fn native_and_desktop_catalogs_agree_without_renaming_saved_models() {
     assert_eq!(result["models"][1]["display_name"], desktop[0].display_name);
     assert_eq!(result["models"][1]["slug"], desktop[0].route_id);
     assert_eq!(apis.list().unwrap()[0]["models"][0]["displayName"], slug);
+}
+
+#[test]
+fn paginated_rollout_follows_turn_after_a_cached_original_and_checks_identity() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let models = [json!({"slug":"astra","context_window":272000,"comp_hash":"3000"})];
+    let verify = |metadata: Value| {
+        client_metadata::verify(
+            &paths,
+            &models,
+            &HeaderMap::new(),
+            &json!({"model":"astra","client_metadata":metadata}),
+            &["astra"],
+        )
+    };
+    let first = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    verify(first).unwrap();
+    let dir = paths.codex_home.join("sessions/fixture");
+    let segment = uuid::Uuid::new_v4().to_string();
+    let file = dir.join(format!("rollout-new-{thread}_{segment}.jsonl"));
+    let turn = uuid::Uuid::new_v4().to_string();
+    let meta = json!({"thread_id":thread,"turn_id":turn});
+    let write_segment = |path: &std::path::Path, id: &str, hash: &str| {
+        let header = json!({"type":"session_meta","payload":{"id":id,"history_mode":"paginated","history_base":{"thread_id":id}}});
+        let start = json!({"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"model_context_window":258400}});
+        let context = json!({"type":"turn_context","payload":{"turn_id":turn,"model":"astra","comp_hash":hash}});
+        fs::write(path, format!("{header}\n{start}\n{context}\n")).unwrap();
+    };
+    write_segment(&file, &segment, "3000");
+    assert!(verify(meta.clone()).is_err());
+    write_segment(&file, &thread, "wrong");
+    assert!(verify(meta.clone()).is_err());
+    write_segment(&file, &thread, "3000");
+    assert!(verify(json!({"thread_id":segment,"turn_id":turn})).is_err());
+    let newer = dir.join(format!(
+        "rollout-other-{thread}_{}.jsonl",
+        uuid::Uuid::new_v4()
+    ));
+    fs::write(
+        newer,
+        format!(
+            "{}\n",
+            json!({"type":"session_meta","payload":{"id":thread}})
+        ),
+    )
+    .unwrap();
+    verify(meta).unwrap();
+}
+
+#[test]
+fn paginated_rollout_never_joins_partial_records_from_separate_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let metadata = client_metadata::fixture(&paths, &thread, "astra", 258400, Some("3000"));
+    let dir = paths.codex_home.join("sessions/fixture");
+    let original = dir.join(format!("rollout-fixture-{thread}.jsonl"));
+    let records = fs::read_to_string(&original).unwrap();
+    let (start, context) = records.split_once('\n').unwrap();
+    fs::write(original, format!("{start}\n")).unwrap();
+    let header = json!({"type":"session_meta","payload":{"id":thread}});
+    let segment = dir.join(format!(
+        "rollout-next-{thread}_{}.jsonl",
+        uuid::Uuid::new_v4()
+    ));
+    fs::write(segment, format!("{header}\n{context}")).unwrap();
+    let body = json!({"model":"astra","client_metadata":metadata});
+    let models = [json!({"slug":"astra","context_window":272000,"comp_hash":"3000"})];
+    assert!(
+        client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).is_err()
+    );
 }
