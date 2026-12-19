@@ -8,9 +8,11 @@
 
 ## 版本与部署
 
-- 2026-12-19 OMEN 渠道源码 0.3.42-omen，正式入口版本以本机 .codex-plus/release.json 为准。
+- 2026-12-19 OMEN 渠道源码 0.3.43-omen，正式入口版本以本机 .codex-plus/release.json 为准。
 
 - 用户要求自 2026-12-18 起每次 codex-plus 更新均全平台发布。Mac base、Windows ROG、Windows OMEN 使用相同基础版本，各自构建、发布 GitHub Release 并核对固定入口和 release.json。保留运行中的会话，分别报告发布、部署和进程加载状态。受阻的渠道须明确列出。见 docs/design/host-releases.md。
+
+- 0.3.43 原生能力校验按轮次查找分页续写记录。分段后缀不是任务 ID，中止后原文件可能仍存在。见 docs/design/mobile-remote-providers.md。已运行的网关需下次显式启动新版才生效。
 
 - 0.3.42 模型路由 v31 对全原生目录单独报告 managerReady，修复每 15 秒重新遍历 React 树导致的卡顿。Mac 当前窗口仅热修就绪判断，重载可能恢复旧逻辑，完整实现需启动新 launcher。见 docs/design/api-provider-routing.md。
 

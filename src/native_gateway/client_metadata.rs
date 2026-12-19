@@ -9,33 +9,55 @@ const TRACE_CHUNK: u64 = 1024 * 1024;
 const TRACE_LIMIT: u64 = LIMIT as u64 + TRACE_CHUNK;
 const SESSION_META_LIMIT: u64 = 512 * 1024;
 const MAX_FORK_DEPTH: usize = 2;
-type RolloutPaths = HashMap<(PathBuf, String), PathBuf>;
-static ROLLOUT_PATHS: OnceLock<Mutex<RolloutPaths>> = OnceLock::new();
-type Evidence = (Option<Value>, Option<u64>);
+type Evidence = (PathBuf, Option<Value>, Option<u64>);
 type EvidenceCache = HashMap<(PathBuf, String, String), Evidence>;
 static EVIDENCE: OnceLock<Mutex<EvidenceCache>> = OnceLock::new();
 
-fn locate(root: &Path, thread: &str, depth: usize, remaining: &mut usize) -> Option<PathBuf> {
+// A resumed paginated thread may start a new rollout after any turn. Only
+// cache verified evidence per turn, never a single path for the whole thread.
+fn locate(
+    root: &Path,
+    thread: &str,
+    depth: usize,
+    remaining: &mut usize,
+    accept: &mut impl FnMut(&Path) -> bool,
+) -> Option<PathBuf> {
     if depth > 4 || *remaining == 0 {
         return None;
     }
     let mut entries: Vec<_> = fs::read_dir(root).ok()?.filter_map(Result::ok).collect();
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.file_name()));
+    let suffix = format!("-{thread}");
     for entry in entries {
         if *remaining == 0 {
             break;
         }
         *remaining -= 1;
-        let kind = entry.file_type().ok()?;
-        if kind.is_file()
-            && entry.file_name().to_str().is_some_and(|name| {
-                name.starts_with("rollout-") && name.ends_with(&format!("-{thread}.jsonl"))
-            })
-        {
-            return Some(entry.path());
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_file() {
+            let name = entry.file_name();
+            let Some(stem) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix("rollout-"))
+                .and_then(|n| n.strip_suffix(".jsonl"))
+            else {
+                continue;
+            };
+            let segmented = stem.rsplit_once('_').is_some_and(|(base, id)| {
+                base.ends_with(&suffix) && id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+            });
+            let path = entry.path();
+            if (stem.ends_with(&suffix)
+                || (segmented && session_meta(&path).is_some_and(|m| m["id"] == thread)))
+                && accept(&path)
+            {
+                return Some(path);
+            }
         }
         if kind.is_dir()
-            && let Some(path) = locate(&entry.path(), thread, depth + 1, remaining)
+            && let Some(path) = locate(&entry.path(), thread, depth + 1, remaining, accept)
         {
             return Some(path);
         }
@@ -43,22 +65,20 @@ fn locate(root: &Path, thread: &str, depth: usize, remaining: &mut usize) -> Opt
     None
 }
 
-fn rollout(paths: &AccountPaths, thread: &str) -> anyhow::Result<PathBuf> {
-    // IDs are used only as exact filename suffixes; never as arbitrary paths.
+fn rollout(
+    paths: &AccountPaths,
+    thread: &str,
+    mut accept: impl FnMut(&Path) -> bool,
+) -> anyhow::Result<PathBuf> {
     uuid::Uuid::parse_str(thread).context("请求没有可核对的原生任务身份")?;
-    let key = (paths.codex_home.clone(), thread.to_string());
-    let cache = ROLLOUT_PATHS.get_or_init(Mutex::default);
-    if let Some(path) = cache.lock().unwrap().get(&key).filter(|p| p.is_file()) {
-        return Ok(path.clone());
-    }
-    let path = locate(&paths.codex_home.join("sessions"), thread, 0, &mut 30000)
-        .context("找不到本任务的原生能力记录")?;
-    let mut cache = cache.lock().unwrap();
-    if cache.len() >= THREAD_ROUTE_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, path.clone());
-    Ok(path)
+    locate(
+        &paths.codex_home.join("sessions"),
+        thread,
+        0,
+        &mut 30000,
+        &mut accept,
+    )
+    .context("未找到当前任务本轮的会话记录")
 }
 
 // The native client can split metadata between the header and its body mirror.
@@ -108,16 +128,18 @@ pub(crate) fn metadata(headers: &HeaderMap, body: &Value) -> anyhow::Result<Valu
 
 fn scan_rollout_tail(
     path: &Path,
+    budget: &mut u64,
     mut visitor: impl FnMut(&str) -> ControlFlow<()>,
 ) -> anyhow::Result<()> {
     let mut file = fs::File::open(path)?;
     let mut end = file.metadata()?.len();
-    let earliest = end.saturating_sub(TRACE_LIMIT);
+    let earliest = end.saturating_sub(*budget);
     let mut carry = Vec::new();
     // Skip large image/tool records without holding or deserializing them. Only
     // short control records crossing a chunk boundary need a carry.
     while end > earliest {
         let start = end.saturating_sub(TRACE_CHUNK).max(earliest);
+        *budget -= end - start;
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
         (&mut file).take(end - start).read_to_end(&mut bytes)?;
@@ -144,35 +166,45 @@ fn scan_rollout_tail(
 }
 
 fn read_evidence(paths: &AccountPaths, thread: &str, turn: &str) -> anyhow::Result<Evidence> {
-    let path = rollout(paths, thread)?;
     let mut context = None;
     let mut window = None;
-    scan_rollout_tail(&path, |line| {
-        if window.is_some() {
-            return ControlFlow::Break(());
+    let mut failure = None;
+    let mut remaining = TRACE_LIMIT;
+    let path = rollout(paths, thread, |path| {
+        // Never assemble the window and the model from different segments.
+        let mut found = false;
+        if remaining == 0 {
+            failure = Some(anyhow::anyhow!("本轮会话记录超出扫描范围"));
+            return true;
         }
-        if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
-            return ControlFlow::Continue(());
-        }
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return ControlFlow::Continue(());
-        };
-        let payload = &record["payload"];
-        if record["type"] == "turn_context" && context.is_none() && payload["turn_id"] == turn {
-            context = Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
-        }
-        if record["type"] == "event_msg"
-            && payload["type"] == "task_started"
-            && payload["turn_id"] == turn
-        {
-            window = payload["model_context_window"].as_u64();
-        }
-        if context.is_some() && window.is_some() {
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
+        let result = scan_rollout_tail(path, &mut remaining, |line| {
+            if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
+                return ControlFlow::Continue(());
+            }
+            let Ok(record) = serde_json::from_str::<Value>(line) else {
+                return ControlFlow::Continue(());
+            };
+            let payload = &record["payload"];
+            if record["type"] == "turn_context" && context.is_none() && payload["turn_id"] == turn {
+                context = Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
+            }
+            if record["type"] == "event_msg"
+                && payload["type"] == "task_started"
+                && payload["turn_id"] == turn
+            {
+                found = true;
+                window = payload["model_context_window"].as_u64();
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
+        failure = result.err();
+        failure.is_some() || found || context.is_some()
     })?;
-    Ok((context, window))
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    Ok((path, context, window))
 }
 
 fn settings_keep_model(payload: &Value, expected_model: &str) -> bool {
@@ -190,7 +222,7 @@ fn settings_keep_model(payload: &Value, expected_model: &str) -> bool {
     true
 }
 
-fn read_fork_parent(path: &Path) -> Option<String> {
+fn session_meta(path: &Path) -> Option<Value> {
     let file = fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     file.take(SESSION_META_LIMIT).read_to_end(&mut buf).ok()?;
@@ -199,7 +231,19 @@ fn read_fork_parent(path: &Path) -> Option<String> {
     if record["type"] != "session_meta" {
         return None;
     }
-    record["payload"]["forked_from_id"]
+    Some(record["payload"].clone())
+}
+
+fn read_fork_parent(path: &Path) -> Option<String> {
+    let meta = session_meta(path)?;
+    // Forks point history_base at the parent. A continuation pointing back
+    // to the child itself cannot establish the absence of earlier child turns.
+    if !meta["history_base"].is_null()
+        && meta["history_base"]["thread_id"] != meta["forked_from_id"]
+    {
+        return None;
+    }
+    meta["forked_from_id"]
         .as_str()
         .filter(|id| uuid::Uuid::parse_str(id).is_ok())
         .map(str::to_owned)
@@ -214,7 +258,7 @@ fn read_fork_parent(path: &Path) -> Option<String> {
 fn find_continuity_evidence(
     paths: &AccountPaths,
     thread: &str,
-    skip_after_turn: Option<&str>,
+    anchor: Option<(&str, &Path)>,
     expected_model: &str,
     expected_window: u64,
     expected_hash: &str,
@@ -223,8 +267,9 @@ fn find_continuity_evidence(
     if depth > MAX_FORK_DEPTH {
         return Ok(None);
     }
-    let Ok(path) = rollout(paths, thread) else {
-        return Ok(None);
+    let (skip_after_turn, path) = match anchor {
+        Some((turn, path)) => (Some(turn), path.to_owned()),
+        None => (None, rollout(paths, thread, |_| true)?),
     };
     let mut seen_anchor = skip_after_turn.is_none();
     let mut prior_turn: Option<String> = None;
@@ -232,7 +277,8 @@ fn find_continuity_evidence(
     let mut prior_window: Option<u64> = None;
     let mut broken = false;
 
-    scan_rollout_tail(&path, |line| {
+    let mut budget = TRACE_LIMIT;
+    scan_rollout_tail(&path, &mut budget, |line| {
         if !seen_anchor {
             if let Some(cur_turn) = skip_after_turn
                 && line.contains("\"task_started\"")
@@ -372,7 +418,7 @@ pub(super) fn verify(
         Some(evidence) => evidence,
         None => read_evidence(paths, thread, turn)?,
     };
-    let (context, window) = evidence.clone();
+    let (path, context, window) = evidence.clone();
     let actual_window = window.context("尚未取得本轮上下文窗口")?;
     let current_context = context.is_some();
     let mut context = context;
@@ -400,7 +446,7 @@ pub(super) fn verify(
         && let Some(verified) = find_continuity_evidence(
             paths,
             thread,
-            Some(turn),
+            Some((turn, &path)),
             requested_model,
             actual_window,
             expected_hash,

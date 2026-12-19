@@ -575,7 +575,7 @@ fn verify_client_capabilities(
         .as_array()
         .context("模型目录无效，请求未发送")?;
     client_metadata::verify(paths, models, headers, body, allowed).map_err(|error| anyhow::anyhow!(
-        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请等待客户端同步模型目录后重试。"
+        "无法确认客户端实际加载的模型能力：{error}。请求未发送。请在原会话重试，若反复出现请检查本轮会话记录和模型目录。"
     ))
 }
 
