@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 30;
+  const VERSION = 31;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -708,44 +708,71 @@
     return null;
   }
 
-  function discoverRuntime() {
-    const root = reactRootFiber();
-    if (!root) return false;
+  // A scope can occur in thousands of hook values. Deduplicate only within
+  // this pass so a later retry can see bindings added during startup.
+  function* runtimeValues(root) {
+    const scopes = new WeakSet();
+    const bindingsSeen = new WeakSet();
+    function* visit(value) {
+      if (!value || typeof value !== "object" || scopes.has(value)) return;
+      scopes.add(value);
+      inspectRuntimeValue(value);
+      for (const bindings of [value.node?.familyBindings, value.familyBindings]) {
+        if (!(bindings instanceof Map) || bindingsSeen.has(bindings)) continue;
+        bindingsSeen.add(bindings);
+        for (const map of bindings.values()) {
+          yield;
+          if (!(map instanceof Map) || bindingsSeen.has(map)) continue;
+          bindingsSeen.add(map);
+          for (const entry of map.values()) {
+            const raw = entry?.value;
+            let obj = raw;
+            if (typeof raw?.latest === "function") {
+              try { obj = raw.latest(); } catch { /* unresolved signal */ }
+            }
+            installRequestClient(obj);
+            installConversationManager(obj);
+            yield;
+          }
+        }
+      }
+    }
+
     const queue = [root];
     const seen = new Set();
     while (queue.length && seen.size < 100000) {
       const fiber = queue.pop();
       if (!fiber || seen.has(fiber)) continue;
       seen.add(fiber);
-      inspectRuntimeValue(fiber.memoizedProps?.value);
+      yield;
+      yield* visit(fiber.memoizedProps?.value);
       const hooks = new Set();
       for (let hook = fiber.memoizedState; hook && !hooks.has(hook) && hooks.size < 80; hook = hook.next) {
         hooks.add(hook);
-        inspectRuntimeValue(hook.memoizedState);
-        inspectRuntimeValue(hook.memoizedState?.current);
-        if (Array.isArray(hook.memoizedState)) inspectRuntimeValue(hook.memoizedState[0]);
+        yield;
+        yield* visit(hook.memoizedState);
+        yield* visit(hook.memoizedState?.current);
+        if (Array.isArray(hook.memoizedState)) yield* visit(hook.memoizedState[0]);
       }
       if (fiber.child) queue.push(fiber.child);
       if (fiber.sibling) queue.push(fiber.sibling);
     }
-    activeRequestClient = clientsByHost.get("local") || activeRequestClient;
-    activeConversationManager = managersByHost.get("local") || activeConversationManager;
-    return !!activeRequestClient;
   }
 
-  function inspectFamilyBindings(bindings) {
-    if (!(bindings instanceof Map)) return;
-    for (const map of bindings.values()) {
-      if (!(map instanceof Map)) continue;
-      for (const entry of map.values()) {
-        const raw = entry?.value;
-        const obj = typeof raw?.latest === "function"
-          ? (() => { try { return raw.latest(); } catch { return raw; } })()
-          : raw;
-        installRequestClient(obj);
-        installConversationManager(obj);
-      }
+  async function discoverRuntime() {
+    const root = reactRootFiber();
+    if (!root) return false;
+    let deadline = performance.now() + 4;
+    let steps = 0;
+    for (const _ of runtimeValues(root)) {
+      if (++steps % 32 || performance.now() < deadline) continue;
+      if (window.scheduler?.yield) await window.scheduler.yield();
+      else await new Promise(resolve => window.setTimeout(resolve, 0));
+      deadline = performance.now() + 4;
     }
+    activeRequestClient = localClient() || activeRequestClient;
+    activeConversationManager = managersByHost.get("local") || activeConversationManager;
+    return !!localClient();
   }
 
   function inspectRuntimeValue(value) {
@@ -755,8 +782,6 @@
     // Codex 0.177.3+ Signal Graph scope nodes expose `node.familyBindings` and
     // `node.queryClient` without a `.get()` method; inspect them before the
     // legacy host `.get()` guard so the `local` requestClient is always bound.
-    inspectFamilyBindings(value.node?.familyBindings);
-    inspectFamilyBindings(value.familyBindings);
     const cache = value.node?.queryClient || value.queryClient;
     if (!queryClient && cache?.getQueryCache && cache?.setQueryData) {
       queryClient = cache;
@@ -800,21 +825,27 @@
     return true;
   }
 
+  // Only legacy cross-provider turns need the manager transaction hook.
+  function needsManager() {
+    return !managersByHost.has("local") && state.catalog.some(model => !managed(model));
+  }
+
   function health() {
-    return { ready: state.loaded && state.modelProbe && clientsByHost.has("local") && managersByHost.has("local"), requestClients: state.requestClients, nativeModelQueries: state.nativeModelQueries, modelProbe: state.modelProbe, forkReady: state.forkReady };
+    const ready = state.loaded && state.modelProbe && !!localClient() && !needsManager();
+    return { ready, managerReady: managersByHost.has("local"), requestClients: state.requestClients, nativeModelQueries: state.nativeModelQueries, modelProbe: state.modelProbe, forkReady: state.forkReady };
   }
 
   function installAppServer() {
     if (installing) return installing;
     installing = (async () => {
-      if (!discoverRuntime()) return false;
       try {
+        if ((!localClient() || needsManager()) && !await discoverRuntime()) return false;
         await loadCatalog();
         if (!state.modelProbe) {
           if (state.catalog.some(managed)) {
             if (!localClient() || retryTimer || !await probeNative(localClient())) return false;
           } else {
-            const models = await activeRequestClient.sendRequest("model/list", { includeHidden: true, cursor: null, limit: 100 }, { priority: "background", timeoutMs: 8000 });
+            const models = await localClient().sendRequest("model/list", { includeHidden: true, cursor: null, limit: 100 }, { priority: "background", timeoutMs: 8000 });
             if (!Array.isArray(models?.data)) return false;
             rememberOfficialModels(models.data);
             state.modelProbe = true;
@@ -893,9 +924,7 @@
       }, true);
       state.clickListenerInstalled = true;
     }
-    // Modern native-gateway builds can expose the request client without
-    // the legacy fork manager. Keep heartbeat discovery, avoid a 4 Hz loop.
-    const needsDiscovery = () => !localClient() || (!state.modelProbe && !retryTimer);
+    const needsDiscovery = () => !localClient();
     return installAppServer().then((installed) => {
       if (!installed && needsDiscovery() && document.getElementById("root") && !installTimer) {
         let attempts = 0;

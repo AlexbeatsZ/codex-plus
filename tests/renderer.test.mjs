@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 30);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 31);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -1231,4 +1231,71 @@ test("discovers local requestClient from 0.177.3 Signal Graph familyBindings wit
   assert.equal(routing.requestClient("local"), localClient);
   assert.equal(routing.requestClient("durable"), durableClient);
   dom.window.close();
+});
+
+test("native heartbeat skips discovery without a legacy manager and preserves probe checks", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  try {
+    const w = dom.window;
+    const native = { routeId: "cp-test", nativeProviderId: "openai" };
+    let models = [native], reads = 0, probes = 0, yields = 0, now = 0;
+    w.codexPlusInvoke = async () => ({ models });
+    w.scheduler = { async yield() { yields++; } };
+    w.performance.now = () => now++;
+    const client = {
+      hostId: "local", requestPromises: new w.Map(),
+      async enqueueRequest() { probes++; return { data: [{ model: "cp-test" }] }; },
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+    };
+    const entries = new w.Map();
+    for (let i = 0; i < 2048; i++) entries.set(i, { value: { latest() { reads++; return i === 2047 ? client : null; } } });
+    const bindings = new w.Map([[{}, entries]]);
+    const root = w.document.getElementById("root");
+    let tree = null;
+    for (let i = 0; i < 500; i++) tree = { memoizedProps: { value: { node: { familyBindings: bindings } } }, child: tree };
+    root.__reactContainer$test = tree;
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await Promise.all([routing.install(), routing.install()]);
+    assert.ok(yields > 0);
+    assert.equal(reads, 2048);
+    assert.equal(probes, 1);
+    assert.equal(routing.health().managerReady, false);
+    assert.equal(routing.health().ready, true);
+    for (let i = 0; i < 20; i++) await routing.install();
+    assert.equal(reads, 2048);
+    assert.equal(probes, 1);
+    routing.state.modelProbe = false;
+    assert.equal(routing.health().ready, false);
+    assert.equal(await routing.install(), true);
+    assert.equal(probes, 2);
+    assert.equal(reads, 2048);
+
+    models = [native, { routeId: "cp-old", nativeProviderId: "codex-plus-api" }];
+    await routing.loadCatalog(true);
+    assert.equal(routing.health().ready, false);
+    entries.set("late", { value: { requestClient: client, clearPrewarmedThreads() {}, forkConversationFromLatest() {} } });
+    assert.equal(await routing.install(), true);
+    assert.equal(routing.health().managerReady, true);
+  } finally { dom.window.close(); }
+});
+
+test("a remote-only binding cannot satisfy a local model probe", async () => {
+  const dom = setup(async () => ({ models: [] }));
+  try {
+    const w = dom.window;
+    const root = w.document.createElement("div");
+    root.id = "root";
+    w.document.body.prepend(root);
+    let probes = 0;
+    const remote = { hostId: "remote", requestPromises: new w.Map(), enqueueRequest() {}, sendRequest() { probes++; return { data: [] }; } };
+    root.__reactContainer$test = { memoizedProps: { value: remote } };
+    await flush();
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(routing.requestClient("remote"), remote);
+    assert.equal(probes, 0);
+    assert.equal(routing.health().ready, false);
+  } finally { dom.window.close(); }
 });

@@ -61,7 +61,14 @@ broker 从请求的 `model` 读取 routeId，加载对应 provider 与真实 mod
 
 模型目录和任务请求经过 React runtime 中的真实 `AppServerRequestClient`，不经过冻结的 `window.electronBridge`。注入器必须包装最低层 `enqueueRequest`，完整保留 scheduler 的 options、dispatch 和 trace 参数，并同步更新 `models/list` Query 缓存。预热使用 `prewarmThreadStart → enqueueRequest("thread/start")`，绕过上层 `sendRequest`。
 
-Codex `26.928.2636.0`（Windows）/`26.928.21956`（macOS）已不含旧 `setMessageHandler` host 特征，`app-initial` 的 `Txt` 导出也已对应无关函数。v17 从 React context、hook/ref/useMemo 值的能力形状发现 scope、request client 与 conversation manager，不再依赖组件源代码或压缩变量名。真实 `model/list` 成功回包、provider catalog 加载和本地 manager/client 接入后才报告模型就绪。跨 provider 分支的原生 helper 通过唯一的 `forkConversationFromLatest`/`forkConversationFromTurn`/`readResumeInputs` 合同特征识别；匹配不唯一则禁用该操作并阻止发送，不能猜一个导出调用。
+Codex `26.928.2636.0`（Windows）/`26.928.21956`（macOS）已不含旧 `setMessageHandler` host 特征，`app-initial` 的 `Txt` 导出也已对应无关函数。v17 从 React context、hook/ref/useMemo 值的能力形状发现 scope、request client 与 conversation manager，不再依赖组件源代码或压缩变量名。v17 的就绪条件要求本地 manager 和 client 同时存在。v31 起按目录区分，见下文。跨 provider 分支的原生 helper 通过唯一的 `forkConversationFromLatest`/`forkConversationFromTurn`/`readResumeInputs` 合同特征识别；匹配不唯一则禁用该操作并阻止发送，不能猜一个导出调用。
+
+### v31 模型就绪与界面响应
+
+15 秒心跳检查本地客户端、目录加载和真实模型探测结果。全原生目录（含空目录）允许缺少旧式会话管理器，单独报告 `managerReady`。混合或旧式目录仍需本地管理器，跨 provider 事务检查照常执行。远程客户端不能替代本地探测。目录或模型探测重试复用已绑定的本地客户端。
+
+旧版在缺少管理器时，每次心跳都会遍历 React 树并反复读取共享 Signal Graph 绑定，长会话中曾阻塞输入数秒。首次发现按对象和绑定集合去重，每 32 步检查约 4 ms 的时间预算，必要时让出主线程。去重只在本轮生效，以便重试时找到后挂载的绑定。复用到其他项目时需重新核对客户端、管理器和事务边界。
+
 
 缓存刷新必须先移除 codex-plus 的 `cp-` descriptor 再按当前目录重建，使 alias、visibility、provider 删除立即生效。已删除或隐藏的 routeId 不得被当作未知官方模型透传。不得全局包装 `Response.json`，以免污染无关 HTTP 响应。
 
