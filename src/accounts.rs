@@ -51,6 +51,8 @@ pub enum AccountError {
     InvalidConfig,
     #[error("额度响应无效")]
     InvalidUsage,
+    #[error("账户别名无效")]
+    InvalidAlias,
     #[error("文件操作失败：{0}")]
     Io(#[from] io::Error),
 }
@@ -136,6 +138,7 @@ pub struct AccountSummary {
     pub account_id: String,
     pub email: Option<String>,
     pub name: Option<String>,
+    pub alias: Option<String>,
     pub plan: Option<String>,
     pub last_refresh: Option<String>,
     pub active: bool,
@@ -220,6 +223,7 @@ impl AuthDocument {
             account_id: self.account_id.clone(),
             email: self.email.clone(),
             name: self.name.clone(),
+            alias: None,
             plan: self.plan.clone(),
             last_refresh: self.last_refresh.clone(),
             active,
@@ -254,7 +258,9 @@ impl AccountVault {
         let active = read_live_chatgpt(&self.paths.live_auth())?
             .is_some_and(|current| current.record_id == auth.record_id);
         self.store_unlocked(&auth)?;
-        Ok(auth.summary(active))
+        let mut summary = auth.summary(active);
+        summary.alias = self.read_aliases_unlocked()?.get(&auth.record_id).cloned();
+        Ok(summary)
     }
 
     pub fn delete_account(&self, record_id: &str) -> Result<()> {
@@ -267,10 +273,41 @@ impl AccountVault {
             return Err(AccountError::ActiveAccount);
         }
         match fs::remove_file(self.paths.accounts_dir().join(account_filename(record_id))) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Ok(mut aliases) = self.read_aliases_unlocked()
+                    && aliases.remove(record_id).is_some()
+                {
+                    let _ = self.write_aliases_unlocked(&aliases);
+                }
+                Ok(())
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Err(AccountError::NotFound),
             Err(error) => Err(error.into()),
         }
+    }
+
+    pub fn rename_account(&self, record_id: &str, alias: Option<&str>) -> Result<AccountSummary> {
+        validate_record_id(record_id)?;
+        let _guard = self.lock_vault()?;
+        let auth = self.load_unlocked(record_id)?;
+        let mut aliases = self.read_aliases_unlocked()?;
+        match alias.map(str::trim).filter(|value| !value.is_empty()) {
+            Some(value) => {
+                if value.chars().count() > 80 || value.chars().any(char::is_control) {
+                    return Err(AccountError::InvalidAlias);
+                }
+                aliases.insert(record_id.to_string(), value.to_string());
+            }
+            None => {
+                aliases.remove(record_id);
+            }
+        }
+        self.write_aliases_unlocked(&aliases)?;
+        let mut summary = auth.summary(false);
+        summary.active = read_live_chatgpt(&self.paths.live_auth())?
+            .is_some_and(|current| current.record_id == record_id);
+        summary.alias = aliases.get(record_id).cloned();
+        Ok(summary)
     }
 
     pub fn validate_switch(&self, record_id: &str) -> Result<()> {
@@ -320,6 +357,7 @@ impl AccountVault {
 
     fn list_unlocked(&self) -> Result<Vec<AccountSummary>> {
         let active = read_live_chatgpt(&self.paths.live_auth())?.map(|auth| auth.record_id);
+        let aliases = self.read_aliases_unlocked()?;
         let dir = self.paths.accounts_dir();
         ensure_vault_dir(&dir)?;
         let mut accounts = Vec::new();
@@ -369,7 +407,9 @@ impl AccountVault {
             if !seen.insert(auth.record_id.clone()) {
                 return Err(AccountError::UnsafeVault);
             }
-            accounts.push(auth.summary(active.as_deref() == Some(&auth.record_id)));
+            let mut summary = auth.summary(active.as_deref() == Some(&auth.record_id));
+            summary.alias = aliases.get(&auth.record_id).cloned();
+            accounts.push(summary);
         }
         accounts.sort_by(|left, right| {
             right.active.cmp(&left.active).then_with(|| {
@@ -402,6 +442,36 @@ impl AccountVault {
             return Err(AccountError::UnsafeVault);
         }
         Ok(auth)
+    }
+
+    fn aliases_path(&self) -> PathBuf {
+        self.paths.state_dir.join("account-aliases.json")
+    }
+
+    fn read_aliases_unlocked(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        let path = self.aliases_path();
+        let raw = match fs::read(path) {
+            Ok(raw) => raw,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(error) => return Err(error.into()),
+        };
+        let aliases: std::collections::BTreeMap<String, String> =
+            serde_json::from_slice(&raw).map_err(|_| AccountError::InvalidJson)?;
+        for (record_id, alias) in &aliases {
+            validate_record_id(record_id)?;
+            if alias.chars().count() > 80 || alias.chars().any(char::is_control) {
+                return Err(AccountError::InvalidAlias);
+            }
+        }
+        Ok(aliases)
+    }
+
+    fn write_aliases_unlocked(
+        &self,
+        aliases: &std::collections::BTreeMap<String, String>,
+    ) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(aliases).map_err(|_| AccountError::InvalidJson)?;
+        atomic_write(&self.aliases_path(), &bytes)
     }
 
     fn lock_vault(&self) -> Result<File> {
@@ -832,6 +902,52 @@ mod tests {
         assert_eq!(accounts.len(), 1);
         assert!(accounts[0].active);
         assert_eq!(accounts[0].account_id, "live");
+    }
+
+    #[test]
+    fn account_alias_is_persisted_separately_from_auth_and_can_be_cleared() {
+        let (_temp, vault) = fixture();
+        let account = vault
+            .import_auth(&auth("alias-account", "token", "alias@example.com"))
+            .unwrap();
+        let renamed = vault
+            .rename_account(&account.record_id, Some("工作主号"))
+            .unwrap();
+        assert_eq!(renamed.alias.as_deref(), Some("工作主号"));
+        assert_eq!(
+            vault.list_accounts().unwrap()[0].alias.as_deref(),
+            Some("工作主号")
+        );
+        let alias_path = vault.paths().state_dir.join("account-aliases.json");
+        assert!(alias_path.exists());
+        // 40 CJK chars = 120 UTF-8 bytes but <= 80 chars, must be accepted.
+        let long_cjk = "测".repeat(40);
+        let cjk_renamed = vault
+            .rename_account(&account.record_id, Some(&long_cjk))
+            .unwrap();
+        assert_eq!(cjk_renamed.alias.as_deref(), Some(long_cjk.as_str()));
+        // > 80 chars or control chars must be rejected.
+        let too_long = "a".repeat(81);
+        assert!(matches!(
+            vault.rename_account(&account.record_id, Some(&too_long)),
+            Err(AccountError::InvalidAlias)
+        ));
+        assert!(matches!(
+            vault.rename_account(&account.record_id, Some("bad\nname")),
+            Err(AccountError::InvalidAlias)
+        ));
+        // Clearing with whitespace removes alias.
+        vault
+            .rename_account(&account.record_id, Some("  "))
+            .unwrap();
+        assert_eq!(vault.list_accounts().unwrap()[0].alias, None);
+        // Deleting an account also cleans up its stored alias.
+        vault
+            .rename_account(&account.record_id, Some("临时号"))
+            .unwrap();
+        vault.delete_account(&account.record_id).unwrap();
+        let raw = fs::read_to_string(&alias_path).unwrap();
+        assert!(!raw.contains(&account.record_id));
     }
 
     #[test]
