@@ -62,6 +62,7 @@ test("auto activation defaults off, persists through reorder and saves explicit 
   const { dom, saves } = await setup();
   try {
     const checkbox = () => dom.window.document.querySelector("[data-sub-auto-activate]");
+    assert.match(checkbox().closest("label").textContent, /5h 和每周计时.*当前账户.*极短消息/);
     assert.equal(checkbox().checked, false);
     checkbox().checked = true;
     checkbox().dispatchEvent(new dom.window.Event("change", { bubbles: true }));

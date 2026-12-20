@@ -1,15 +1,18 @@
 use super::*;
 use crate::accounts::Usage;
 use fs2::FileExt as _;
+use std::time::Instant;
 
 const FIVE_HOURS: u64 = 5 * 60 * 60;
 const WEEK: u64 = 7 * 24 * 60 * 60;
 const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
+const FAILURE_BACKOFF: u64 = 15 * 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Activity {
-    latest: Option<String>,
+    recent: HashMap<String, Instant>,
+    official: Arc<()>,
     busy: HashMap<String, usize>,
 }
 
@@ -34,33 +37,72 @@ impl Drop for ForegroundGuard {
     }
 }
 
-fn eligible(usage: &Usage, reserve: Option<&config::AccountReserve>, now: u64) -> bool {
-    let Some(rate) = &usage.rate_limit else {
-        return false;
-    };
-    if rate.allowed == Some(false) || rate.limit_reached == Some(true) {
-        return false;
+// An unused window slides forward with the server clock. A tiny request
+// can leave used_percent at zero but pins reset_at to a fixed deadline.
+#[derive(Default, Debug, PartialEq)]
+struct Candidates {
+    short: Option<i64>,
+    week: Option<i64>,
+}
+
+impl Candidates {
+    fn any(&self) -> bool {
+        self.short.is_some() || self.week.is_some()
     }
-    let windows: Vec<_> = [rate.primary_window.as_ref(), rate.secondary_window.as_ref()]
-        .into_iter()
-        .flatten()
-        .collect();
-    let short = windows
-        .iter()
-        .find(|window| window.limit_window_seconds == Some(FIVE_HOURS));
-    let long = windows
-        .iter()
-        .find(|window| window.limit_window_seconds == Some(WEEK));
-    let fresh = |reset: Option<i64>| reset.is_some_and(|reset| reset > now as i64);
-    short.is_some_and(|window| window.used_percent == Some(0.0) && fresh(window.reset_at))
-        && long.is_some_and(|window| {
-            window
-                .used_percent
-                .is_some_and(|used| used.is_finite() && (0.0..100.0).contains(&used))
-                && fresh(window.reset_at)
-        })
-        && reserve
-            .is_none_or(|reserve| quota::evaluate(usage, reserve) == quota::ReserveStatus::Ready)
+
+    fn exclude_cooldowns(mut self, short: bool, week: bool) -> Self {
+        if short {
+            self.short = None;
+        }
+        if week {
+            self.week = None;
+        }
+        self
+    }
+}
+
+fn candidates(usage: &Usage, reserve: Option<&config::AccountReserve>, now: u64) -> Candidates {
+    let Some(rate) = &usage.rate_limit else {
+        return Candidates::default();
+    };
+    if rate.allowed == Some(false)
+        || rate.limit_reached == Some(true)
+        || reserve.is_some_and(|r| quota::evaluate(usage, r) != quota::ReserveStatus::Ready)
+    {
+        return Candidates::default();
+    }
+    let mut result = Candidates::default();
+    for (duration, target) in [(FIVE_HOURS, &mut result.short), (WEEK, &mut result.week)] {
+        let Some(window) = [rate.primary_window.as_ref(), rate.secondary_window.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|w| w.limit_window_seconds == Some(duration))
+        else {
+            return Candidates::default();
+        };
+        let (Some(used), Some(reset)) = (window.used_percent, window.reset_at) else {
+            return Candidates::default();
+        };
+        let left = reset.saturating_sub(now as i64);
+        if !(0.0..100.0).contains(&used)
+            || left <= 0
+            || left > duration as i64 + 60
+            || window
+                .reset_after_seconds
+                .is_some_and(|s| s == 0 || s > duration + 2 || left.abs_diff(s as i64) > 60)
+        {
+            return Candidates::default();
+        }
+        if used == 0.0
+            && window.reset_after_seconds.map_or_else(
+                || left.abs_diff(duration as i64) <= 5,
+                |s| s.abs_diff(duration) <= 2,
+            )
+        {
+            *target = Some(reset);
+        }
+    }
+    result
 }
 
 impl SubscriptionApi {
@@ -86,7 +128,8 @@ impl SubscriptionApi {
         if near && activity.busy.contains_key(id) {
             return Ok(None);
         }
-        activity.latest = Some(id.into());
+        activity.recent.retain(|_, at| at.elapsed() < POLL_INTERVAL);
+        activity.recent.insert(id.into(), Instant::now());
         *activity.busy.entry(id.into()).or_default() += 1;
         self.foreground.notify_waiters();
         Ok(Some(ForegroundGuard {
@@ -96,13 +139,31 @@ impl SubscriptionApi {
         }))
     }
 
+    // Keep the login account busy until the official HTTP body is dropped,
+    // including streams whose headers arrived long before the final event.
+    pub(crate) async fn with_official_activity(
+        &self,
+        request: impl Future<Output = Response<Body>>,
+    ) -> Response<Body> {
+        let guard = self.activity.lock().unwrap().official.clone();
+        self.foreground.notify_waiters();
+        request.await.map(move |body| {
+            Body::from_stream(body.into_data_stream().inspect(move |_| {
+                let _ = &guard;
+            }))
+        })
+    }
+
     fn activation_idle(&self, id: &str) -> anyhow::Result<bool> {
         let accounts = AccountVault::new(self.paths.clone()).list_accounts()?;
         let activity = self.activity.lock().unwrap();
-        Ok(accounts
-            .iter()
-            .any(|account| account.record_id == id && !account.active)
-            && activity.latest.as_deref() != Some(id)
+        Ok(accounts.iter().any(|account| {
+            account.record_id == id
+                && (!account.active || Arc::strong_count(&activity.official) == 1)
+        }) && !activity
+            .recent
+            .get(id)
+            .is_some_and(|at| at.elapsed() < POLL_INTERVAL)
             && !activity.busy.contains_key(id))
     }
 
@@ -151,9 +212,11 @@ impl SubscriptionApi {
         attempts.retain(|_, until| *until > unix_now());
         let client = config.client()?;
         for id in &config.account_order {
+            // Pre-0.3.44 entries only guarded the short window.
+            let week_key = format!("week:{id}");
             if config.account_priority.contains(id)
                 || config.account_temporary.contains_key(id)
-                || attempts.contains_key(id)
+                || (attempts.contains_key(id) && attempts.contains_key(&week_key))
                 || !self.activation_idle(id)?
                 || self.cooling(id, &model.model_id)
                 || self.is_rejected_current(id)
@@ -167,7 +230,23 @@ impl SubscriptionApi {
                 .account_reserves
                 .get(id)
                 .filter(|reserve| reserve.enabled());
-            if !eligible(&usage, reserve, unix_now()) {
+            let first = candidates(&usage, reserve, unix_now())
+                .exclude_cooldowns(attempts.contains_key(id), attempts.contains_key(&week_key));
+            if !first.any() {
+                continue;
+            }
+            // A fixed deadline, even one just created by another device,
+            // must not cause a second generation.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Ok(usage) = self.fetch_usage(id).await else {
+                continue;
+            };
+            let second = candidates(&usage, reserve, unix_now());
+            let moved =
+                |a: Option<i64>, b: Option<i64>| matches!((a,b), (Some(x),Some(y)) if y - x >= 2);
+            let short = moved(first.short, second.short);
+            let week = moved(first.week, second.week);
+            if !short && !week {
                 continue;
             }
             let interrupted = self.foreground.notified();
@@ -176,11 +255,25 @@ impl SubscriptionApi {
             if SubscriptionConfig::load(&self.paths)? != config {
                 break;
             }
-            if !self.activation_idle(id)? {
+            if !self.activation_idle(id)?
+                || self.cooling(id, &model.model_id)
+                || self.is_rejected_current(id)
+            {
                 continue;
             }
-            attempts.insert(id.clone(), unix_now() + FIVE_HOURS);
-            atomic_write(&ledger_path, &serde_json::to_vec_pretty(&attempts)?)?;
+            let started = unix_now();
+            // A crash before receiving a terminal event must not lock out a full week.
+            let mut record = |short_delay: u64, week_delay: u64| -> anyhow::Result<()> {
+                if short {
+                    attempts.insert(id.clone(), started + short_delay);
+                }
+                if week {
+                    attempts.insert(week_key.clone(), started + week_delay);
+                }
+                atomic_write(&ledger_path, &serde_json::to_vec_pretty(&attempts)?)?;
+                Ok(())
+            };
+            record(FAILURE_BACKOFF, FAILURE_BACKOFF)?;
             let outcome = tokio::select! {
                 biased;
                 _ = &mut interrupted => "interrupted",
@@ -192,10 +285,17 @@ impl SubscriptionApi {
                     }
                 },
             };
+            match outcome {
+                "completed" => record(FIVE_HOURS, WEEK)?,
+                "interrupted" => record(POLL_INTERVAL.as_secs(), POLL_INTERVAL.as_secs())?,
+                _ => {}
+            }
             crate::runtime::append_log(
                 &self.paths,
                 "subscription.activation.attempt",
-                json!({"recordId":id,"model":model.model_id,"outcome":outcome,"nextAttemptAt":attempts[id]}),
+                json!({"recordId":id,"model":model.model_id,"outcome":outcome,
+                    "short":short,"week":week,"shortNextAt":attempts.get(id),
+                    "weekNextAt":attempts.get(&week_key)}),
             );
         }
         Ok(())
