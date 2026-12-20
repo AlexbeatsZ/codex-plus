@@ -663,7 +663,10 @@ test("renders account buttons before independent usage requests finish", async (
   assert.equal(dom.window.document.querySelectorAll(".cp-usage-loading").length, 2);
   assert.equal(dom.window.document.querySelector(".cp-account-list + .cp-account-list-actions [data-cp-add]")?.textContent, "导入 auth.json");
   assert.equal(dom.window.document.querySelector("[data-cp-web-login]")?.textContent, "网页登录新账户");
-  assert.equal(dom.window.document.querySelector(".cp-account-tabs"), null);
+  assert.deepEqual(
+    [...dom.window.document.querySelectorAll(".cp-account-tabs [data-cp-account-tab]")].map((b) => b.textContent),
+    ["账户列表", "聚合 Codex"],
+  );
 
   usageOne.resolve({
     status: "ok",
@@ -875,6 +878,135 @@ test("file selection only fills the textarea and import requires the second butt
   assert.equal(imports[0].payload.authContents, auth);
   assert.equal(dom.window.document.querySelector("[data-cp-add]")?.textContent, "导入 auth.json");
   assert.equal(dom.window.document.querySelector("[data-cp-auth]"), null);
+});
+
+test("batch file selection queues multiple auth.json files, validates upfront, and handles partial failures", async () => {
+  const calls = [];
+  const authA = JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: "a" } });
+  const authB = JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: "b" } });
+  const authBadBackend = JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: "bad" } });
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/accounts/list") return { status: "ok", accounts: [] };
+    if (path === "/accounts/import") {
+      if (payload.authContents === authBadBackend) return { status: "failed", message: "令牌格式不受支持" };
+      return { status: "ok", account: { recordId: "x", accountId: "workspace" } };
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+  await flush();
+  dom.window.document.querySelector("[data-codex-plus-account-item]").click();
+  await flush();
+  dom.window.document.querySelector("[data-cp-add]").click();
+  await flush();
+  const fileInput = dom.window.document.querySelector("[data-cp-file]");
+  assert.equal(fileInput.multiple, true);
+
+  // Pick 3 files: 2 valid JSON + 1 invalid JSON
+  Object.defineProperty(fileInput, "files", {
+    configurable: true,
+    value: [
+      { name: "a.json", text: async () => authA },
+      { name: "broken.json", text: async () => "not-json" },
+      { name: "b.json", text: async () => authB },
+    ],
+  });
+  fileInput.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush(6);
+  assert.equal(calls.filter((c) => c.path === "/accounts/import").length, 0);
+  assert.equal(dom.window.document.querySelectorAll("[data-cp-batch-row]").length, 3);
+  assert.equal(dom.window.document.querySelector("[data-cp-import]").textContent, "批量导入 (2)");
+
+  // Remove the invalid file, then batch import remaining 2 valid files
+  dom.window.document.querySelector('[data-cp-batch-remove="1"]').click();
+  await flush();
+  assert.equal(dom.window.document.querySelectorAll("[data-cp-batch-row]").length, 2);
+  dom.window.document.querySelector("[data-cp-import]").click();
+  await flush(10);
+  const imports = calls.filter((c) => c.path === "/accounts/import");
+  assert.equal(imports.length, 2);
+  assert.equal(imports[0].payload.authContents, authA);
+  assert.equal(imports[1].payload.authContents, authB);
+  assert.equal(dom.window.document.querySelector("[data-cp-batch-list]"), null);
+  assert.match(dom.window.document.querySelector(".cp-account-status").textContent, /已批量导入 2 个账户/);
+
+  // Partial failure: 1 succeeds, 1 fails backend validation -> keeps only failed file
+  dom.window.document.querySelector("[data-cp-add]").click();
+  await flush();
+  const fileInput2 = dom.window.document.querySelector("[data-cp-file]");
+  Object.defineProperty(fileInput2, "files", {
+    configurable: true,
+    value: [
+      { name: "ok.json", text: async () => authA },
+      { name: "bad.json", text: async () => authBadBackend },
+    ],
+  });
+  fileInput2.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush(6);
+  dom.window.document.querySelector("[data-cp-import]").click();
+  await flush(10);
+  assert.equal(dom.window.document.querySelectorAll("[data-cp-batch-row]").length, 1);
+  assert.match(dom.window.document.querySelector('[data-cp-batch-row="0"]').textContent, /bad\.json/);
+  assert.match(dom.window.document.querySelector('[data-cp-batch-row="0"]').textContent, /令牌格式不受支持/);
+  assert.match(dom.window.document.querySelector(".cp-account-status").textContent, /已导入 1 个账户，1 个失败/);
+  dom.window.close();
+});
+
+test("account management modal manages aggregated Codex pool directly via 聚合 Codex tab and flushes autosave on tab switch", async () => {
+  const saves = [];
+  const dom = setup(async (path, payload) => {
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts: [
+        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", active: true },
+        { recordId: "b", accountId: "w", name: "Xia", alias: "副号", email: "b@example.com", active: false },
+      ],
+    };
+    if (path === "/accounts/usage") return { status: "ok", usage: { rate_limit: { primary_window: { used_percent: 20, limit_window_seconds: 18000 }, secondary_window: { used_percent: 10, limit_window_seconds: 604800 } } } };
+    if (path === "/api-providers/subscription/get") return {
+      status: "ok",
+      config: { enabled: true, accountOrder: ["a"], accountPriority: [], models: [], proxyUrl: "" },
+      accounts: [
+        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", active: true },
+        { recordId: "b", accountId: "w", name: "Xia", alias: "副号", email: "b@example.com", active: false },
+      ],
+      quotaStates: [],
+    };
+    if (path === "/api-providers/subscription/save") {
+      saves.push(structuredClone(payload));
+      return { status: "ok", config: payload, quotaStates: [] };
+    }
+    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    throw new Error(`unexpected ${path}`);
+  });
+  await flush();
+  dom.window.document.querySelector("[data-codex-plus-account-item]").click();
+  await flush(6);
+
+  const modal = dom.window.document.getElementById("codex-plus-account-modal");
+  assert.ok(modal.querySelector('[data-cp-account-tab="accounts"]'));
+  assert.ok(modal.querySelector('[data-cp-account-tab="pool"]'));
+
+  // Switch to 聚合 Codex tab inside 账户管理 modal
+  modal.querySelector('[data-cp-account-tab="pool"]').click();
+  await flush(8);
+  assert.equal(dom.window.document.getElementById("codex-plus-api-modal"), null);
+  assert.match(modal.textContent, /聚合 Codex 路由管理/);
+  assert.match(modal.textContent, /启用聚合 Codex/);
+  assert.match(modal.textContent, /主号 \(Alex\)/);
+  assert.match(modal.textContent, /副号 \(Xia\)/);
+
+  // Add account "b" into the aggregated pool, then switch back to 账户列表 -> flushes save!
+  const checkB = modal.querySelector('[data-sub-account="b"]');
+  checkB.checked = true;
+  checkB.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush();
+  modal.querySelector('[data-cp-account-tab="accounts"]').click();
+  await flush(8);
+  assert.ok(saves.length >= 1);
+  assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+  assert.ok(modal.querySelector('[data-record-id="a"]'));
+  dom.window.close();
 });
 
 test("deletes only an inactive saved account after explicit confirmation", async () => {
