@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 26;
+  const VERSION = 27;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -199,6 +199,9 @@
       .cp-acc-row { border-bottom:1px solid var(--cp-divider); position:relative; }
       .cp-acc-row:last-child { border-bottom:0; }
       .cp-acc-row[data-active="true"] > .cp-acc-line { box-shadow:inset 2px 0 0 var(--cp-accent); }
+      .cp-acc-row[data-temporary="true"] { background:rgba(245,158,11,.075); box-shadow:inset 3px 0 0 #f59e0b; }
+      .cp-acc-row[data-temporary="true"] > .cp-acc-line { background:linear-gradient(90deg,rgba(245,158,11,.16),rgba(245,158,11,.045) 62%,transparent); }
+      .cp-acc-row[data-temporary="true"] > .cp-acc-line:hover { background:linear-gradient(90deg,rgba(245,158,11,.22),rgba(245,158,11,.08) 62%,transparent); }
       .cp-acc-line { display:grid; grid-template-columns:68px minmax(0,1fr) 146px auto; align-items:center; gap:14px; padding:12px; cursor:pointer; transition:background-color .1s ease; }
       .cp-acc-line:hover { background:var(--cp-surface-hover); }
       .cp-acc-lead { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
@@ -215,11 +218,23 @@
       .cp-acc-meter-fill[data-tone="warn"] { background:#eab308; }
       .cp-acc-meter-fill[data-tone="danger"] { background:#f87171; }
       .cp-acc-meter-status { font-size:11px; color:var(--cp-muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-acc-quota-summary { display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:10px; font-variant-numeric:tabular-nums; }
+      .cp-acc-quota-summary span { display:grid; gap:2px; padding:4px 6px; border:1px solid var(--cp-divider); border-radius:6px; color:var(--cp-muted); white-space:normal; overflow:visible; line-height:1.15; }
+      .cp-acc-quota-summary strong { color:var(--cp-text); font-weight:600; }
+      .cp-acc-quota-summary span[data-tone="warn"] strong { color:#eab308; }
+      .cp-acc-quota-summary span[data-tone="danger"] strong { color:#f87171; }
       .cp-acc-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
-      .cp-temp-control,.cp-order-actions { display:flex; align-items:center; }
-      .cp-temp-control { gap:6px; color:var(--cp-muted); font-size:12px; cursor:pointer; margin:0 9px; }
-      .cp-temp-control:has(:checked) { color:var(--cp-text); }
-      .cp-order-actions { width:56px; }
+      .cp-temp-button { display:inline-flex; align-items:center; gap:6px; min-height:27px; padding:0 9px; border:1px solid var(--cp-border); border-radius:7px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+      .cp-temp-button:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-temp-button:disabled { opacity:.48; cursor:not-allowed; }
+      .cp-temp-button-dot { width:7px; height:7px; border-radius:50%; background:currentColor; opacity:.72; }
+      .cp-temp-button.is-active { color:#fbbf24; border-color:rgba(245,158,11,.62); background:rgba(245,158,11,.18); box-shadow:0 0 0 2px rgba(245,158,11,.08); }
+      .cp-temp-button.is-active .cp-temp-button-dot { background:#fbbf24; box-shadow:0 0 8px rgba(245,158,11,.8); opacity:1; }
+      .cp-temp-ghost { display:flex; align-items:center; gap:9px; min-height:46px; margin:5px 0; padding:0 13px; border:1px dashed rgba(245,158,11,.7); border-radius:9px; color:#fbbf24; background:repeating-linear-gradient(135deg,rgba(245,158,11,.12) 0 8px,rgba(245,158,11,.045) 8px 16px); opacity:.82; pointer-events:none; }
+      .cp-temp-ghost-mark { width:18px; height:18px; border:1px solid rgba(245,158,11,.7); border-radius:5px; display:grid; place-items:center; font-size:11px; font-weight:700; }
+      .cp-temp-ghost-name { color:#fde68a; font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-temp-ghost-note { color:rgba(253,230,138,.72); font-size:11px; margin-left:auto; white-space:nowrap; }
+      .cp-order-actions { display:none; }
       .cp-icon-btn svg { width:16px; height:16px; }
       .cp-remove:hover:not(:disabled) { color:#ed6969; background:#ed696915; }
       .cp-account-state { display:inline-flex; align-items:center; justify-content:center; min-height:26px; padding:0 8px; border:1px solid rgba(51,156,255,.28); border-radius:7px; color:#9ecdf4; background:rgba(51,156,255,.08); font-size:11.5px; white-space:nowrap; }
@@ -227,6 +242,7 @@
       .cp-acc-detail-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; margin-top:8px; }
       .cp-detail-card { padding:4px 10px; display:grid; gap:7px; align-content:start; min-width:0; }
       .cp-detail-card-title { margin:0; font-size:13px; font-weight:600; color:var(--cp-text); }
+      .cp-detail-card-title-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
       .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:0 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); flex:0 0 auto; }
       .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.15); }
       .cp-pool-routing { color:var(--cp-muted); }
@@ -302,11 +318,11 @@
       .cp-pop-all { color:inherit; font-family:inherit; font-variant-numeric:tabular-nums; }
       .cp-pop-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px 6px; font-size:11px; opacity:.56; }
       .cp-pop-divider { height:1px; margin:0 6px; background:rgba(255,255,255,.08); }
-      .cp-pop-cols { display:grid; grid-template-columns:minmax(0,1fr) 48px 48px; gap:8px; padding:7px 8px 4px; font-size:11px; opacity:.5; }
+      .cp-pop-cols { display:grid; grid-template-columns:minmax(0,1fr) 58px 58px; gap:8px; padding:7px 8px 4px; font-size:11px; opacity:.5; }
       .cp-pop-cols > :first-child { padding-left:12px; }
       .cp-pop-cols > :not(:first-child) { text-align:right; }
       .cp-pop-list { max-height:264px; overflow-y:auto; padding:2px 2px 4px; scrollbar-width:thin; }
-      .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 48px 48px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
+      .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 58px 58px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
       .cp-pop-row:hover { background:rgba(255,255,255,.06); }
       .cp-pop-name-cell { display:flex; align-items:center; gap:6px; min-width:0; }
       .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
@@ -315,6 +331,7 @@
       .cp-pop-row[data-active="true"] .cp-pop-name { font-weight:600; }
       .cp-pop-metric { display:grid; gap:3px; }
       .cp-pop-pct { text-align:right; font-size:11.5px; line-height:1; }
+      .cp-pop-reset { text-align:right; color:rgba(255,255,255,.52); font-size:9.5px; line-height:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .cp-pop-pct[data-tone="warn"] { color:#eab308; }
       .cp-pop-pct[data-tone="danger"] { color:#f87171; }
       .cp-pop-pct[data-tone="muted"] { opacity:.48; }
@@ -339,6 +356,7 @@
       html.light .cp-pop-bar-fill,html[data-theme="light"] .cp-pop-bar-fill { background:rgba(28,28,30,.72); }
       html.light .cp-pop-pct[data-tone="warn"],html[data-theme="light"] .cp-pop-pct[data-tone="warn"] { color:#ca8a04; }
       html.light .cp-pop-pct[data-tone="danger"],html[data-theme="light"] .cp-pop-pct[data-tone="danger"] { color:#dc2626; }
+      html.light .cp-pop-reset,html[data-theme="light"] .cp-pop-reset { color:rgba(0,0,0,.5); }
       html.light .cp-pop-bar-fill[data-tone="warn"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="warn"] { background:#ca8a04; }
       html.light .cp-pop-bar-fill[data-tone="danger"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="danger"] { background:#dc2626; }
       .cp-account-badge { border-radius:999px; padding:1px 6px; color:#8cc9ff; background:rgba(51,156,255,.14); font-size:10px; line-height:18px; font-weight:600; }
@@ -1045,7 +1063,8 @@
       const tone = quotaTone(rem);
       const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "…" : errored ? "—" : "—");
       const width = rem != null ? rem : 0;
-      return `<div class="cp-pop-metric"><div class="cp-pop-pct" data-tone="${tone}">${escapeHtml(label)}</div><div class="cp-pop-bar"><span class="cp-pop-bar-fill" data-tone="${tone}" style="width:${width}%"></span></div></div>`;
+      const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, nowMs, { compact: true }) : "—";
+      return `<div class="cp-pop-metric"><div class="cp-pop-pct" data-tone="${tone}">${escapeHtml(label)}</div><div class="cp-pop-reset">${escapeHtml(reset)}</div><div class="cp-pop-bar"><span class="cp-pop-bar-fill" data-tone="${tone}" style="width:${width}%"></span></div></div>`;
     };
     const rowsMarkup = accounts.length
       ? accounts.map((account) => {
@@ -1380,6 +1399,38 @@
     if (!current) return { kind: "leave" };
     return current.groupId ? { kind: "group", groupId: current.groupId }
       : { kind: "position", index: current.slotIndex };
+  }
+
+  function sameTemporaryOrigin(current, fallback) {
+    if (!fallback || fallback.kind === "leave") return current == null;
+    if (!current) return false;
+    if (fallback.kind === "group") return current.groupId === fallback.groupId;
+    return current.kind === "account" && current.slotIndex === Number(fallback.index);
+  }
+
+  function temporaryGhostState(config, byId) {
+    const positions = new Map();
+    const groups = new Map();
+    for (const [id, rule] of Object.entries(config?.accountTemporary || {})) {
+      const account = byId.get(id);
+      const fallback = rule?.fallback;
+      if (!account || !fallback || fallback.kind === "leave") continue;
+      if (sameTemporaryOrigin(findAccountSlot(config, id), fallback)) continue;
+      const { displayName } = accountDisplay(account);
+      const label = fallback.kind === "group" ? "原小组" : `原位置 ${Number(fallback.index) + 1}`;
+      const markup = `<div class="cp-temp-ghost" data-temp-ghost-for="${escapeHtml(id)}" aria-hidden="true"><span class="cp-temp-ghost-mark">↩</span><span class="cp-temp-ghost-name">${escapeHtml(displayName)}</span><span class="cp-temp-ghost-note">临时占位 · ${escapeHtml(label)} · 条件满足后返回</span></div>`;
+      if (fallback.kind === "group") {
+        const list = groups.get(fallback.groupId) || [];
+        list.push(markup);
+        groups.set(fallback.groupId, list);
+      } else {
+        const index = Math.max(0, Number(fallback.index) || 0);
+        const list = positions.get(index) || [];
+        list.push(markup);
+        positions.set(index, list);
+      }
+    }
+    return { positions, groups };
   }
 
   // A destination index refers to the schedule after removing the source.
@@ -1847,10 +1898,10 @@
       const rem = win?.remaining;
       const tone = quotaTone(rem);
       const val = rem != null ? `${rem.toFixed(0)}%` : "—";
-      const width = rem != null ? rem : 0;
-      return `<div class="cp-acc-meter"><span>${label}</span><span class="cp-acc-meter-bar"><span class="cp-acc-meter-fill" data-tone="${tone}" style="width:${width}%"></span></span><span class="cp-acc-meter-val" data-tone="${tone}">${val}</span></div>`;
+      const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, Date.now(), { compact: true }) : "未知重置";
+      return `<span data-tone="${tone}"><strong>${label} ${val}</strong><small>${escapeHtml(reset)}</small></span>`;
     };
-    return `${row("5h", pair.short)}${row("周", pair.long)}`;
+    return `<div class="cp-acc-quota-summary">${row("5h", pair.short)}${row("周", pair.long)}</div>`;
   }
 
   function syncUsageSlot(recordId) {
@@ -1924,6 +1975,7 @@
       return;
     }
     const byId = new Map(state.accounts.map((a) => [String(a?.recordId || ""), a]));
+    const ghosts = temporaryGhostState(config, byId);
     const slots = config.poolSlots || [];
     const inPoolIds = new Set(config.accountOrder || []);
     const otherIds = state.accounts.map((a) => String(a?.recordId || "")).filter((id) => !inPoolIds.has(id));
@@ -1932,11 +1984,12 @@
       listMarkup = '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
     } else {
       const gap = (index) => `<div class="cp-insert" data-insert="${index}">${slots.length ? "" : "拖到这里，作为第 1 位"}</div>`;
+      const ghostAt = (index) => (ghosts.positions.get(index) || []).join("");
       const slotsMarkup = `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序<span class="cp-sched-section-count">${slots.length}</span></span><span>拖动左侧手柄调整位置 · 点击账户看详情</span></div>
-        <div class="cp-sched-stack" data-pool-schedule>${gap(0)}${slots.map((slot, idx) => (
+        <div class="cp-sched-stack" data-pool-schedule>${gap(0)}${ghostAt(0)}${slots.map((slot, idx) => (
           slot.kind === "account" ? standaloneSlotMarkup(byId.get(slot.recordId), idx, slots.length, config)
-            : groupSlotMarkup(slot, idx, slots.length, byId, config)
-        ) + gap(idx + 1)).join("")}</div>`;
+            : groupSlotMarkup(slot, idx, slots.length, byId, config, ghosts.groups)
+        ) + gap(idx + 1) + ghostAt(idx + 1)).join("")}</div>`;
       const otherMarkup = `<div class="cp-sched-section-head"><span class="cp-sched-section-title">未参与<span class="cp-sched-section-count">${otherIds.length}</span></span></div>
         <div class="cp-account-list" data-pool-drop-unassigned>${otherIds.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex: -1, groupId: null, config })).join("") || '<div class="cp-group-empty">拖到这里，停止参与聚合</div>'}</div>`;
       listMarkup = `${slotsMarkup}${otherMarkup}`;
@@ -2129,7 +2182,8 @@
       });
     });
     body.querySelectorAll("[data-pool-temp-switch]").forEach((input) => {
-      input.addEventListener("change", () => {
+      input.addEventListener("change", (event) => {
+        event.stopPropagation();
         syncPoolModels(body);
         const id = input.dataset.poolTempSwitch;
         if (input.checked) {
@@ -2299,7 +2353,7 @@
     return `<div class="cp-sched-slot" data-pool-slot="${slotIndex}">${poolAccountRowMarkup(account, { slotIndex, slotTotal, groupId: null, config })}</div>`;
   }
 
-  function groupSlotMarkup(group, slotIndex, slotTotal, byId, config) {
+  function groupSlotMarkup(group, slotIndex, slotTotal, byId, config, groupGhosts = new Map()) {
     const busy = state.poolBusy;
     const members = (group.members || [])
       .filter((id) => byId.has(id))
@@ -2308,8 +2362,10 @@
     const titleMarkup = editing
       ? `<div class="cp-account-rename"><input class="cp-account-rename-input" style="height:24px;width:150px" data-pool-group-rename-input="${escapeHtml(group.id)}" value="${escapeHtml(state.groupNameDraft)}" maxlength="40" aria-label="小组名称"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-pool-group-rename-save="${escapeHtml(group.id)}">保存</button><button type="button" class="cp-account-button cp-btn-compact" data-pool-group-rename-cancel>取消</button></span></div>`
       : `<span class="cp-group-title">${escapeHtml(group.name)}</span><button type="button" class="cp-account-pencil" data-pool-group-rename-start="${escapeHtml(group.id)}" title="重命名小组" aria-label="重命名小组">${pencilIcon()}</button><span class="cp-group-hint">${members.length} 个 · 活跃对话少的优先</span>`;
-    const bodyMarkup = members.length
-      ? `<div class="cp-account-list" style="border:0;border-radius:0 0 10px 10px">${members.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex, slotTotal, groupId: group.id, config })).join("")}</div>`
+    const ghostMarkup = (groupGhosts.get(group.id) || []).join("");
+    const memberMarkup = members.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex, slotTotal, groupId: group.id, config })).join("");
+    const bodyMarkup = members.length || ghostMarkup
+      ? `<div class="cp-account-list" style="border:0;border-radius:0 0 10px 10px">${memberMarkup}${ghostMarkup}</div>`
       : '<div class="cp-group-empty">将账户拖到这里</div>';
     return `<section class="cp-sched-slot" data-pool-slot="${slotIndex}" data-group-id="${escapeHtml(group.id)}">
       <div class="cp-group-head" data-drag-slot="${slotIndex}" draggable="true">
@@ -2319,8 +2375,6 @@
           ${titleMarkup}
         </div>
         <div class="cp-group-head-right">
-          <button type="button" class="cp-account-button cp-btn-icon" data-pool-slot-up="${slotIndex}" title="上移，按住 Shift 置顶" aria-label="上移小组" ${busy || slotIndex <= 0 ? "disabled" : ""}>↑</button>
-          <button type="button" class="cp-account-button cp-btn-icon" data-pool-slot-down="${slotIndex}" title="下移，按住 Shift 置底" aria-label="下移小组" ${busy || slotIndex >= slotTotal - 1 ? "disabled" : ""}>↓</button>
           <button type="button" class="cp-account-button cp-btn-compact" data-pool-group-delete="${escapeHtml(group.id)}" title="解散小组（成员移回未参与）" ${busy ? "disabled" : ""}>解散</button>
         </div>
       </div>
@@ -2354,10 +2408,9 @@
       ? '<span class="cp-account-state" aria-label="当前账户">当前账户</span>'
       : `<button type="button" class="cp-account-button cp-btn-compact" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
 
-    const tempControl = `<label class="cp-temp-control" title="${tempActive ? "关闭后保留当前位置" : "记住当前位置，条件达成后自动返回"}">
-      <span>临时</span><span class="cp-toggle"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span>
-    </label>`;
-    const orderActions = isStandalone ? `<button type="button" class="cp-icon-btn" data-pool-slot-up="${slotIndex}" title="上移，Shift 置顶" aria-label="上移账户" ${poolBusy || slotIndex === 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-icon-btn" data-pool-slot-down="${slotIndex}" title="下移，Shift 置底" aria-label="下移账户" ${poolBusy || slotIndex === slotTotal - 1 ? "disabled" : ""}>↓</button>` : "";
+    const tempControl = "";
+    const tempToggle = `<label class="cp-temp-control" title="${tempActive ? "关闭临时状态" : "记住当前位置，条件达成后自动返回"}"><span>启用</span><span class="cp-toggle"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>`;
+    const orderActions = "";
 
     let detailMarkup = "";
     if (open) {
@@ -2371,17 +2424,17 @@
             <h4 class="cp-detail-card-title">额度与重置卡</h4>
             <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
             ${healthHtml}
+            ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool)}
           </div>
           <div class="cp-detail-card">
-            <h4 class="cp-detail-card-title">${tempActive ? "临时加入" : "额度设置"}</h4>
-            <div class="cp-pool-note">${tempActive ? "已记住原位置，可继续拖动。关闭临时开关会保留当前位置。" : "开启「临时」后再拖动，达标时自动回到原位置。"}</div>
+            <div class="cp-detail-card-title-row"><h4 class="cp-detail-card-title">临时加入</h4>${tempToggle}</div>
+            ${tempActive ? `<div class="cp-pool-note">已记住原位置，可继续拖动。达标后自动回到原位置。</div>` : ""}
             ${tempActive ? poolTemporaryEditor(id, temp, config, poolBusy) : ""}
-            ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool)}
           </div>
         </div>
       </div>`;
     }
-    return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}">
+    return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}" data-temporary="${tempActive}">
       <div class="cp-acc-line" data-drag-account="${escapeHtml(id)}" draggable="${!renaming}" data-cp-row-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${open}" aria-label="${escapeHtml(displayName)}账户详情">
         <div class="cp-acc-lead">${leadSlot}<span class="cp-acc-chev" aria-hidden="true">›</span></div>
         <div class="cp-account-main">

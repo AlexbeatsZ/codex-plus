@@ -1100,9 +1100,11 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
   reserveA.value = "15";
   reserveA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 
-  // Move "auto" group above slot 0 (Account a) via Shift+Up
-  const autoUp = modal.querySelector('[data-group-id="auto"] [data-pool-slot-up]');
-  autoUp.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  // Move "auto" group above slot 0 (Account a) by dragging its handle
+  const autoHead = modal.querySelector('[data-group-id="auto"] [data-drag-slot]');
+  const firstInsert = modal.querySelector('[data-insert="0"]');
+  autoHead.dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+  firstInsert.dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
   await flush(4);
 
   modal.querySelector(".cp-account-close").click();
