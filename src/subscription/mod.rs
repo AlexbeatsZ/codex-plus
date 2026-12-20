@@ -144,8 +144,31 @@ impl SubscriptionApi {
         self.usage_observed.notify_waiters();
     }
 
+    // Off-schedule accounts cannot be sent a request just to check a timer.
+    // Reconcile their return before choosing candidates, including an empty pool.
+    fn scheduled_config(&self) -> anyhow::Result<SubscriptionConfig> {
+        let mut config = SubscriptionConfig::load(&self.paths)?;
+        if config
+            .account_temporary
+            .keys()
+            .any(|id| !config.account_order.contains(id))
+        {
+            let _guard = self.config_lock.lock().unwrap();
+            config = SubscriptionConfig::load(&self.paths)?;
+            for (id, rule) in config.account_temporary.clone() {
+                if !config.account_order.contains(&id)
+                    && rule.can_return()
+                    && let Some(reason) = self.check_temporary_time_only(&id, &rule)
+                {
+                    self.retire_temporary_unlocked(&mut config, &id, reason)?;
+                }
+            }
+        }
+        Ok(config)
+    }
+
     pub async fn pool_has_available_account(&self) -> bool {
-        let Ok(config) = SubscriptionConfig::load(&self.paths) else {
+        let Ok(config) = self.scheduled_config() else {
             return false;
         };
         if !config.enabled || config.account_order.is_empty() {
@@ -224,17 +247,7 @@ impl SubscriptionApi {
         let (config, quota_states) = {
             let _guard = self.config_lock.lock().unwrap();
             let mut config = SubscriptionConfig::load(&self.paths)?;
-            let temp_ids: Vec<String> = config
-                .account_order
-                .iter()
-                .filter(|id| {
-                    config
-                        .account_temporary
-                        .get(*id)
-                        .is_some_and(|t| t.enabled())
-                })
-                .cloned()
-                .collect();
+            let temp_ids: Vec<_> = config.account_temporary.keys().cloned().collect();
             for id in temp_ids {
                 let Some(temp) = config
                     .account_temporary
@@ -336,7 +349,7 @@ impl SubscriptionApi {
             .retain(|id, _| config.account_priority.contains(id));
         config
             .account_temporary
-            .retain(|id, _| config.account_order.contains(id));
+            .retain(|id, rule| config.account_order.contains(id) || rule.can_return());
         if config.enabled {
             let templates = crate::native_gateway::known_templates(&self.paths);
             let unknown: Vec<&str> = config
@@ -572,7 +585,7 @@ impl SubscriptionApi {
                 "账户池使用原生 Responses v2 压缩，请使用 codex-plus 账户池 provider",
             );
         }
-        let config = match SubscriptionConfig::load(&self.paths) {
+        let config = match self.scheduled_config() {
             Ok(c) => c,
             Err(_) => {
                 return error(

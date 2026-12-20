@@ -183,7 +183,7 @@ impl SubscriptionApi {
     }
 
     async fn activate_idle_accounts(&self) -> anyhow::Result<()> {
-        let config = SubscriptionConfig::load(&self.paths)?;
+        let config = self.scheduled_config()?;
         if !config.enabled || !config.auto_activate {
             return Ok(());
         }
