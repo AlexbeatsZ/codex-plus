@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const core = window.__codexPlusCore;
-  const VERSION = 4;
+  const VERSION = 5;
   if (window.__codexPlusQuotaRouting?.version === VERSION) return;
   window.__codexPlusQuotaRouting?.destroy?.();
 
@@ -117,6 +117,13 @@
 
   function isFamily(value) {
     return isDescriptor(value) && typeof value.read === "function";
+  }
+
+  // A conversation module exposes many unrelated families. A first-match
+  // fallback can silently read the previous turn or the global default.
+  function namedFamily(mod, keys) {
+    for (const key of keys) if (isFamily(mod[key])) return mod[key];
+    return null;
   }
 
   function resolveMemberSymbol(family) {
@@ -267,7 +274,7 @@
     });
   }
 
-  function patchFamily(family, native, project) {
+  function patchFamily(family, native, project, localOnly = false) {
     if (!family || typeof family.resolve !== "function" || typeof family.read !== "function") return;
     const memberSym = resolveMemberSymbol(family);
     if (memberSym) {
@@ -275,6 +282,7 @@
       const cache = new WeakMap();
       const resolveMember = function (root, chain, key, ...rest) {
         const member = originalMember.call(this, root, chain, key, ...rest);
+        if (localOnly && key !== "local") return member;
         const node = chain?.get?.(native.composer.id);
         if (!node || typeof root?.graph?.derived$ !== "function" || typeof root?.graph?.signal$ !== "function"
             || typeof member?.value?.get !== "function") {
@@ -289,6 +297,7 @@
       return;
     }
     // Legacy Jotai family: resolve() returns a per-key descriptor whose resolve() returns an atom.
+    if (localOnly) return;
     const originalResolve = family.resolve;
     const originalRead = family.read;
     const prepare = (root, chain, key) => {
@@ -316,6 +325,11 @@
     return false;
   }
 
+  function projectLocalReasons(current) {
+    if (typeof current !== "string") return current;
+    return current.split(",").filter(reason => reason !== "usage-limit" && reason !== "reserve-limit").join(",");
+  }
+
   function discoverNative(require) {
     const quotaHit = findModuleWithExport(
       require,
@@ -324,6 +338,11 @@
       (mod) => findExport(mod, ["U"], (value) => isDescriptor(value) && !isFamily(value)),
     );
     if (!quotaHit) return null;
+    // The 0.179 composer consumes a root-cached per-host reason string,
+    // computed outside ComposerScope. The underlying quota alone is insufficient.
+    const quotaSource = String(require.m?.[quotaHit.id] || "");
+    const localReasons = quotaSource.includes("reserve-limit") && quotaSource.includes("usage-limit")
+      ? namedFamily(quotaHit.mod, ["o"]) : null;
     const reserveHit = findModuleWithExport(
       require,
       ["eLmE"],
@@ -354,7 +373,7 @@
       require,
       ["Biv6", "tl5a"],
       [],
-      (mod) => findExport(mod, ["aG"], isDescriptor),
+      (mod) => namedFamily(mod, ["aG", "dX"]),
     );
     if (!convHit) return null;
 
@@ -362,7 +381,7 @@
       require,
       ["an0a"],
       ["activeLocalProjectCwd", "conversationCwd", "conversationHostId"],
-      (mod) => findExport(mod, ["XH"], isDescriptor),
+      (mod) => findExport(mod, ["XH", "X"], isDescriptor),
     );
     if (!locationHit) return null;
 
@@ -382,7 +401,7 @@
         require,
         ["Eklu"],
         ["selection", "target", "write"],
-        (mod) => findExport(mod, ["mE", "EX"], isDescriptor),
+        (mod) => namedFamily(mod, ["mE", "EX", "m"]),
       );
       cachedPending = hit?.picked || null;
       return cachedPending;
@@ -436,6 +455,7 @@
       getPending,
       config: configHit.picked,
       quota: quotaHit.picked,
+      localReasons,
       reserveFamilies: reserveHit.picked,
     };
   }
@@ -448,6 +468,7 @@
     if (!native) return false;
     runtimeState = { native, root: null, rootChain: null, originalQuotaResolve: null };
     patchDescriptor(native.quota, native, () => false, true);
+    if (native.localReasons) patchFamily(native.localReasons, native, projectLocalReasons, true);
     for (const family of native.reserveFamilies) {
       patchFamily(family, native, projectReserveValue);
     }
@@ -458,6 +479,7 @@
       reserveFamilies: native.reserveFamilies.length,
       hasDraftFamily: !!native.draftSettings,
       hasPending: !!native.getPending(),
+      hasLocalReasons: !!native.localReasons,
     });
     // Existing hooks need to resolve the new per-composer signals/atoms once.
     window.__codexPlusModelRouting?.refreshNativeModelQueries?.();

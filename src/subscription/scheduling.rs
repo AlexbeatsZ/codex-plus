@@ -93,14 +93,37 @@ impl SubscriptionApi {
     }
 
     pub(super) fn scheduling_states(&self, config: &SubscriptionConfig) -> Vec<Value> {
+        let slots = config.effective_slots();
+        let mut slot_meta: HashMap<String, (usize, Option<String>)> = HashMap::new();
+        for (slot_idx, slot) in slots.iter().enumerate() {
+            match slot {
+                config::PoolSlot::Account { record_id } => {
+                    slot_meta.insert(record_id.clone(), (slot_idx, None));
+                }
+                config::PoolSlot::Group { id, members, .. } => {
+                    for member in members {
+                        slot_meta.insert(member.clone(), (slot_idx, Some(id.clone())));
+                    }
+                }
+            }
+        }
         config
             .account_order
             .iter()
             .map(|id| {
                 let usage = self.quota.latest_unexpired_usage(id);
-                json!({"recordId":id,"weeklyScore":usage.as_ref().and_then(weekly_score),
-                "available":usage.as_ref().map(available),
-                "priority":config.account_priority.iter().position(|p| p == id).map(|p| p+1)})
+                let (slot_index, group_id) = slot_meta
+                    .get(id)
+                    .map(|(i, g)| (Some(*i), g.clone()))
+                    .unwrap_or((None, None));
+                json!({
+                    "recordId": id,
+                    "weeklyScore": usage.as_ref().and_then(weekly_score),
+                    "available": usage.as_ref().map(available),
+                    "priority": config.account_priority.iter().position(|p| p == id).map(|p| p + 1),
+                    "slotIndex": slot_index,
+                    "groupId": group_id,
+                })
             })
             .collect()
     }
@@ -192,24 +215,30 @@ impl SubscriptionApi {
         }
         let current = SubscriptionConfig::load(&self.paths).unwrap_or_else(|_| config.clone());
         candidates.retain(|(id, _, _)| current.account_order.contains(id));
+        let slots = current.effective_slots();
+        let mut slot_of: HashMap<String, usize> = HashMap::new();
+        for (slot_idx, slot) in slots.iter().enumerate() {
+            match slot {
+                config::PoolSlot::Account { record_id } => {
+                    slot_of.entry(record_id.clone()).or_insert(slot_idx);
+                }
+                config::PoolSlot::Group { members, .. } => {
+                    for member in members {
+                        slot_of.entry(member.clone()).or_insert(slot_idx);
+                    }
+                }
+            }
+        }
         let bound = request.preferred(self);
         candidates.sort_by(|a, b| {
-            let priority = |id: &String| current.account_priority.iter().position(|p| p == id);
-            let affinity = |id: &String| bound.as_ref() == Some(id);
-            let tier = |id: &String| {
-                if current.force_priority && priority(id).is_some() {
-                    0
-                } else if affinity(id) {
-                    1
-                } else if priority(id).is_some() {
-                    2
-                } else {
-                    3
-                }
+            let slot_rank = |id: &String| slot_of.get(id).copied().unwrap_or(usize::MAX);
+            let not_affinity = |id: &String| bound.as_ref() != Some(id);
+            let primary = if current.force_priority {
+                (slot_rank(&a.0), not_affinity(&a.0)).cmp(&(slot_rank(&b.0), not_affinity(&b.0)))
+            } else {
+                (not_affinity(&a.0), slot_rank(&a.0)).cmp(&(not_affinity(&b.0), slot_rank(&b.0)))
             };
-            tier(&a.0)
-                .cmp(&tier(&b.0))
-                .then_with(|| priority(&a.0).cmp(&priority(&b.0)))
+            primary
                 .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
                 .then_with(|| a.2.cmp(&b.2))
         });

@@ -1,5 +1,32 @@
 use super::*;
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PoolSlot {
+    Account {
+        #[serde(rename = "recordId")]
+        record_id: String,
+    },
+    Group {
+        id: String,
+        name: String,
+        #[serde(default)]
+        members: Vec<String>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FallbackTarget {
+    Leave,
+    Auto,
+    Group {
+        #[serde(rename = "groupId")]
+        group_id: String,
+    },
+    Priority,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SubscriptionConfig {
@@ -12,6 +39,10 @@ pub struct SubscriptionConfig {
     /// Ordered overrides within the explicitly enabled account set.
     #[serde(default)]
     pub account_priority: Vec<String>,
+    /// Optional ordered schedule combining standalone sequential accounts and
+    /// automatic-allocation groups (weekly-score ranked within each group).
+    #[serde(default)]
+    pub pool_slots: Vec<PoolSlot>,
     /// Optional exit conditions for priority-pool accounts; completing one
     /// removes the account from `account_priority` only (returns to auto pool).
     #[serde(default)]
@@ -24,8 +55,8 @@ pub struct SubscriptionConfig {
     pub proxy_url: String,
     #[serde(default)]
     pub account_reserves: HashMap<String, AccountReserve>,
-    /// Orthogonal temporary-join limits; completing one removes the account
-    /// from the entire pool (`account_order`, `account_priority`, etc.).
+    /// Temporary / conditional transition rules; completing one moves the
+    /// account to `fallback` (defaulting to removing from the entire pool).
     #[serde(default)]
     pub account_temporary: HashMap<String, AccountTemporary>,
 }
@@ -65,6 +96,8 @@ impl TemporaryResetTarget {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AccountTemporary {
     #[serde(default)]
+    pub short_remaining_percent: Option<u8>,
+    #[serde(default)]
     pub weekly_remaining_percent: Option<u8>,
     #[serde(default)]
     pub short_term_percent: Option<u8>,
@@ -74,11 +107,14 @@ pub struct AccountTemporary {
     pub duration_minutes: Option<u32>,
     #[serde(default)]
     pub until_reset: Option<TemporaryResetTarget>,
+    #[serde(default)]
+    pub fallback: Option<FallbackTarget>,
 }
 
 impl AccountTemporary {
     pub fn enabled(&self) -> bool {
-        self.weekly_remaining_percent.is_some()
+        self.short_remaining_percent.is_some()
+            || self.weekly_remaining_percent.is_some()
             || self.short_term_percent.is_some()
             || self.long_term_percent.is_some()
             || self.duration_minutes.is_some()
@@ -86,7 +122,8 @@ impl AccountTemporary {
     }
 
     pub fn needs_usage(&self) -> bool {
-        self.weekly_remaining_percent.is_some()
+        self.short_remaining_percent.is_some()
+            || self.weekly_remaining_percent.is_some()
             || self.short_term_percent.is_some()
             || self.long_term_percent.is_some()
             || self.until_reset.is_some()
@@ -94,6 +131,192 @@ impl AccountTemporary {
 }
 
 impl SubscriptionConfig {
+    pub fn effective_slots(&self) -> Vec<PoolSlot> {
+        if !self.pool_slots.is_empty() {
+            return self.pool_slots.clone();
+        }
+        let mut slots = Vec::new();
+        for id in &self.account_priority {
+            if self.account_order.contains(id) {
+                slots.push(PoolSlot::Account {
+                    record_id: id.clone(),
+                });
+            }
+        }
+        let auto_members: Vec<String> = self
+            .account_order
+            .iter()
+            .filter(|id| !self.account_priority.contains(id))
+            .cloned()
+            .collect();
+        if !auto_members.is_empty() {
+            slots.push(PoolSlot::Group {
+                id: "auto".into(),
+                name: "自动分配组".into(),
+                members: auto_members,
+            });
+        }
+        slots
+    }
+
+    pub fn sync_from_slots(&mut self) {
+        if self.pool_slots.is_empty() {
+            return;
+        }
+        let mut order = Vec::new();
+        let mut priority = Vec::new();
+        let mut seen = HashSet::new();
+        for slot in &mut self.pool_slots {
+            match slot {
+                PoolSlot::Account { record_id } => {
+                    if seen.insert(record_id.clone()) {
+                        order.push(record_id.clone());
+                        priority.push(record_id.clone());
+                    }
+                }
+                PoolSlot::Group { name, members, .. } => {
+                    *name = name.trim().to_string();
+                    members.retain(|id| seen.insert(id.clone()));
+                    order.extend(members.iter().cloned());
+                }
+            }
+        }
+        self.account_order = order;
+        self.account_priority = priority;
+    }
+
+    pub fn remove_from_slots(&mut self, id: &str) {
+        if !self.pool_slots.is_empty() {
+            self.pool_slots
+                .retain(|slot| !matches!(slot, PoolSlot::Account { record_id } if record_id == id));
+            for slot in &mut self.pool_slots {
+                if let PoolSlot::Group { members, .. } = slot {
+                    members.retain(|m| m != id);
+                }
+            }
+            self.sync_from_slots();
+        } else {
+            self.account_order.retain(|item| item != id);
+            self.account_priority.retain(|item| item != id);
+        }
+    }
+
+    /// Executes a conditional transition to `fallback`.
+    /// Returns `(left_pool, destination_label)`.
+    pub fn move_account_to_fallback(
+        &mut self,
+        id: &str,
+        fallback: &FallbackTarget,
+    ) -> (bool, String) {
+        self.account_temporary.remove(id);
+        self.account_priority_exit.remove(id);
+        match fallback {
+            FallbackTarget::Leave => {
+                self.remove_from_slots(id);
+                (true, "已自动移出额度池".into())
+            }
+            FallbackTarget::Auto => {
+                if !self.pool_slots.is_empty() {
+                    self.remove_from_slots(id);
+                    let target_idx = self
+                        .pool_slots
+                        .iter()
+                        .position(|s| matches!(s, PoolSlot::Group { id: gid, .. } if gid == "auto"))
+                        .or_else(|| {
+                            self.pool_slots
+                                .iter()
+                                .rposition(|s| matches!(s, PoolSlot::Group { .. }))
+                        });
+                    let group_name = if let Some(idx) = target_idx {
+                        if let PoolSlot::Group { name, members, .. } = &mut self.pool_slots[idx] {
+                            members.push(id.to_string());
+                            name.clone()
+                        } else {
+                            "自动分配组".into()
+                        }
+                    } else {
+                        self.pool_slots.push(PoolSlot::Group {
+                            id: "auto".into(),
+                            name: "自动分配组".into(),
+                            members: vec![id.to_string()],
+                        });
+                        "自动分配组".into()
+                    };
+                    self.sync_from_slots();
+                    (false, format!("已转入「{group_name}」"))
+                } else {
+                    self.account_priority.retain(|item| item != id);
+                    if !self.account_order.iter().any(|item| item == id) {
+                        self.account_order.push(id.to_string());
+                    }
+                    (false, "已转入自动分配池".into())
+                }
+            }
+            FallbackTarget::Group { group_id } => {
+                if self.pool_slots.is_empty() {
+                    let effective = self.effective_slots();
+                    if effective
+                        .iter()
+                        .any(|s| matches!(s, PoolSlot::Group { id: gid, .. } if gid == group_id))
+                    {
+                        self.pool_slots = effective;
+                    }
+                }
+                let has_group = self
+                    .pool_slots
+                    .iter()
+                    .any(|s| matches!(s, PoolSlot::Group { id: gid, .. } if gid == group_id));
+                if !has_group {
+                    self.remove_from_slots(id);
+                    return (true, "目标小组不存在，已自动移出额度池".into());
+                }
+                self.remove_from_slots(id);
+                let mut group_name = String::new();
+                for slot in &mut self.pool_slots {
+                    if let PoolSlot::Group {
+                        id: gid,
+                        name,
+                        members,
+                    } = slot
+                        && gid == group_id
+                    {
+                        members.push(id.to_string());
+                        group_name = name.clone();
+                        break;
+                    }
+                }
+                self.sync_from_slots();
+                (false, format!("已转入小组「{group_name}」"))
+            }
+            FallbackTarget::Priority => {
+                if !self.pool_slots.is_empty() {
+                    self.remove_from_slots(id);
+                    let insert_at = self
+                        .pool_slots
+                        .iter()
+                        .take_while(|s| matches!(s, PoolSlot::Account { .. }))
+                        .count();
+                    self.pool_slots.insert(
+                        insert_at,
+                        PoolSlot::Account {
+                            record_id: id.to_string(),
+                        },
+                    );
+                    self.sync_from_slots();
+                    (false, "已转入优先顺序位".into())
+                } else {
+                    if !self.account_order.iter().any(|item| item == id) {
+                        self.account_order.push(id.to_string());
+                    }
+                    if !self.account_priority.iter().any(|item| item == id) {
+                        self.account_priority.push(id.to_string());
+                    }
+                    (false, "已转入优先池".into())
+                }
+            }
+        }
+    }
+
     pub fn load(paths: &AccountPaths) -> anyhow::Result<Self> {
         let mut config: Self =
             crate::store::load(&paths.state_dir.join("subscription.json"), "账户池配置")?;
@@ -134,10 +357,45 @@ impl SubscriptionConfig {
             || self.account_temporary.len() > 100
             || self.account_priority.len() > 100
             || self.account_priority_exit.len() > 100
+            || self.pool_slots.len() > 100
         {
-            bail!("账户池最多支持 100 个账户和模型");
+            bail!("账户池最多支持 100 个账户、模型或调度槽位");
         }
         let accounts = AccountVault::new(paths.clone()).list_accounts()?;
+        if !self.pool_slots.is_empty() {
+            let mut slot_accounts = HashSet::new();
+            let mut group_ids = HashSet::new();
+            for slot in &self.pool_slots {
+                match slot {
+                    PoolSlot::Account { record_id } => {
+                        if !accounts.iter().any(|a| a.record_id == *record_id)
+                            || !slot_accounts.insert(record_id)
+                        {
+                            bail!("调度顺序表包含重复或不存在的账户，请刷新列表");
+                        }
+                    }
+                    PoolSlot::Group { id, name, members } => {
+                        let trimmed = name.trim();
+                        if id.is_empty() || id.len() > 64 || !group_ids.insert(id) {
+                            bail!("自动小组 ID 无效或重复");
+                        }
+                        if trimmed.is_empty() || trimmed.chars().count() > 40 {
+                            bail!("自动小组名称须为 1 至 40 个字符");
+                        }
+                        for member in members {
+                            if !accounts.iter().any(|a| a.record_id == *member)
+                                || !slot_accounts.insert(member)
+                            {
+                                bail!("自动小组包含重复或不存在的账户，请刷新列表");
+                            }
+                        }
+                    }
+                }
+            }
+            if group_ids.len() > 50 {
+                bail!("最多支持 50 个自动小组");
+            }
+        }
         let mut priorities = HashSet::new();
         for id in &self.account_priority {
             if !self.account_order.contains(id) || !priorities.insert(id) {
@@ -156,8 +414,10 @@ impl SubscriptionConfig {
             if exit.duration_minutes.is_some_and(|m| m == 0 || m > 43_200) {
                 bail!("优先退出时间须为 1 至 43200 分钟的整数");
             }
-            if exit.weekly_remaining_percent.is_some_and(|p| p > 100) {
-                bail!("周剩余额度退出阈值须为 0 至 100 的整数");
+            if exit.short_remaining_percent.is_some_and(|p| p > 100)
+                || exit.weekly_remaining_percent.is_some_and(|p| p > 100)
+            {
+                bail!("剩余额度退出阈值须为 0 至 100 的整数");
             }
             if !exit.enabled() {
                 bail!("优先退出条件须至少设置一项有效条件");
@@ -173,6 +433,14 @@ impl SubscriptionConfig {
                 bail!("保留额度必须属于已有账户，百分比须为 0 至 100 的整数");
             }
         }
+        let effective_groups: HashSet<String> = self
+            .effective_slots()
+            .into_iter()
+            .filter_map(|slot| match slot {
+                PoolSlot::Group { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
         for (id, temp) in &self.account_temporary {
             if !accounts.iter().any(|a| a.record_id == *id)
                 || [temp.short_term_percent, temp.long_term_percent]
@@ -185,8 +453,15 @@ impl SubscriptionConfig {
             if temp.duration_minutes.is_some_and(|m| m == 0 || m > 43_200) {
                 bail!("临时使用时间须为 1 至 43200 分钟的整数");
             }
-            if temp.weekly_remaining_percent.is_some_and(|p| p > 100) {
-                bail!("周剩余额度退出阈值须为 0 至 100 的整数");
+            if temp.short_remaining_percent.is_some_and(|p| p > 100)
+                || temp.weekly_remaining_percent.is_some_and(|p| p > 100)
+            {
+                bail!("剩余额度退出阈值须为 0 至 100 的整数");
+            }
+            if let Some(FallbackTarget::Group { group_id }) = &temp.fallback
+                && !effective_groups.contains(group_id)
+            {
+                bail!("条件流转指定的目标小组不存在");
             }
             if self.account_order.contains(id) && !temp.enabled() {
                 bail!("临时加入的账户请至少设置一项 5h 或周使用额度，或设置临时使用时间");
