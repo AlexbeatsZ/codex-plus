@@ -12,6 +12,8 @@
 
 - 用户要求自 2026-12-18 起每次 codex-plus 更新均全平台发布。Mac base、Windows ROG、Windows OMEN 使用相同基础版本，各自构建、发布 GitHub Release 并核对固定入口和 release.json。保留运行中的会话，分别报告发布、部署和进程加载状态。受阻的渠道须明确列出。见 docs/design/host-releases.md。
 
+- 0.3.50 自动小组先选活跃对话少的账户，同负载再看周评分。近 10 分钟绑定和在途请求去重计数，保留会话亲和与手动顺位。详见 docs/design/account-pool.md。需显式启动新版。
+
 - 0.3.49 合并 PR #2/#3/#4（修复桌面端 0.179.0 RPC Proxy 致模型菜单缺失、输入框 `a6kU.o` 限制列表致切回聚合模型发送键变灰及 API 概览优先顺序），删除“共享状态未知”等共享字样；重构单页「账户管理」排版（收起态单行 + 铅笔重命名 + 紧凑 5h/周条 + `⋯` 菜单，展开左右两栏详情，底部固定导入/登录）；后端与界面升级为「顺序表（`poolSlots`）+ 多自动小组 + 统一条件流转（含 5h 剩余阈值与自定义回退目标）」。见 `docs/design/account-pool.md`、`docs/design/account-switch-lifecycle.md`、`docs/design/quota-routing.md`。未重启的进程需显式启动新版。
 
 - 0.3.48 将「账户管理」弹窗整合为单页统一视图（取消双标签页）：同一页面直接完成账户别名重命名、切换/删除、额度与重置卡管理、聚合 Codex 开关、优先池（含 Shift 置顶/置底）/自动分配池/未参与分组、临时加入、保留额度与模型配置并自动保存（`/accounts/list` 一并返回聚合快照，异步额度局部更新不打断输入与滚动）。见 `docs/design/account-switch-lifecycle.md`。未重启的进程需显式启动新版。
@@ -54,7 +56,7 @@
 
 - 0.3.26 保留隐藏预载，仅在原生 model/list 确认路由后显示并允许选择，发送前再次核对本轮能力。官方 GPT-6.3 Astra、订阅池 Codex/GPT-6.3 Astra、外接 来源/模型。未确认继续本地拒绝，不自动重发。
 
-- 公共源码 `main` 为 0.3.49（内嵌 local-tools 0.3.4）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
+- 公共源码 `main` 为 0.3.50（内嵌 local-tools 0.3.4）；OMEN/ROG 渠道见下方部署记录；OMEN/ROG 渠道为 `codex/omen` / `codex/rog`，发布身份 `<版本>-omen` / `<版本>-rog`，边界见 `docs/design/host-releases.md`。Mac 使用公共 base 版。各端固定入口的实际来源以各自 `.codex-plus/release.json` 为准；文件部署不等于运行实例已加载，须用户显式启动新版 codex-plus。
 - 0.3.24（2026-12-01，Mac base 已文件发布）：目录失败改为拒绝；普通官方、订阅和外接模型转发前核对本轮 rollout 的实际窗口、模型与 `comp_hash`，补上带 `exec` / 无工具的回退漏网。258400 时上下文圆环本身变红，不增加图标；这只是窗口提醒，不能单凭数值断定回退。本机官方 Astra 目录当前为 272000（有效 258400）、`code_mode_only`、`comp_hash=3000`，已确认的同窗模型仍正常发送。详见 `docs/design/mobile-remote-providers.md` 0.3.24 节；Mac 正式入口已固定证书签名并原子替换，Release `v0.3.24` 已上传（实现源码 ef31eb0）；launcher 80325 / ChatGPT 80330 / Tunnel 99599 未重启，需下次显式启动加载。Windows 本次未更新。
 - 2026-11-23 Mac 源码已迁到 `/Users/meta/Developer/codex-plus`；local-tools 0.3.2 的跨机 Mac 默认根已同步更新，Mac runtime 已在新物理目录重建并通过真实工具调用。仅重载 MCP，不中断当前 Codex/launcher；旧项目兼容链接已按用户授权退役；当前官方 GUI 的活动路径缓存需正常退出后另行收尾。OMEN 已迁 `C:/Users/Meta/source/repos/codex-plus`，跨机 OMEN 默认根同步切换；ROG 默认路由已随授权迁移切到 source/repos/codex-plus；设备实际切换与重启验收由 ROG 目录迁移任务记录。
 - 0.3.23（2026-11-26）：订阅账户改为额外优先池 + 自动分配池。`accountOrder` 仍仅保存用户明确授权参与的账户；`accountPriority` 手动排序，自动池按周剩余百分比 / 距重置天数排序，5h 仅作可用性检查。默认会话绑定优先，`forcePriority` 才覆盖已有绑定；绑定记录在 `subscription-affinity.json`（30 天 / 4096 项）。优先目标完成恢复自动分配，5h 耗尽仅暂停；兼容旧临时条件。现有弹窗 API v19 显示新会话目标、双池、周评分和折叠退出/保留设置。详见 `docs/design/account-pool.md`。已三端文件部署并上传 `v0.3.23` / `v0.3.23-rog` / `v0.3.23-omen`，进程未重启；Windows 来源分别为 ROG d95ae18 / OMEN 39864b8，Mac 为 4dde8fc。发布验收记录见当月日志。

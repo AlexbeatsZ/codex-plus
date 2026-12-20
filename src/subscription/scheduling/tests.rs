@@ -102,6 +102,89 @@ async fn send(f: &Fixture, session: &str) -> (StatusCode, String) {
 }
 
 #[tokio::test]
+async fn seven_concurrent_sessions_balance_across_three_accounts_and_stay_bound() {
+    let f = fixture().await;
+    let sessions: Vec<_> = (0..7).map(|i| format!("new-{i}")).collect();
+    let results = futures_util::future::join_all(sessions.iter().map(|s| send(&f, s))).await;
+    let states = f.api.scheduling_states(&f.config);
+    let counts: Vec<_> = states
+        .iter()
+        .map(|s| s["activeSessions"].as_u64().unwrap())
+        .collect();
+    assert_eq!(counts, [3, 2, 2]);
+    for (session, (status, id)) in sessions.iter().zip(results) {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(send(&f, session).await.1, id);
+    }
+    assert_eq!(f.api.scheduling_states(&f.config)[0]["activeSessions"], 3);
+    assert!(f.api.session_load.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn pending_claims_deduplicate_release_on_drop_and_recheck_fallback_load() {
+    let f = fixture().await;
+    let client = f.config.client().unwrap();
+    let schedule = || f.api.scheduled_accounts(&f.config, "gpt-test", &client);
+    let request = |session: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("thread-id", HeaderValue::from_str(session).unwrap());
+        cache::Request::new(&f.api, &headers, &json!({}))
+    };
+    let (mut first, _, _) = schedule().await;
+    let (mut second, _, _) = schedule().await;
+    let a = first.claim(&f.api, &request("x")).unwrap();
+    let duplicate = schedule().await.0.claim(&f.api, &request("x")).unwrap();
+    assert_eq!(a.account, f.ids[0]);
+    assert_eq!(duplicate.account, a.account);
+    assert_eq!(f.api.scheduling_states(&f.config)[0]["activeSessions"], 1);
+    drop(duplicate);
+    let b = second.claim(&f.api, &request("y")).unwrap();
+    assert_eq!(b.account, f.ids[1]);
+    drop(a);
+    assert_eq!(f.api.bound_account(Some("thread-id:x")), None);
+    let c = first.claim(&f.api, &request("x")).unwrap();
+    assert_eq!(c.account, f.ids[2]);
+    drop((b, c));
+    assert!(f.api.session_load.lock().unwrap().is_empty());
+    assert_eq!(send(&f, "z").await.1, f.ids[0]);
+}
+
+#[tokio::test]
+async fn idle_bindings_keep_affinity_but_only_open_streams_extend_the_load_window() {
+    let f = fixture().await;
+    let mut headers = HeaderMap::new();
+    headers.insert("thread-id", HeaderValue::from_static("long"));
+    let response = f
+        .api
+        .responses(
+            headers,
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let load = || f.api.scheduling_states(&f.config)[0]["activeSessions"].clone();
+    assert_eq!(load(), 1);
+    f.api
+        .affinity
+        .lock()
+        .unwrap()
+        .get_mut("thread-id:long")
+        .unwrap()
+        .touched_at -= ACTIVE_WINDOW;
+    assert_eq!(load(), 1);
+    assert_eq!(send(&f, "other").await.1, f.ids[1]);
+    drop(response);
+    assert_eq!(load(), 0);
+    assert_eq!(
+        f.api.bound_account(Some("thread-id:long")),
+        Some(f.ids[0].clone())
+    );
+    assert_eq!(send(&f, "fresh").await.1, f.ids[0]);
+    assert_eq!(send(&f, "long").await.1, f.ids[0]);
+}
+
+#[tokio::test]
 async fn weekly_score_ranks_new_sessions_and_short_window_only_gates_availability() {
     let f = fixture().await;
     assert_eq!(send(&f, "new-a").await, (StatusCode::OK, f.ids[0].clone()));

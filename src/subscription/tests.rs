@@ -294,6 +294,7 @@ async fn spawned_child_of_pool_parent_uses_pool_not_the_login_account() {
     )
     .unwrap();
     mount(&f, "a", 200, success()).await;
+    mount(&f, "b", 200, success()).await;
     let mut broker = crate::broker::start(
         0,
         crate::integrations::ApiIntegrations::with_subscription(
@@ -353,10 +354,11 @@ async fn spawned_child_of_pool_parent_uses_pool_not_the_login_account() {
     broker.shutdown().await;
     let requests = upstream_requests(&f).await;
     assert_eq!(requests.len(), 2);
-    for request in &requests {
+    // The parent has a route but no account binding. Spread the two new children.
+    for (request, expected) in requests.iter().zip(["a", "b"]) {
         let upstream: Value = serde_json::from_slice(&request.body).unwrap();
         assert_eq!(upstream["model"], "gpt-test");
-        assert_eq!(request.headers["chatgpt-account-id"], "a");
+        assert_eq!(request.headers["chatgpt-account-id"], expected);
         assert_ne!(
             request.headers["authorization"],
             "Bearer exhausted-login-must-not-be-used"

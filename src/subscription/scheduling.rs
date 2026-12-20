@@ -1,10 +1,102 @@
-//! Availability, explicit priority, session affinity, then weekly scheduling.
+//! Availability, explicit priority, session affinity, then active conversations and weekly scheduling.
 use super::*;
 use crate::accounts::Usage;
 use quota::{ReserveStatus, remaining, windows};
 
 const AFFINITY_LIMIT: usize = 4096;
 const AFFINITY_TTL: u64 = 30 * 86400;
+
+// Long-term affinity keeps a returning conversation on its account. Only recent
+// conversations and open requests contribute to load for new assignments.
+const ACTIVE_WINDOW: u64 = 10 * 60;
+type InFlight = HashMap<(String, String), usize>;
+pub(super) type SessionLoad = Arc<Mutex<InFlight>>;
+
+pub(super) struct Claim {
+    pub account: String,
+    key: String,
+    load: SessionLoad,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        let mut pending = self.load.lock().unwrap();
+        let pair = (
+            std::mem::take(&mut self.account),
+            std::mem::take(&mut self.key),
+        );
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = pending.entry(pair) {
+            *entry.get_mut() -= 1;
+            if *entry.get() == 0 {
+                entry.remove();
+            }
+        }
+    }
+}
+
+struct Candidate {
+    id: String,
+    score: Option<f64>,
+    index: usize,
+    slot: usize,
+}
+
+pub(super) struct Schedule {
+    candidates: Vec<Candidate>,
+    force_priority: bool,
+}
+
+impl Schedule {
+    // Rank and reserve under one short lock. Every fallback takes a fresh snapshot;
+    // no lock is held during quota checks, network I/O or response streaming.
+    pub fn claim(&mut self, api: &SubscriptionApi, request: &cache::Request) -> Option<Claim> {
+        if self.candidates.is_empty() {
+            return None;
+        }
+        let mut pending = api.session_load.lock().unwrap();
+        let loads = api.active_sessions(&pending);
+        let key = request.key.clone().unwrap_or_default();
+        let bound = api
+            .bound_account(request.key.as_deref())
+            .or_else(|| {
+                pending
+                    .keys()
+                    .find(|(_, k)| !key.is_empty() && *k == key)
+                    .map(|(id, _)| id.clone())
+            })
+            .or_else(|| request.parent_account(api));
+        let rank = |c: &Candidate| {
+            let unbound = usize::from(bound.as_ref() != Some(&c.id));
+            let load = loads.get(&c.id).copied().unwrap_or(0);
+            if self.force_priority {
+                (c.slot, unbound, load)
+            } else {
+                (unbound, c.slot, load)
+            }
+        };
+        let (index, _) = self
+            .candidates
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| {
+                        b.score
+                            .partial_cmp(&a.score)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| a.index.cmp(&b.index))
+            })?;
+        let account = self.candidates.swap_remove(index).id;
+        *pending.entry((account.clone(), key.clone())).or_default() += 1;
+        Some(Claim {
+            account,
+            key,
+            load: api.session_load.clone(),
+        })
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Binding {
@@ -44,6 +136,26 @@ pub(super) fn weekly_score(usage: &Usage) -> Option<f64> {
 }
 
 impl SubscriptionApi {
+    fn active_sessions(&self, pending: &InFlight) -> HashMap<String, usize> {
+        let now = unix_now();
+        let bindings = self.affinity.lock().unwrap();
+        let mut counts = HashMap::new();
+        let recent = |b: &Binding| now.saturating_sub(b.touched_at) < ACTIVE_WINDOW;
+        for b in bindings.values().filter(|b| recent(b)) {
+            *counts.entry(b.record_id.clone()).or_default() += 1;
+        }
+        for ((id, key), requests) in pending {
+            if !bindings
+                .get(key)
+                .is_some_and(|b| b.record_id == *id && recent(b))
+            {
+                *counts.entry(id.clone()).or_default() +=
+                    if key.is_empty() { *requests } else { 1 };
+            }
+        }
+        counts
+    }
+
     pub(super) fn bound_account(&self, key: Option<&str>) -> Option<String> {
         self.affinity
             .lock()
@@ -93,6 +205,7 @@ impl SubscriptionApi {
     }
 
     pub(super) fn scheduling_states(&self, config: &SubscriptionConfig) -> Vec<Value> {
+        let loads = self.active_sessions(&self.session_load.lock().unwrap());
         let slots = config.effective_slots();
         let mut slot_meta: HashMap<String, (usize, Option<String>)> = HashMap::new();
         for (slot_idx, slot) in slots.iter().enumerate() {
@@ -118,6 +231,7 @@ impl SubscriptionApi {
                     .unwrap_or((None, None));
                 json!({
                     "recordId": id,
+                    "activeSessions": loads.get(id).copied().unwrap_or(0),
                     "weeklyScore": usage.as_ref().and_then(weekly_score),
                     "available": usage.as_ref().map(available),
                     "priority": config.account_priority.iter().position(|p| p == id).map(|p| p + 1),
@@ -132,9 +246,8 @@ impl SubscriptionApi {
         &self,
         config: &SubscriptionConfig,
         model: &str,
-        request: &cache::Request,
         client: &reqwest::Client,
-    ) -> (Vec<String>, usize, usize) {
+    ) -> (Schedule, usize, usize) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         // One shared deadline and per-account fetch locks bound concurrent cold starts.
         let results =
@@ -229,21 +342,20 @@ impl SubscriptionApi {
                 }
             }
         }
-        let bound = request.preferred(self);
-        candidates.sort_by(|a, b| {
-            let slot_rank = |id: &String| slot_of.get(id).copied().unwrap_or(usize::MAX);
-            let not_affinity = |id: &String| bound.as_ref() != Some(id);
-            let primary = if current.force_priority {
-                (slot_rank(&a.0), not_affinity(&a.0)).cmp(&(slot_rank(&b.0), not_affinity(&b.0)))
-            } else {
-                (not_affinity(&a.0), slot_rank(&a.0)).cmp(&(not_affinity(&b.0), slot_rank(&b.0)))
-            };
-            primary
-                .then_with(|| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal))
-                .then_with(|| a.2.cmp(&b.2))
-        });
+        let candidates = candidates
+            .into_iter()
+            .map(|(id, score, index)| Candidate {
+                slot: slot_of.get(&id).copied().unwrap_or(usize::MAX),
+                id,
+                score,
+                index,
+            })
+            .collect();
         (
-            candidates.into_iter().map(|(id, _, _)| id).collect(),
+            Schedule {
+                candidates,
+                force_priority: current.force_priority,
+            },
             reserved,
             unknown,
         )

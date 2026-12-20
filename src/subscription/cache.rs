@@ -203,9 +203,8 @@ impl Request {
         }
     }
 
-    pub fn preferred(&self, api: &SubscriptionApi) -> Option<String> {
-        api.bound_account(self.key.as_deref())
-            .or_else(|| api.bound_account(self.parent.as_deref()))
+    pub fn parent_account(&self, api: &SubscriptionApi) -> Option<String> {
+        api.bound_account(self.parent.as_deref())
     }
 
     pub async fn stagger(&mut self, cache: &Cache, body: &Value) {
