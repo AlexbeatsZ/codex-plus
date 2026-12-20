@@ -55,6 +55,7 @@ pub struct SubscriptionApi {
     usage_observed: Arc<tokio::sync::Notify>,
     cache: Arc<cache::Cache>,
     affinity: Arc<Mutex<HashMap<String, scheduling::Binding>>>,
+    session_load: scheduling::SessionLoad,
 }
 
 /// Why an account is skipped for a while. Only `Quota` may be lifted early
@@ -121,6 +122,7 @@ impl SubscriptionApi {
             usage_observed: Arc::default(),
             cache: Arc::default(),
             affinity: Arc::new(Mutex::new(affinity)),
+            session_load: Default::default(),
         }
     }
 
@@ -684,9 +686,8 @@ impl SubscriptionApi {
         let mut tried = 0;
         let mut busy = false;
         let quota_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
-        let (scheduled, mut reserved, mut unknown) = self
-            .scheduled_accounts(&config, &model, &request, &client)
-            .await;
+        let (mut scheduled, mut reserved, mut unknown) =
+            self.scheduled_accounts(&config, &model, &client).await;
         // Scheduling may complete an exit policy. Do not reuse that stale policy.
         let config = match SubscriptionConfig::load(&self.paths) {
             Ok(config) if config.enabled => config,
@@ -700,7 +701,8 @@ impl SubscriptionApi {
         };
         let mut quota_budget =
             quota_deadline.saturating_duration_since(tokio::time::Instant::now());
-        for id in &scheduled {
+        while let Some(claim) = scheduled.claim(self, &request) {
+            let id = &claim.account;
             if !config.account_order.contains(id)
                 || self.cooling(id, &model)
                 || self.is_rejected_current(id)
@@ -847,10 +849,12 @@ impl SubscriptionApi {
                     request.accepted(self, id, turn_state, &body);
                     let child_sample = request.child_sample;
                     let router = self.clone();
+                    let record = HeaderValue::from_str(id);
                     let record_id = id.clone();
                     let model = model.clone();
                     let stream = async_stream::stream! {
                         let _activity = activity;
+                        let _claim = claim;
                         if let Some(sample) = child_sample { guard.log_cache_usage(&router.paths, sample); }
                         yield Ok::<Bytes, std::io::Error>(Bytes::from(prefix));
                         let mut reason = "eof";
@@ -888,7 +892,7 @@ impl SubscriptionApi {
                         "text/event-stream",
                         Body::from_stream(stream),
                     );
-                    if let Ok(record) = HeaderValue::from_str(id) {
+                    if let Ok(record) = record {
                         response
                             .headers_mut()
                             .insert("x-codex-plus-account-record", record);

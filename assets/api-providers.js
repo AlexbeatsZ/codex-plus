@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 29;
+  const VERSION = 30;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -434,7 +434,7 @@
 
   function accountHealthItems(id) {
     return state.subscriptionStates
-      .filter((s) => s.recordId === id)
+      .filter((s) => s.recordId === id && s.activeSessions == null)
       .map((s) => {
         if (s.status === "temporary" || s.status === "priority_exit") return { kind: "temporary", text: s.reason };
         if (s.status === "temporary_completed" || s.status === "priority_exit_completed") return { kind: "temporary_completed", text: s.reason };
@@ -679,7 +679,8 @@
   }
 
   function subscriptionStates(result) {
-    return [...(result.accountStates || []), ...(result.blockedAccounts || []), ...(result.quotaStates || []).map(s => ({ ...s, reserve: true }))];
+    const load = (result.schedulingStates || []).map(({ recordId, activeSessions }) => ({ recordId, activeSessions: activeSessions ?? 0 }));
+    return [...load, ...(result.accountStates || []), ...(result.blockedAccounts || []), ...(result.quotaStates || []).map(s => ({ ...s, reserve: true }))];
   }
 
   function reserveEditor(id, reserve, disabled) {
@@ -710,6 +711,11 @@
     return `<details class="cp-sub-policy" data-sub-policy="temp:${esc(id)}" ${state.expandedPolicies.has(`temp:${id}`) ? "open" : ""}><summary data-sub-temp-summary="${esc(id)}">临时加入条件（达标移出池） · ${esc(temporaryHintText(id, temp) || "请至少设置一项条件")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInputs}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-temp-hint="${esc(id)}">${esc(temporaryHintText(id, temp) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。")}</div></div></details>`;
   }
 
+  function compareLoad(a, b) {
+    const left = routingInfo(a), right = routingInfo(b);
+    return left.active - right.active || (right.score ?? -1) - (left.score ?? -1);
+  }
+
   function routingInfo(id) {
     const entry = state.accountUsage.get(String(id));
     const quota = entry?.usage;
@@ -738,7 +744,8 @@
     });
     const ready = !blocked && known && !exhausted && !reserved;
     const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽，恢复后继续参与" : reserved ? "已达保留额度" : "可用";
-    return { ready, score, text: `${reason}${score != null ? ` · 周评分 ${score.toFixed(1)}%/天` : " · 周评分待确认"}` };
+    const active = health.find(item => item.activeSessions != null)?.activeSessions ?? 0;
+    return { ready, score, active, text: `${reason}${active ? ` · ${active} 个活跃对话` : ""}${score != null ? ` · 周评分 ${score.toFixed(1)}%/天` : " · 周评分待确认"}` };
   }
 
   function syncRoutingDom() {
@@ -750,7 +757,7 @@
     const slot = root.querySelector("[data-sub-next]");
     if (!slot) return;
     const priority = config.accountPriority || [];
-    const automatic = config.accountOrder.filter(id => !priority.includes(id)).sort((a, b) => (routingInfo(b).score ?? -1) - (routingInfo(a).score ?? -1));
+    const automatic = config.accountOrder.filter(id => !priority.includes(id)).sort(compareLoad);
     const next = [...priority, ...automatic].find(id => routingInfo(id).ready);
     const account = state.subscriptionAccounts.find(a => a.recordId === next);
     slot.innerHTML = !config.enabled ? "订阅 API 已停用" : next
@@ -766,7 +773,7 @@
     const order = config.accountOrder;
     const accounts = new Map(state.subscriptionAccounts.map(a => [String(a.recordId), a]));
     const priority = config.accountPriority || [];
-    const autoIds = order.filter(id => !priority.includes(id)).sort((a, b) => (routingInfo(b).score ?? -1) - (routingInfo(a).score ?? -1));
+    const autoIds = order.filter(id => !priority.includes(id)).sort(compareLoad);
     const otherIds = [...accounts.keys()].filter(id => !order.includes(id));
     const usageLoading = anyUsageLoading();
     const row = (id) => {
@@ -779,7 +786,7 @@
       return `<div class="cp-sub-row" data-temp="${prioritized}" data-temporary="${tempActive}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : ""}</div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${esc(label)}" ${busy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button><button type="button" class="cp-api-button" data-sub-priority-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" title="上移一位，按住 Shift 点击置顶" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" title="下移一位，按住 Shift 点击置底" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && tempActive ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account && prioritized ? priorityExitEditor(id, config.accountPriorityExit?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
     };
     const group = (title, ids, hint) => `<section class="cp-sub-group"><div class="cp-api-actions"><strong>${title} <span class="cp-sub-count">${ids.length}</span></strong><span>${hint}</span></div><div class="cp-api-list">${ids.length ? ids.map(row).join("") : '<div class="cp-api-row cp-sub-note">暂无账户</div>'}</div></section>`;
-    root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>账号路由管理</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> 启用订阅 API</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按周额度评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div><div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div></div>`;
+    root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>账号路由管理</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> 启用订阅 API</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配优先选活跃对话少的账户，数量相同时按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按活跃对话数和周评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div><div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div></div>`;
     syncRoutingDom();
     root.querySelectorAll("[data-sub-policy]").forEach(details => details.addEventListener("toggle", () => {
       if (details.open) state.expandedPolicies.add(details.dataset.subPolicy);
