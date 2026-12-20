@@ -218,7 +218,7 @@ impl SubscriptionApi {
         true
     }
 
-    pub fn view(&self) -> anyhow::Result<Value> {
+    pub fn pool_snapshot(&self) -> anyhow::Result<Value> {
         let (config, quota_states) = {
             let _guard = self.config_lock.lock().unwrap();
             let mut config = SubscriptionConfig::load(&self.paths)?;
@@ -297,16 +297,29 @@ impl SubscriptionApi {
             .filter(|s| s.retry_at > unix_now())
             .cloned()
             .collect();
-        let accounts = AccountVault::new(self.paths.clone()).list_accounts()?;
         let rejected_ids: Vec<_> = self.rejected.lock().unwrap().keys().cloned().collect();
         let blocked: Vec<_> = rejected_ids
             .iter()
             .filter(|id| self.is_rejected_current(id))
             .map(|id| json!({"recordId":id,"blocked":true,"reason":"凭据失效，请重新导入或登录"}))
             .collect();
-        Ok(
-            json!({"status":"ok", "quotaStates":quota_states, "schedulingStates":self.scheduling_states(&config), "config":config, "accounts":accounts,"accountStates":states,"blockedAccounts":blocked}),
-        )
+        Ok(json!({
+            "quotaStates": quota_states,
+            "schedulingStates": self.scheduling_states(&config),
+            "config": config,
+            "accountStates": states,
+            "blockedAccounts": blocked,
+        }))
+    }
+
+    pub fn view(&self) -> anyhow::Result<Value> {
+        let mut value = self.pool_snapshot()?;
+        let accounts = AccountVault::new(self.paths.clone()).list_accounts()?;
+        if let Some(map) = value.as_object_mut() {
+            map.insert("status".into(), json!("ok"));
+            map.insert("accounts".into(), json!(accounts));
+        }
+        Ok(value)
     }
 
     pub fn save(&self, mut config: SubscriptionConfig) -> anyhow::Result<Value> {

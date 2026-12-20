@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 27;
+  const VERSION = 28;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -29,12 +29,6 @@
     // 最近一次成功保存到后端的配置，用于刷新时保留尚未保存的编辑。
     subscriptionSaved: null,
     saveState: { kind: "idle", text: "" },
-    // 嵌入到「账户管理」弹窗时的挂载宿主。
-    hostBody: null,
-    hostSaveState: null,
-    hostModelStatus: null,
-    embedded: false,
-    onOpenAccounts: null,
   };
 
   if (window.__codexPlusApi?.version === VERSION) { window.__codexPlusApi.install(); return; }
@@ -75,9 +69,9 @@
       .cp-api-button[data-primary="true"]:hover:not(:disabled) { border-color:var(--cp-accent-hover); background:var(--cp-accent-hover); }
       .cp-api-button[data-danger="true"] { color:#ff8b8b; }
       .cp-api-button:disabled { opacity:.5; cursor:not-allowed; }
-      .cp-api-dialog input[type="checkbox"],.cp-account-dialog .cp-api-form input[type="checkbox"] { appearance:auto; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:16px; height:16px; margin:0 6px 0 0; padding:0; vertical-align:middle; accent-color:var(--cp-accent); cursor:pointer; }
-      .cp-api-dialog input[type="checkbox"]:focus-visible,.cp-account-dialog .cp-api-form input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
-      .cp-api-dialog input[type="checkbox"]:disabled,.cp-account-dialog .cp-api-form input[type="checkbox"]:disabled { opacity:.5; cursor:default; }
+      .cp-api-dialog input[type="checkbox"] { appearance:auto; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:16px; height:16px; margin:0 6px 0 0; padding:0; vertical-align:middle; accent-color:var(--cp-accent); cursor:pointer; }
+      .cp-api-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .cp-api-dialog input[type="checkbox"]:disabled { opacity:.5; cursor:default; }
       .cp-sub-next { padding:12px 14px; border:1px solid var(--cp-border); border-left:3px solid var(--cp-accent); border-radius:8px; font-size:12px; line-height:1.7; background:var(--cp-surface); }
       .cp-sub-next strong { display:block; font-size:15px; font-weight:600; overflow-wrap:anywhere; }
       .cp-sub-count { color:var(--cp-muted); font-weight:400; margin-left:5px; }
@@ -234,7 +228,7 @@
   const providerAutosave = createAutosave(saveProviderNow);
 
   function updateModelStatus() {
-    const node = state.hostModelStatus?.isConnected ? state.hostModelStatus : document.querySelector(`#${ROOT_ID} [data-api-model-status]`);
+    const node = document.querySelector(`#${ROOT_ID} [data-api-model-status]`);
     if (!node) return;
     const pending = window.__codexPlusModelRouting?.pendingModels?.() || [];
     const text = pending.length ? `等待 Codex 加载模型能力（${pending.length}）。同步完成前暂不可用。` : "";
@@ -245,7 +239,7 @@
   function setSaveState(kind, textValue = "") {
     const labels = { saving: "正在保存…", saved: "已自动保存" };
     state.saveState = { kind, text: textValue || labels[kind] || "" };
-    const node = state.hostSaveState?.isConnected ? state.hostSaveState : document.querySelector(`#${ROOT_ID} [data-api-save-state]`);
+    const node = document.querySelector(`#${ROOT_ID} [data-api-save-state]`);
     if (node) { node.dataset.kind = kind; node.textContent = state.saveState.text; }
   }
 
@@ -263,8 +257,7 @@
     const email = account.email && account.email !== realName ? account.email : "";
     return [base, email].filter(Boolean).join(" · ");
   }
-  function body() { return state.hostBody?.isConnected ? state.hostBody : document.querySelector(`#${ROOT_ID} [data-api-body]`); }
-  function isMounted() { return !!(state.hostBody?.isConnected || document.getElementById(ROOT_ID)); }
+  function body() { return document.querySelector(`#${ROOT_ID} [data-api-body]`); }
 
   function usageWindows(usage) {
     const limits = usage?.rate_limit || usage?.rateLimit || {};
@@ -532,7 +525,7 @@
     state.accountUsage.set(id, { ...previous, status: "loading", request });
     syncUsageDom(id);
     const current = () => generation === state.usageGeneration
-      && isMounted()
+      && document.getElementById(ROOT_ID)
       && state.accountUsage.get(id)?.request === request;
     try {
       const result = await invoke("/accounts/usage", { recordId: id });
@@ -565,13 +558,13 @@
       syncUsageDom(id);
     }
     async function worker() {
-      while (queue.length && generation === state.usageGeneration && isMounted()) {
+      while (queue.length && generation === state.usageGeneration && document.getElementById(ROOT_ID)) {
         await loadSingleUsage(queue.shift(), generation);
       }
     }
     const workers = Math.min(3, queue.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
-    if (generation !== state.usageGeneration || !isMounted()) return;
+    if (generation !== state.usageGeneration || !document.getElementById(ROOT_ID)) return;
     // Usage reads can complete priority goals. Reconcile only an unchanged editor.
     const isEditing = () => document.activeElement && body()?.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]), select");
     if (state.view === "subscription" && state.subscriptionLoaded && !isEditing()
@@ -671,7 +664,7 @@
     try {
       const result = await invoke("/api-providers/subscription/get");
       if (!current()) return;
-      if (state.view !== "subscription" || !isMounted()) return;
+      if (state.view !== "subscription" || !document.getElementById(ROOT_ID)) return;
       state.subscriptionAccounts = result.accounts || [];
       state.subscription = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
       state.subscriptionSaved = clone(state.subscription);
@@ -758,7 +751,7 @@
     const automatic = config.accountOrder.filter(id => !priority.includes(id)).sort((a, b) => (routingInfo(b).score ?? -1) - (routingInfo(a).score ?? -1));
     const next = [...priority, ...automatic].find(id => routingInfo(id).ready);
     const account = state.subscriptionAccounts.find(a => a.recordId === next);
-    slot.innerHTML = !config.enabled ? (state.embedded ? "聚合 Codex 已停用" : "订阅 API 已停用") : next
+    slot.innerHTML = !config.enabled ? "订阅 API 已停用" : next
       ? `新会话预计使用<strong>${esc(account ? accountLabel(account) : next)}</strong>来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`
       : "新会话路由目标：等待可用账户与额度确认";
   }
@@ -784,15 +777,7 @@
       return `<div class="cp-sub-row" data-temp="${prioritized}" data-temporary="${tempActive}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : ""}</div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${esc(label)}" ${busy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button><button type="button" class="cp-api-button" data-sub-priority-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" title="上移一位，按住 Shift 点击置顶" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" title="下移一位，按住 Shift 点击置底" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && tempActive ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account && prioritized ? priorityExitEditor(id, config.accountPriorityExit?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
     };
     const group = (title, ids, hint) => `<section class="cp-sub-group"><div class="cp-api-actions"><strong>${title} <span class="cp-sub-count">${ids.length}</span></strong><span>${hint}</span></div><div class="cp-api-list">${ids.length ? ids.map(row).join("") : '<div class="cp-api-row cp-sub-note">暂无账户</div>'}</div></section>`;
-    const titleText = state.embedded ? "聚合 Codex 路由管理" : "账号路由管理";
-    const enableText = state.embedded ? "启用聚合 Codex" : "启用订阅 API";
-    const footerActions = state.embedded
-      ? `<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理账户 / 导入</button><span class="cp-sub-note">改动会自动保存。</span></div>`
-      : `<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div>`;
-    const bottomRow = state.embedded
-      ? ""
-      : `<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div>`;
-    root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>${titleText}</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> ${enableText}</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按周额度评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</label>${footerActions}<div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}${bottomRow}</div>`;
+    root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>账号路由管理</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> 启用订阅 API</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按周额度评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div><div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div></div>`;
     syncRoutingDom();
     root.querySelectorAll("[data-sub-policy]").forEach(details => details.addEventListener("toggle", () => {
       if (details.open) state.expandedPolicies.add(details.dataset.subPolicy);
@@ -958,7 +943,7 @@
     };
     root.querySelectorAll("[data-sub-up]").forEach(b => b.addEventListener("click", event => move(b.dataset.subUp, -1, event.shiftKey)));
     root.querySelectorAll("[data-sub-down]").forEach(b => b.addEventListener("click", event => move(b.dataset.subDown, 1, event.shiftKey)));
-    root.querySelector("[data-sub-back]")?.addEventListener("click", async () => {
+    root.querySelector("[data-sub-back]").addEventListener("click", async () => {
       const current = currentView();
       await subscriptionAutosave.flush();
       if (!current()) return;
@@ -970,14 +955,7 @@
       renderList();
       void loadSubscriptionSnapshot();
     });
-    root.querySelector("[data-sub-accounts]")?.addEventListener("click", () => {
-      if (state.embedded && typeof state.onOpenAccounts === "function") {
-        state.onOpenAccounts();
-        return;
-      }
-      close();
-      window.__codexPlusAccounts?.open?.();
-    });
+    root.querySelector("[data-sub-accounts]").addEventListener("click", () => { close(); window.__codexPlusAccounts?.open?.(); });
     root.querySelector("[data-sub-discover]").addEventListener("click", () => void discoverSubscriptionModels());
     bindUsageActions(root);
   }
@@ -1190,43 +1168,12 @@
     }
   }
 
-  async function unmountSubscription() {
-    await subscriptionAutosave.flush();
-    viewGeneration++;
-    state.usageGeneration += 1;
-    state.hostBody = null;
-    state.hostSaveState = null;
-    state.hostModelStatus = null;
-    state.embedded = false;
-    state.onOpenAccounts = null;
-  }
-
-  function mountSubscription(container, options = {}) {
-    if (!container) return;
-    close();
-    installStyle();
-    state.hostBody = container;
-    state.hostSaveState = options.saveStateEl || null;
-    state.hostModelStatus = options.modelStatusEl || null;
-    state.embedded = true;
-    state.onOpenAccounts = typeof options.onOpenAccounts === "function" ? options.onOpenAccounts : null;
-    state.message = "";
-    state.error = false;
-    updateModelStatus();
-    void openSubscription();
-  }
-
   function close() {
     // 关闭前把排队中的改动立刻保存；保存函数在首个 await 之前就读完页面状态。
     void subscriptionAutosave.flush();
     void providerAutosave.flush();
     viewGeneration++;
     state.usageGeneration += 1;
-    state.hostBody = null;
-    state.hostSaveState = null;
-    state.hostModelStatus = null;
-    state.embedded = false;
-    state.onOpenAccounts = null;
     document.getElementById(ROOT_ID)?.remove();
   }
   function openModal() {
@@ -1237,6 +1184,6 @@
   function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
   function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}]`).forEach((node) => node.remove()); close(); document.getElementById(STYLE_ID)?.remove(); }
   async function flushSaves() { await subscriptionAutosave.flush(); await providerAutosave.flush(); }
-  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, mountSubscription, unmountSubscription, state, flushSaves, updateModelStatus };
+  window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };
   install();
 })();
