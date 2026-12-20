@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 31;
+  const VERSION = 32;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -528,7 +528,11 @@
   }
 
   function isRequestClient(value) {
-    return !!value && typeof value.sendRequest === "function" && typeof value.enqueueRequest === "function" && typeof value.requestPromises?.get === "function" && typeof value.requestPromises?.set === "function";
+    // RPC stubs synthesize functions for arbitrary property reads. Never install
+    // hooks on such proxies or mistake their generated methods for a client.
+    return !!value && typeof value === "object" && "requestPromises" in value
+      && (value.hostId == null || typeof value.hostId === "string")
+      && typeof value.sendRequest === "function" && typeof value.enqueueRequest === "function" && typeof value.requestPromises?.get === "function" && typeof value.requestPromises?.set === "function";
   }
 
   function threadKey(client, threadId) {
@@ -713,10 +717,16 @@
   function* runtimeValues(root) {
     const scopes = new WeakSet();
     const bindingsSeen = new WeakSet();
-    function* visit(value) {
+    function* visit(value, depth = 0) {
       if (!value || typeof value !== "object" || scopes.has(value)) return;
       scopes.add(value);
+      if (depth > 8) return;
       inspectRuntimeValue(value);
+      if (value.node) yield* visit(value.node, depth + 1);
+      if (value.familyBindings instanceof Map) yield* visit(value.parent, depth + 1);
+      if (value.chain instanceof Map) {
+        for (const scope of value.chain.values()) yield* visit(scope, depth + 1);
+      }
       for (const bindings of [value.node?.familyBindings, value.familyBindings]) {
         if (!(bindings instanceof Map) || bindingsSeen.has(bindings)) continue;
         bindingsSeen.add(bindings);
@@ -731,6 +741,7 @@
               try { obj = raw.latest(); } catch { /* unresolved signal */ }
             }
             installRequestClient(obj);
+            if (obj && typeof obj === "object") installRequestClient(obj.requestClient);
             installConversationManager(obj);
             yield;
           }
@@ -746,6 +757,11 @@
       seen.add(fiber);
       yield;
       yield* visit(fiber.memoizedProps?.value);
+      let context = fiber.dependencies?.firstContext;
+      for (let i = 0; context && i < 40; i++, context = context.next) {
+        yield;
+        yield* visit(context.memoizedValue);
+      }
       const hooks = new Set();
       for (let hook = fiber.memoizedState; hook && !hooks.has(hook) && hooks.size < 80; hook = hook.next) {
         hooks.add(hook);
@@ -783,10 +799,11 @@
     // `node.queryClient` without a `.get()` method; inspect them before the
     // legacy host `.get()` guard so the `local` requestClient is always bound.
     const cache = value.node?.queryClient || value.queryClient;
+    if (!cache || typeof cache !== "object" || !("getQueryCache" in cache)) return;
     if (!queryClient && cache?.getQueryCache && cache?.setQueryData) {
       queryClient = cache;
     }
-    if (typeof value.get !== "function" || !cache?.getQueryCache || !cache?.setQueryData) return;
+    if (!("get" in value) || typeof value.get !== "function" || !cache?.getQueryCache || !cache?.setQueryData) return;
     if (!appServerHost) { appServerHost = value; queryClient = cache; }
     if (installedHosts.has(value)) return;
     installedHosts.add(value);

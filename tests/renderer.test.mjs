@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 31);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 32);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -1592,4 +1592,39 @@ test("a remote-only binding cannot satisfy a local model probe", async () => {
     assert.equal(probes, 0);
     assert.equal(routing.health().ready, false);
   } finally { dom.window.close(); }
+});
+
+test("model discovery ignores RPC stubs and finds the local client in a parent context", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  const w = dom.window;
+  try {
+    const native = { routeId: "cp-pool-test", displayName: "Codex/GPT Test", nativeProviderId: "openai" };
+    w.codexPlusInvoke = async () => ({ models: [native] });
+    let writes = 0;
+    const stub = new Proxy({}, {
+      get: () => new Proxy(() => {}, { get: () => () => {} }),
+      set() { writes++; throw Error("Can't assign properties on RPC stubs."); }
+    });
+    const client = {
+      hostId: "local", requestPromises: new w.Map(),
+      async enqueueRequest() { return { data: [{ model: native.routeId }] }; },
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+    };
+    const bindings = new w.Map([[{}, new w.Map([["local", { value: { latest: () => ({ requestClient: client }) } }]])]]);
+    const node = { familyBindings: new w.Map(), parent: { familyBindings: bindings } };
+    w.document.getElementById("root").__reactContainer$test = {
+      memoizedProps: { value: stub },
+      dependencies: { firstContext: { memoizedValue: { node } } },
+    };
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(writes, 0);
+    assert.equal(routing.requestClient("local"), client);
+    assert.equal(routing.health().ready, true);
+    assert.equal(routing.pendingModels().length, 0);
+    const menu = routing.patchModelResult({ data: [{ model: "gpt-test" }] });
+    assert.ok(menu.data.some(row => row.model === native.routeId));
+  } finally { w.close(); }
 });
