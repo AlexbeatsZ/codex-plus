@@ -949,6 +949,34 @@ test("batch file selection queues multiple auth.json files, validates upfront, a
   dom.window.close();
 });
 
+test("account group preview ranks active conversations before weekly quota", async () => {
+  const dom = setup(async (path, payload) => {
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts: ["a", "b"].map(recordId => ({ recordId, name: "User-" + recordId, email: recordId + "@example.com" })),
+      subscription: {
+        config: { enabled: true, accountOrder: ["a", "b"], accountPriority: [], models: [] },
+        schedulingStates: [{ recordId: "a", activeSessions: 2 }, { recordId: "b", activeSessions: 0 }],
+      },
+    };
+    if (path === "/accounts/usage") return {
+      status: "ok", usage: { rate_limit: { secondary_window: {
+        used_percent: payload.recordId === "a" ? 10 : 70,
+        limit_window_seconds: 604800, reset_at: Math.floor(Date.now() / 1000) + 86400,
+      } } },
+    };
+    return { status: "ok", models: [] };
+  });
+  try {
+    await flush();
+    const { document } = dom.window;
+    document.querySelector("[data-codex-plus-account-item]").click();
+    await flush(10);
+    assert.match(document.querySelector("[data-pool-next]").textContent, /User-b/);
+    assert.doesNotMatch(document.querySelector("#codex-plus-account-modal").textContent, /undefined/);
+  } finally { dom.window.close(); }
+});
+
 test("account management modal unifies pencil rename, schedule groups, fallback rules, and compact single-line rows", async () => {
   const saves = [];
   const renames = [];

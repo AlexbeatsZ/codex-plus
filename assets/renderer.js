@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 23;
+  const VERSION = 24;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -847,7 +847,7 @@
         : state.view === "import"
           ? "粘贴 auth.json 或一次选取多个文件批量导入"
           : hasPool
-            ? "点击账户行展开详情 · 顺序表内按顺位调度，自动小组内按周评分分配"
+            ? "点击账户行展开详情 · 顺序表内按顺位调度，自动小组优先选活跃对话少的账户"
             : "切换 ChatGPT 账户、设置别名并查看额度状态";
     }
     if (saveEl) {
@@ -1449,6 +1449,7 @@
 
   function extractPoolStates(snapshot) {
     return [
+      ...(snapshot?.schedulingStates || []).map(({ recordId, activeSessions }) => ({ recordId, activeSessions: activeSessions ?? 0 })),
       ...(snapshot?.accountStates || []),
       ...(snapshot?.blockedAccounts || []),
       ...(snapshot?.quotaStates || []).map((item) => ({ ...item, reserve: true })),
@@ -1475,7 +1476,7 @@
 
   function poolHealthItems(id) {
     return state.poolStates
-      .filter((item) => item.recordId === id)
+      .filter((item) => item.recordId === id && item.activeSessions == null)
       .map((item) => {
         if (item.status === "temporary" || item.status === "priority_exit") return { kind: "temporary", text: item.reason };
         if (item.status === "temporary_completed" || item.status === "priority_exit_completed") return { kind: "temporary_completed", text: item.reason };
@@ -1521,6 +1522,11 @@
     return `${parts.join(" · ")} → ${fallbackLabel(config, temp?.fallback, false)}`;
   }
 
+  function compareLoad(a, b) {
+    const left = poolRoutingInfo(a), right = poolRoutingInfo(b);
+    return left.active - right.active || (right.score ?? -1) - (left.score ?? -1);
+  }
+
   function poolRoutingInfo(id) {
     const entry = state.usage.get(String(id));
     const quota = entry?.usage;
@@ -1549,7 +1555,8 @@
     });
     const ready = !blocked && known && !exhausted && !reserved;
     const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽" : reserved ? "已达保留额度" : "可用";
-    return { ready, score, text: `${reason}${score != null ? ` ${score.toFixed(1)}%/天` : ""}` };
+    const active = health.find(item => item.activeSessions != null)?.activeSessions ?? 0;
+    return { ready, score, active, text: `${reason}${active ? ` · ${active} 个活跃对话` : ""}${score != null ? ` ${score.toFixed(1)}%/天` : ""}` };
   }
 
   function poolNextHtml() {
@@ -1571,7 +1578,7 @@
       } else if (slot.kind === "group") {
         const readyMembers = (slot.members || [])
           .filter((id) => existing.has(id) && poolRoutingInfo(id).ready)
-          .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+          .sort(compareLoad);
         if (readyMembers.length) {
           winner = readyMembers[0];
           source = `小组「${slot.name}」`;
@@ -1789,7 +1796,7 @@
       ? `<div class="cp-pool-advanced" data-pool-advanced>
           <label class="cp-pool-check"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span>强制按顺位优先（高顺位恢复时覆盖已有会话绑定）</span></label>
           <label class="cp-pool-check"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span>自动启动空闲账户的 5h 和每周计时（含已加入自动小组的当前账户，会发送极短消息）</span></label>
-          <p class="cp-pool-note">默认已有会话沿用原账户；新会话按顺序表从上到下选号，小组内按周剩余额度 ÷ 距重置天数自动分配。</p>
+          <p class="cp-pool-note">默认已有会话沿用原账户；新会话按顺序表从上到下选号，小组内优先选活跃对话少的账户，数量相同时按周剩余额度 ÷ 距重置天数排序。活跃对话包括近 10 分钟使用过或仍在请求中的对话。</p>
           <div class="cp-pool-models-head"><span>模型与显示名称</span><button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button></div>
           ${modelsMarkup}
         </div>`
@@ -1930,7 +1937,7 @@
       listMarkup = '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
     } else {
       const slotsMarkup = slots.length
-        ? `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序表<span class="cp-sched-section-count">${slots.length} 项</span></span><span>小组内按周评分自动分配 · 小组外按顺序顺延 · 可拖拽排序</span></div>
+        ? `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序表<span class="cp-sched-section-count">${slots.length} 项</span></span><span>小组内先看活跃对话数，再看周评分 · 小组外按顺序顺延 · 可拖拽排序</span></div>
            <div class="cp-sched-stack" data-pool-schedule>${slots.map((slot, idx) => (
              slot.kind === "account"
                ? standaloneSlotMarkup(byId.get(slot.recordId), idx, slots.length, config)
@@ -2344,11 +2351,11 @@
     const busy = state.poolBusy;
     const members = (group.members || [])
       .filter((id) => byId.has(id))
-      .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+      .sort(compareLoad);
     const editing = state.editingGroupId === group.id;
     const titleMarkup = editing
       ? `<div class="cp-account-rename"><input class="cp-account-rename-input" style="height:24px;width:150px" data-pool-group-rename-input="${escapeHtml(group.id)}" value="${escapeHtml(state.groupNameDraft)}" maxlength="40" aria-label="小组名称"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-pool-group-rename-save="${escapeHtml(group.id)}">保存</button><button type="button" class="cp-account-button cp-btn-compact" data-pool-group-rename-cancel>取消</button></span></div>`
-      : `<span class="cp-group-title">${escapeHtml(group.name)}</span><button type="button" class="cp-account-pencil" data-pool-group-rename-start="${escapeHtml(group.id)}" title="重命名小组" aria-label="重命名小组">${pencilIcon()}</button><span class="cp-group-hint">${members.length} 个 · 按周评分</span>`;
+      : `<span class="cp-group-title">${escapeHtml(group.name)}</span><button type="button" class="cp-account-pencil" data-pool-group-rename-start="${escapeHtml(group.id)}" title="重命名小组" aria-label="重命名小组">${pencilIcon()}</button><span class="cp-group-hint">${members.length} 个 · 按活跃对话数和周评分</span>`;
     const bodyMarkup = members.length
       ? `<div class="cp-account-list" style="border:0;border-radius:0 0 10px 10px">${members.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex, slotTotal, groupId: group.id, config })).join("")}</div>`
       : '<div class="cp-group-empty">空小组 · 可拖拽账户到此，或展开账户选择移入此组</div>';

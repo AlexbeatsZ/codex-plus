@@ -7,14 +7,14 @@ const coreScript = await readFile(new URL("../assets/core.js", import.meta.url),
 const script = await readFile(new URL("../assets/api-providers.js", import.meta.url), "utf8");
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
-async function setup(config = {}, quotaStates = [], usages = {}) {
+async function setup(config = {}, quotaStates = [], usages = {}, schedulingStates = []) {
   const saves = [];
   const dom = new JSDOM("<!doctype html><html><head><style>input { appearance:none }</style></head><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
   dom.window.codexPlusInvoke = async (path, payload) => {
     if (path === "/api-providers/list") return { status: "ok", providers: [{ id: "chatgpt-subscription", kind: "subscription", name: "ChatGPT 订阅", enabled: true, models: [] }] };
     if (path === "/api-providers/subscription/get") return {
       status: "ok", config: { enabled: true, accountPriority: ["a", "b"], accountOrder: ["a", "b"], models: [], proxyUrl: "", ...config },
-      accounts: [...new Set(["a", "b", ...(config.accountOrder || [])])].map(recordId => ({ recordId, email: `${recordId}@example.test` })), quotaStates,
+      accounts: [...new Set(["a", "b", ...(config.accountOrder || [])])].map(recordId => ({ recordId, email: `${recordId}@example.test` })), quotaStates, schedulingStates,
     };
     if (path === "/accounts/usage") return { status: "ok", usage: usages[payload.recordId] };
     if (path === "/api-providers/subscription/save") { saves.push(structuredClone(payload)); return { status: "ok", config: payload }; }
@@ -416,5 +416,20 @@ test("short reserve excludes a weekly-only account from the next-session preview
     assert.match(dom.window.document.querySelector('[data-sub-routing="a"]').textContent, /额度待确认/);
     set("a", "shortTermPercent", "");
     assert.match(next(), /a@example.test/);
+  } finally { dom.window.close(); }
+});
+
+test("new session preview prefers fewer active conversations over a higher weekly score", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const usage = days => ({ rate_limit: {
+    secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: now + days * 86400 },
+  } });
+  const { dom } = await setup({ accountPriority: [] }, [], { a: usage(1), b: usage(4) },
+    [{ recordId: "a", activeSessions: 2 }, { recordId: "b", activeSessions: 1 }]);
+  try {
+    const { document } = dom.window;
+    assert.match(document.querySelector("[data-sub-next]").textContent, /b@example.test/);
+    assert.match(document.querySelector('[data-sub-routing="a"]').textContent, /2 个活跃对话/);
+    assert.doesNotMatch(document.body.textContent, /undefined/);
   } finally { dom.window.close(); }
 });
