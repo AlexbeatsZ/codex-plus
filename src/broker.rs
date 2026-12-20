@@ -301,7 +301,11 @@ async fn native_request(
         match checked {
             Ok(Ok(())) => {
                 let thread_id = native_thread;
-                let resp = official(headers, method, body).await;
+                let resp = state
+                    .apis
+                    .subscription
+                    .with_official_activity(official(headers, method, body))
+                    .await;
                 if let Some(tid) = thread_id.as_deref() {
                     if resp.status() == StatusCode::TOO_MANY_REQUESTS {
                         state

@@ -57,7 +57,7 @@ async fn fixture() -> Fixture {
     let config = SubscriptionConfig {
         enabled: true,
         auto_activate: true,
-        account_order: ids[..2].to_vec(),
+        account_order: vec![ids[1].clone()],
         models: vec![crate::providers::SaveModel {
             model_id: "gpt-test".into(),
             display_name: String::new(),
@@ -80,9 +80,27 @@ async fn fixture() -> Fixture {
 }
 
 async fn mount_usage(fixture: &Fixture, value: Usage) {
+    let base = unix_now();
     Mock::given(method("GET"))
         .and(path("/usage"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(value))
+        .respond_with(move |_: &wiremock::Request| {
+            let mut current = value.clone();
+            if let Some(rate) = &mut current.rate_limit {
+                for w in [&mut rate.primary_window, &mut rate.secondary_window]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(seconds) = w.limit_window_seconds
+                        && w.used_percent == Some(0.0)
+                        && w.reset_at
+                            .is_some_and(|at| at.abs_diff(base as i64 + seconds as i64) <= 1)
+                    {
+                        w.reset_at = Some((unix_now() + seconds) as i64);
+                    }
+                }
+            }
+            ResponseTemplate::new(200).set_body_json(current)
+        })
         .mount(&fixture.server)
         .await;
 }
@@ -110,6 +128,10 @@ async fn posts(fixture: &Fixture) -> usize {
         .iter()
         .filter(|request| request.method == "POST")
         .count()
+}
+
+fn eligible(value: &Usage, reserve: Option<&config::AccountReserve>, now: u64) -> bool {
+    candidates(value, reserve, now).any()
 }
 
 #[test]
@@ -211,7 +233,7 @@ async fn activation_only_targets_selected_idle_accounts_and_survives_restart() {
             .iter()
             .filter(|request| request.method == "GET")
             .count(),
-        1
+        3 // two initial samples, then a check for an independent weekly reset
     );
 }
 
@@ -223,6 +245,7 @@ async fn failed_requests_are_not_replayed_even_if_quota_stays_at_zero_used() {
     fixture.api.activate_idle_accounts().await.unwrap();
     fixture.api.activate_idle_accounts().await.unwrap();
     assert_eq!(posts(&fixture).await, 1);
+    assert!(ledger(&fixture)[&fixture.ids[1]] <= unix_now() + FAILURE_BACKOFF);
 }
 
 #[tokio::test]
@@ -271,8 +294,12 @@ async fn recent_and_inflight_pool_accounts_are_not_activated() {
     fixture.api.activate_idle_accounts().await.unwrap();
     assert!(fixture.server.received_requests().await.unwrap().is_empty());
     drop(busy);
-    assert!(fixture.api.activation_idle(&fixture.ids[1]).unwrap());
     assert!(!fixture.api.activation_idle(&fixture.ids[2]).unwrap());
+    for at in fixture.api.activity.lock().unwrap().recent.values_mut() {
+        *at -= POLL_INTERVAL;
+    }
+    assert!(fixture.api.activation_idle(&fixture.ids[1]).unwrap());
+    assert!(fixture.api.activation_idle(&fixture.ids[2]).unwrap());
 }
 
 #[tokio::test]
@@ -398,6 +425,7 @@ async fn foreground_request_interrupts_pending_background_generation() {
     drop(foreground);
     let log = std::fs::read_to_string(fixture.api.paths.log_path()).unwrap();
     assert!(log.contains("interrupted"));
+    assert!(ledger(&fixture)[&fixture.ids[1]] <= unix_now() + 300);
 }
 
 #[tokio::test]
@@ -416,4 +444,117 @@ async fn temporary_accounts_are_excluded_from_background_auto_activation() {
     mount_response(&fixture, 200).await;
     fixture.api.activate_idle_accounts().await.unwrap();
     assert_eq!(posts(&fixture).await, 0);
+}
+
+fn ledger(f: &Fixture) -> HashMap<String, u64> {
+    serde_json::from_slice(
+        &std::fs::read(f.api.paths.state_dir.join("subscription-activation.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+fn weekly(short: f64) -> Usage {
+    serde_json::from_value(json!({"rate_limit":{
+        "secondary_window":{"used_percent":short,"limit_window_seconds":FIVE_HOURS,
+            "reset_after_seconds":if short == 0.0 { FIVE_HOURS } else { 900 },
+            "reset_at":unix_now()+if short == 0.0 { FIVE_HOURS } else { 900 }},
+        "primary_window":{"used_percent":0,"limit_window_seconds":WEEK,
+            "reset_after_seconds":WEEK,"reset_at":unix_now()+WEEK}
+    }}))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn weekly_reset_can_start_during_a_running_or_cooling_short_window() {
+    let f = fixture().await;
+    let id = &f.ids[1];
+    let until = unix_now() + 1800;
+    std::fs::write(
+        f.api.paths.state_dir.join("subscription-activation.json"),
+        serde_json::to_vec(&HashMap::from([(id, until)])).unwrap(),
+    )
+    .unwrap();
+    mount_usage(&f, weekly(31.0)).await;
+    mount_response(&f, 200).await;
+    f.api.activate_idle_accounts().await.unwrap();
+    f.api.activate_idle_accounts().await.unwrap();
+    assert_eq!(posts(&f).await, 1);
+    assert_eq!(ledger(&f)[id], until);
+    assert!(ledger(&f)[&format!("week:{id}")] > unix_now() + FIVE_HOURS);
+}
+
+#[tokio::test]
+async fn selected_login_starts_both_once_after_official_stream_closes() {
+    let mut f = fixture().await;
+    f.config.account_order = vec![f.ids[0].clone()];
+    f.config.save(&f.api.paths).unwrap();
+    let auth = std::fs::read(f.api.paths.live_auth()).unwrap();
+    mount_usage(&f, weekly(0.0)).await;
+    Mock::given(method("POST"))
+        .and(header("chatgpt-account-id", "a"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+        ))
+        .mount(&f.server)
+        .await;
+    let stream = f
+        .api
+        .with_official_activity(async { Response::new(Body::from("ok")) })
+        .await;
+    f.api.activate_idle_accounts().await.unwrap();
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+    drop(stream);
+    f.api.activate_idle_accounts().await.unwrap();
+    f.api.activate_idle_accounts().await.unwrap();
+    assert_eq!(posts(&f).await, 1);
+    assert_eq!(ledger(&f).len(), 2);
+    assert_eq!(std::fs::read(f.api.paths.live_auth()).unwrap(), auth);
+}
+
+#[tokio::test]
+async fn fixed_resets_with_zero_reported_usage_do_not_retrigger() {
+    let f = fixture().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(weekly(0.0)))
+        .mount(&f.server)
+        .await;
+    f.api.activate_idle_accounts().await.unwrap();
+    assert_eq!(posts(&f).await, 0);
+}
+
+#[test]
+fn running_windows_and_exhausted_or_reserved_short_quota_block_weekly_activation() {
+    let mut both = weekly(0.0);
+    let rate = both.rate_limit.as_mut().unwrap();
+    rate.primary_window.as_mut().unwrap().reset_after_seconds = Some(WEEK - 500);
+    rate.secondary_window.as_mut().unwrap().reset_after_seconds = Some(FIVE_HOURS - 500);
+    assert!(!eligible(&both, None, unix_now()));
+    assert!(!eligible(&weekly(100.0), None, unix_now()));
+    assert!(!eligible(
+        &weekly(80.0),
+        Some(&config::AccountReserve {
+            short_term_percent: Some(20),
+            long_term_percent: None
+        }),
+        unix_now()
+    ));
+}
+
+#[tokio::test]
+async fn priority_accounts_are_skipped_even_if_both_windows_are_unused() {
+    let mut f = fixture().await;
+    f.config.account_priority = f.config.account_order.clone();
+    f.config.save(&f.api.paths).unwrap();
+    f.api.activate_idle_accounts().await.unwrap();
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn server_rounding_can_exceed_the_full_window_by_one_second() {
+    let mut value = weekly(0.0);
+    let rate = value.rate_limit.as_mut().unwrap();
+    rate.primary_window.as_mut().unwrap().reset_after_seconds = Some(WEEK + 1);
+    rate.secondary_window.as_mut().unwrap().reset_after_seconds = Some(FIVE_HOURS - 1);
+    let result = candidates(&value, None, unix_now());
+    assert!(result.short.is_some() && result.week.is_some());
 }
