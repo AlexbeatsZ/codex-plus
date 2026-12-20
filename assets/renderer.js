@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 24;
+  const VERSION = 25;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -142,6 +142,14 @@
       .cp-account-dialog input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:15px; height:15px; margin:0; padding:0; accent-color:var(--cp-accent); cursor:pointer; }
       .cp-account-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       .cp-account-dialog input[type="checkbox"]:disabled { opacity:.45; cursor:not-allowed; }
+      .cp-toggle { position:relative; display:inline-flex; flex:0 0 auto; width:34px; height:20px; cursor:pointer; }
+      .cp-toggle input { position:absolute!important; inset:0; width:100%!important; height:100%!important; margin:0!important; opacity:0; cursor:pointer; z-index:1; }
+      .cp-toggle-track { display:block; width:100%; height:100%; border-radius:999px; background:#4a4a4f; transition:background-color .14s ease,box-shadow .14s ease; }
+      .cp-toggle-track::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.28); transition:transform .14s ease; }
+      .cp-toggle input:checked + .cp-toggle-track { background:var(--cp-accent); }
+      .cp-toggle input:checked + .cp-toggle-track::after { transform:translateX(14px); }
+      .cp-toggle input:focus-visible + .cp-toggle-track { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .cp-toggle input:disabled + .cp-toggle-track { opacity:.45; cursor:not-allowed; }
       .cp-icon-btn { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; font:inherit; font-size:15px; transition:background-color .12s ease,color .12s ease; }
       .cp-icon-btn:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-icon-btn:disabled { opacity:.38; cursor:default; }
@@ -207,6 +215,7 @@
       .cp-acc-meter-fill[data-tone="danger"] { background:#f87171; }
       .cp-acc-meter-status { font-size:11px; color:var(--cp-muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .cp-acc-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
+      .cp-account-state { display:inline-flex; align-items:center; justify-content:center; min-height:26px; padding:0 8px; border:1px solid rgba(51,156,255,.28); border-radius:7px; color:#9ecdf4; background:rgba(51,156,255,.08); font-size:11.5px; white-space:nowrap; }
       .cp-acc-btn-ghost { border-color:transparent!important; background:transparent!important; color:var(--cp-muted)!important; cursor:default!important; }
       .cp-more-wrap { position:relative; }
       .cp-more-menu { position:absolute; right:0; top:30px; z-index:20; min-width:154px; padding:4px; border:1px solid var(--cp-border); border-radius:9px; background:#28282b; box-shadow:0 12px 30px rgba(0,0,0,.48); }
@@ -215,7 +224,7 @@
       .cp-more-menu button:disabled { opacity:.38; cursor:not-allowed; }
       .cp-more-menu button[data-danger="true"] { color:#fca5a5; }
       .cp-more-menu hr { border:0; border-top:1px solid var(--cp-divider); margin:4px 2px; }
-      .cp-acc-detail { padding:4px 12px 13px 34px; background:rgba(0,0,0,.08); border-top:1px solid var(--cp-divider); }
+      .cp-acc-detail { padding:4px 12px 13px 34px; background:rgba(0,0,0,.08); border-top:1px solid var(--cp-divider); animation:cp-detail-in .14s ease-out; }
       .cp-acc-detail-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
       .cp-detail-card { border:1px solid var(--cp-divider); border-radius:9px; padding:10px 11px; background:var(--cp-bg); display:grid; gap:7px; align-content:start; min-width:0; }
       .cp-detail-card-title { margin:0; font-size:11.5px; font-weight:600; color:var(--cp-muted); }
@@ -226,6 +235,9 @@
       .cp-seg button:disabled { opacity:.45; cursor:not-allowed; }
       .cp-pool-row-inline { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--cp-text); }
       .cp-pool-row-inline select { flex:1 1 auto; min-width:0; }
+      .cp-pool-temp-toggle { display:flex; align-items:center; gap:9px; margin-top:2px; padding:7px 8px; border:1px solid rgba(255,255,255,.08); border-radius:8px; background:rgba(255,255,255,.025); }
+      .cp-pool-temp-title { color:var(--cp-text); font-size:12px; line-height:16px; }
+      .cp-pool-temp-sub { color:var(--cp-muted); font-size:11px; line-height:15px; }
       .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:0 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); flex:0 0 auto; }
       .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.15); }
       .cp-pool-routing { color:var(--cp-muted); }
@@ -257,6 +269,7 @@
       .cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-account-close svg { width:16px; height:16px; }
       .cp-account-body { min-height:240px; padding:12px 20px 20px; overflow:auto; }
+      .cp-account-body:focus-visible { outline:2px solid var(--cp-accent); outline-offset:-2px; }
       .cp-account-status { margin-bottom:10px; border:1px solid var(--cp-border); border-radius:8px; padding:8px 10px; color:var(--cp-muted); background:var(--cp-surface); font-size:12px; }
       .cp-account-status[data-type="error"] { border-color:rgba(248,113,113,.4); color:#fca5a5; }
       .cp-account-status[data-type="success"] { border-color:rgba(51,156,255,.36); color:#8cc9ff; }
@@ -295,6 +308,8 @@
       .cp-pop-icon-btn:disabled { opacity:.35; cursor:default; }
       .cp-pop-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
       @keyframes cp-spin { to { transform:rotate(360deg); } }
+      @keyframes cp-detail-in { from { opacity:.35; transform:translateY(-2px); } to { opacity:1; transform:none; } }
+      @media (prefers-reduced-motion:reduce) { .cp-acc-detail,.cp-icon-btn,.cp-acc-line,.cp-toggle-track,.cp-toggle-track::after { animation:none!important; transition:none!important; } }
       .cp-pop-all { color:inherit; font-family:inherit; font-variant-numeric:tabular-nums; }
       .cp-pop-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px 6px; font-size:11px; opacity:.56; }
       .cp-pop-divider { height:1px; margin:0 6px; background:rgba(255,255,255,.08); }
@@ -848,7 +863,7 @@
           ? "粘贴 auth.json 或一次选取多个文件批量导入"
           : hasPool
             ? "点击账户行展开详情 · 顺序表内按顺位调度，自动小组优先选活跃对话少的账户"
-            : "切换 ChatGPT 账户、设置别名并查看额度状态";
+            : "切换 ChatGPT 账户、查看额度并设置聚合规则";
     }
     if (saveEl) {
       if (!hasPool) {
@@ -1804,7 +1819,7 @@
     return `<section class="cp-pool-bar" data-pool-bar data-enabled="${config.enabled}">
       <div class="cp-pool-bar-top">
         <div class="cp-pool-bar-left">
-          <input type="checkbox" data-pool-enabled aria-label="启用聚合 Codex" ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}>
+          <label class="cp-toggle" title="${config.enabled ? "停用聚合 Codex" : "启用聚合 Codex"}"><input type="checkbox" data-pool-enabled aria-label="启用聚合 Codex" ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></label>
           <div class="cp-pool-bar-text">
             <div class="cp-pool-master">聚合 Codex</div>
             <div class="cp-pool-next" data-pool-next>${poolNextHtml()}</div>
@@ -2066,13 +2081,19 @@
     });
     // Row expand / collapse
     body.querySelectorAll("[data-cp-row-toggle]").forEach((line) => {
-      line.addEventListener("click", (event) => {
+      const toggleRow = (event) => {
         if (event.target.closest("button,input,select,a,.cp-more-wrap,.cp-account-rename")) return;
         const id = line.dataset.cpRowToggle;
         if (state.expandedAccounts.has(id)) state.expandedAccounts.delete(id);
         else state.expandedAccounts.add(id);
         state.openMenuId = "";
         renderAccounts();
+      };
+      line.addEventListener("click", toggleRow);
+      line.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        toggleRow(event);
       });
     });
     // Overflow ⋯ menu toggle
@@ -2405,7 +2426,7 @@
       : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}${tempBadge}</div>`;
     const routingSpan = `<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>`;
     const primaryBtn = active
-      ? `<button type="button" class="cp-account-button cp-btn-compact cp-acc-btn-ghost" data-cp-switch="${escapeHtml(id)}" disabled>使用中</button>`
+      ? '<span class="cp-account-state" aria-label="当前账户">当前账户</span>'
       : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
 
     const moveMenuItems = isStandalone
@@ -2451,7 +2472,7 @@
               <button type="button" data-pool-mode="priority" data-pool-mode-account="${escapeHtml(id)}" data-active="${mode === "priority"}" ${poolBusy ? "disabled" : ""}>优先</button>
             </div>
             ${groupPicker}
-            <label class="cp-pool-check" style="margin-top:2px"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span>临时加入 / 达标后回退</span></label>
+            <div class="cp-pool-temp-toggle"><label class="cp-toggle" title="${tempActive ? "关闭临时规则" : "开启临时规则"}"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入，达标后回退" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></label><div><div class="cp-pool-temp-title">临时加入</div><div class="cp-pool-temp-sub">达标后回退到设定位置</div></div></div>
             ${tempActive ? poolTemporaryEditor(id, temp, config, poolBusy) : ""}
             ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool)}
           </div>
@@ -2459,7 +2480,7 @@
       </div>`;
     }
     return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}" ${!isStandalone ? `data-drag-account="${escapeHtml(id)}" draggable="true"` : ""}>
-      <div class="cp-acc-line" data-cp-row-toggle="${escapeHtml(id)}">
+      <div class="cp-acc-line" data-cp-row-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${open}" aria-label="${escapeHtml(displayName)}账户详情">
         <div class="cp-acc-lead"><span class="cp-acc-chev" aria-hidden="true">▶</span>${leadSlot}</div>
         <div class="cp-account-main">
           ${nameMarkup}
