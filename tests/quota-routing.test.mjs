@@ -222,7 +222,7 @@ test("catalog discovery works before legacy request-client or manager discovery"
   } finally { dom.window.close(); }
 });
 
-test("signal-graph engine works with renamed module ids and resolves internal family symbols", async () => {
+for (const modern of [false, true]) test("signal-graph composer tracks pending and saved models on " + (modern ? "0.179" : "older clients"), async () => {
   const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "dangerously" });
   try {
     dom.window.eval(coreScript);
@@ -272,15 +272,16 @@ test("signal-graph engine works with renamed module ids and resolves internal fa
     const location = makeFamily({ hostId: "local", cwd: "/repo" });
     const config = makeFamily({ data: { model: "official" } });
     const pending = makeFamily(null);
+    const reasons = makeFamily("reserve-limit,usage-limit");
     const draftSettings = makeFamily({ isManuallyChanged: false, modelSettings: null, serviceTier: null }, "signal-family");
     const modules = {
-      qMod: { U: quota },
+      qMod: modern ? { U: quota, o: reasons } : { U: quota },
       rMod: reserve,
       cMod: { PR: composer, fC: draftIdentity },
-      Biv6: { aG: conversation },
+      Biv6: modern ? { O: makeFamily(null), dX: conversation } : { aG: conversation },
       lMod: { XH: location },
       cfgMod: { J: config },
-      pMod: { mE: pending },
+      pMod: modern ? { E: makeFamily(null), m: pending } : { mE: pending },
       dMod: { mF: draftSettings },
       ctxMod: {
         G(_token, chain, node, { readSignal } = {}) {
@@ -296,7 +297,8 @@ test("signal-graph engine works with renamed module ids and resolves internal fa
     };
     const req = (id) => modules[id];
     req.m = {
-      qMod: () => "authenticatedAccountId accountStructure rate_limit windowMinutes",
+      qMod: modern ? () => "authenticatedAccountId accountStructure rate_limit windowMinutes reserve-limit usage-limit"
+        : () => "authenticatedAccountId accountStructure rate_limit windowMinutes",
       rMod: () => "hardBlocked eligible rate_limit_upsell",
       cMod: () => '"ComposerScope"',
       lMod: () => "activeLocalProjectCwd conversationCwd conversationHostId",
@@ -312,7 +314,36 @@ test("signal-graph engine works with renamed module ids and resolves internal fa
     assert.equal(ctrl.health().engine, "signal-graph");
     const child = { token: composer, value: { kind: "local", conversationId: "t1", clientThreadId: "t1" } };
     const chain = new Map([[rootScope.id, root], [composer.id, child]]);
+    const projected = quota.resolve(root, chain);
+    const block = reasons.resolve(root, chain, "local");
+    conversation.set("t1", { settings: { model: "official" } });
+    assert.equal(projected.get(), true);
+    pending.set(["conversation", "t1"], { model: "cp-pool-a" });
+    assert.equal(projected.get(), false, "read pending model for this conversation");
     conversation.set("t1", { settings: { model: "cp-pool-a" } });
+    pending.set(["conversation", "t1"], null);
+    assert.equal(projected.get(), false, "saved model remains selected after pending clears");
+    if (modern) {
+      assert.equal(block.get(), "", "composer reads the combined host reasons");
+      const raw = reasons.resolve(root, new Map([[rootScope.id, root]]), "local");
+      assert.equal(raw.get(), "reserve-limit,usage-limit");
+      const sibling = { token: composer, value: { kind: "local", conversationId: "t2", clientThreadId: "t2" } };
+      const siblingChain = new Map([[rootScope.id, root], [composer.id, sibling]]);
+      conversation.set("t2", { settings: { model: "official" } });
+      assert.equal(reasons.resolve(root, siblingChain, "local").get(), raw.get());
+      assert.equal(reasons.resolve(root, chain, "remote").get(), raw.get());
+      reasons.set("local", "usage-limit,policy,environment-busy,reserve-limit");
+      assert.equal(block.get(), "policy,environment-busy");
+      pending.set(["conversation", "t1"], { model: "official" });
+      assert.equal(block.get(), raw.get());
+      pending.set(["conversation", "t1"], null);
+      catalog.delete("cp-pool-a");
+      ctrl.refreshCatalog();
+      assert.equal(block.get(), raw.get());
+      catalog.set("cp-pool-a", {});
+      ctrl.refreshCatalog();
+      assert.equal(block.get(), "policy,environment-busy");
+    }
     assert.equal(quota.resolve(root, chain).get(), false);
     assert.equal(quota.resolve(root, new Map([[rootScope.id, root]])).get(), true);
     assert.equal(ctrl.isLoginQuotaBlocked(), true);
@@ -321,6 +352,7 @@ test("signal-graph engine works with renamed module ids and resolves internal fa
     assert.equal(reserve.blockedFam[resolveSym](root, new Map([[rootScope.id, root]]), "local").value.get(), true);
     conversation.set("t1", { settings: { model: "official" } });
     assert.equal(quota.resolve(root, chain).get(), true);
+    if (modern) assert.equal(block.get(), "usage-limit,policy,environment-busy,reserve-limit");
     ctrl.destroy();
   } finally { dom.window.close(); }
 });
