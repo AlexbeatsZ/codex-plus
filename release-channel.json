@@ -1,7 +1,7 @@
 {
   "channel": "rog",
   "branch": "codex/rog",
-  "version": "0.3.47-rog",
+  "version": "0.3.48-rog",
   "components": [
     "local-tools"
   ]

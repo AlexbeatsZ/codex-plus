@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 21;
+  const VERSION = 22;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -63,6 +63,17 @@
     sourceName: "",
     importFiles: [],
     importing: false,
+    // Aggregated Codex pool (unified into the single account management page)
+    pool: null,
+    poolSaved: null,
+    poolStates: [],
+    poolModels: [],
+    poolBusy: false,
+    poolAdvancedOpen: false,
+    expandedPolicies: new Set(),
+    tempDraftAccounts: new Set(),
+    poolSaveState: { kind: "idle", text: "" },
+    poolGeneration: 0,
   };
 
   function svgIcon() {
@@ -116,14 +127,72 @@
       .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
       .cp-account-title { margin:0; font-size:17px; line-height:24px; font-weight:600; letter-spacing:-.01em; }
       .cp-account-subtitle { margin:2px 0 0; color:var(--cp-muted); font-size:12px; line-height:18px; }
-      .cp-account-tabs { display:inline-grid; grid-template-columns:1fr 1fr; gap:2px; padding:2px; border-radius:8px; background:rgba(255,255,255,.06); }
-      .cp-account-tabs[hidden] { display:none!important; }
-      .cp-account-tab { height:26px; border:0; border-radius:6px; padding:0 12px; background:transparent; color:var(--cp-muted); font:inherit; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap; transition:background-color .12s ease,color .12s ease; }
-      .cp-account-tab:hover { color:var(--cp-text); }
-      .cp-account-tab[data-active="true"] { background:rgba(255,255,255,.13); color:var(--cp-text); box-shadow:0 1px 2px rgba(0,0,0,.16); }
-      .cp-account-tab:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
-      .cp-account-pool-meta { display:flex; flex-wrap:wrap; gap:4px 12px; }
-      .cp-account-pool-meta[hidden] { display:none!important; }
+      .cp-account-pool-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+      .cp-account-pool-meta:empty { display:none; }
+      .cp-pool-save-state { display:inline-flex; align-items:center; gap:5px; color:var(--cp-muted); font-size:11.5px; line-height:18px; }
+      .cp-pool-save-state:empty { display:none; }
+      .cp-pool-save-state[data-kind="saved"]::before { content:"✓"; color:#4ade80; }
+      .cp-pool-save-state[data-kind="error"] { color:#fca5a5; }
+      .cp-account-dialog input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:15px; height:15px; margin:0; padding:0; accent-color:var(--cp-accent); cursor:pointer; }
+      .cp-account-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .cp-account-dialog input[type="checkbox"]:disabled { opacity:.45; cursor:not-allowed; }
+      .cp-pool-bar { display:grid; gap:8px; margin-bottom:12px; padding:11px 14px; border:1px solid var(--cp-border); border-left:3px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); }
+      .cp-pool-bar[data-enabled="true"] { border-left-color:var(--cp-accent); }
+      .cp-pool-bar-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
+      .cp-pool-bar-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+      .cp-pool-check { display:inline-flex; align-items:center; gap:7px; color:var(--cp-text); font-size:12.5px; cursor:pointer; user-select:none; }
+      .cp-pool-master { font-weight:600; font-size:13px; }
+      .cp-pool-next { color:var(--cp-muted); font-size:12px; line-height:1.5; }
+      .cp-pool-next strong { color:var(--cp-text); font-weight:600; }
+      .cp-pool-advanced { display:grid; gap:8px; margin-top:2px; padding-top:10px; border-top:1px solid var(--cp-divider); }
+      .cp-pool-note { margin:0; color:var(--cp-muted); font-size:11.5px; line-height:1.5; }
+      .cp-pool-models-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px; color:var(--cp-muted); font-size:12px; }
+      .cp-pool-models { max-height:200px; overflow:auto; border:1px solid var(--cp-border); border-radius:8px; background:var(--cp-bg); }
+      .cp-pool-model { display:grid; grid-template-columns:auto minmax(110px,1fr) minmax(120px,1fr); align-items:center; gap:8px; padding:6px 9px; border-bottom:1px solid var(--cp-divider); }
+      .cp-pool-model:last-child { border-bottom:0; }
+      .cp-pool-model-id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font:11px ui-monospace,SFMono-Regular,Consolas,monospace; }
+      .cp-pool-input { box-sizing:border-box; min-height:28px; border:1px solid var(--cp-border); border-radius:7px; padding:4px 8px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:12px; }
+      .cp-pool-input:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
+      .cp-pool-group { margin-bottom:12px; }
+      .cp-pool-group:last-of-type { margin-bottom:0; }
+      .cp-pool-group-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin:0 2px 6px; font-size:12px; }
+      .cp-pool-group-title { font-weight:600; color:var(--cp-text); }
+      .cp-pool-group-count { margin-left:4px; color:var(--cp-muted); font-weight:400; }
+      .cp-pool-group-hint { color:var(--cp-muted); font-size:11.5px; }
+      .cp-btn-compact { min-width:0; height:26px; padding:0 9px; font-size:11.5px; border-radius:7px; }
+      .cp-btn-icon { min-width:28px; height:28px; padding:0 6px; font-size:12px; }
+      .cp-pool-rank { color:var(--cp-muted); font-size:12.5px; font-weight:600; font-variant-numeric:tabular-nums; }
+      .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:1px 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); }
+      .cp-pool-badge[data-kind="auto"] { color:#8cc9ff; background:rgba(51,156,255,.13); }
+      .cp-pool-badge[data-kind="priority"] { color:#7dd3fc; background:rgba(56,189,248,.16); }
+      .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.16); }
+      .cp-pool-routing { color:var(--cp-muted); }
+      .cp-pool-health-list { display:flex; flex-wrap:wrap; gap:3px 10px; margin-top:3px; }
+      .cp-pool-health { font-size:11px; line-height:1.45; color:var(--cp-muted); }
+      .cp-pool-health[data-kind="temporary"] { color:#8cc9ff; }
+      .cp-pool-health[data-kind="temporary_completed"] { color:#fcd34d; }
+      .cp-pool-health[data-kind="error"] { color:#fca5a5; }
+      .cp-pool-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+      .cp-pool-chip { height:24px; border:1px solid var(--cp-border); border-radius:6px; padding:0 8px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:11px; font-weight:500; cursor:pointer; transition:background-color .12s ease,color .12s ease,border-color .12s ease; }
+      .cp-pool-chip:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-pool-chip[data-active="true"] { border-color:rgba(51,156,255,.45); color:#8cc9ff; background:rgba(51,156,255,.12); }
+      .cp-pool-chip:disabled { opacity:.45; cursor:not-allowed; }
+      .cp-pool-policy { margin-top:5px; }
+      .cp-pool-policy summary { color:var(--cp-muted); font-size:11px; line-height:22px; cursor:pointer; user-select:none; }
+      .cp-pool-policy summary:hover { color:var(--cp-text); }
+      .cp-pool-policy summary:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; border-radius:4px; }
+      .cp-pool-temp { display:flex; flex-wrap:wrap; align-items:center; gap:7px 14px; margin-top:5px; padding:8px 10px; border-radius:8px; border:1px solid rgba(51,156,255,.26); background:rgba(51,156,255,.05); }
+      .cp-pool-temp-row { flex:0 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:7px 14px; }
+      .cp-pool-temp label,.cp-pool-reserve label { display:inline-flex; align-items:center; gap:5px; color:var(--cp-text); font-size:11.5px; }
+      .cp-pool-temp input,.cp-pool-reserve input { width:72px; }
+      .cp-pool-presets { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+      .cp-pool-preset { height:24px; border:1px solid var(--cp-border); border-radius:999px; padding:0 9px; background:var(--cp-button); color:var(--cp-text); font:inherit; font-size:11px; cursor:pointer; }
+      .cp-pool-preset:hover:not(:disabled) { background:var(--cp-surface-hover); }
+      .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.2); color:#fff; }
+      .cp-pool-preset:disabled { opacity:.45; cursor:not-allowed; }
+      .cp-pool-temp-hint { flex:0 0 100%; color:#8cc9ff; font-size:11px; line-height:1.45; }
+      .cp-pool-reserve { display:flex; flex-wrap:wrap; gap:7px 14px; padding-top:5px; }
+      .cp-pool-reserve label { color:var(--cp-muted); }
       .cp-account-close { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; }
       .cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-account-close svg { width:16px; height:16px; }
@@ -135,11 +204,14 @@
       .cp-account-list { overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; background:var(--cp-surface); }
       .cp-account-list-actions,.cp-account-row-actions { display:flex; justify-content:flex-end; gap:8px; }
       .cp-account-list-actions { margin-top:12px; }
-      .cp-account-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:14px; align-items:center; border:0; border-bottom:1px solid var(--cp-divider); padding:14px 16px; background:transparent; }
+      .cp-account-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px 14px; align-items:start; border:0; border-bottom:1px solid var(--cp-divider); padding:13px 15px; background:transparent; }
       .cp-account-row:last-child { border-bottom:0; }
       .cp-account-row[data-active="true"] { background:rgba(51,156,255,.055); box-shadow:inset 2px 0 0 var(--cp-accent); }
+      .cp-account-row[data-prioritized="true"]:not([data-active="true"]) { background:rgba(51,156,255,.03); }
       .cp-account-main { min-width:0; }
       .cp-account-name-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+      .cp-account-row-sub { min-width:0; }
+      .cp-account-row[data-has-pool="true"] .cp-account-row-sub { padding-left:22px; }
       .cp-account-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; }
       .cp-account-inline-real { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font-size:12.5px; font-weight:400; }
       .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.55; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
@@ -266,13 +338,21 @@
       .cp-file-input { display:none!important; }
       .cp-account-close:focus-visible,.cp-account-button:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
-      html.light .cp-account-tabs,html[data-theme="light"] .cp-account-tabs { background:rgba(0,0,0,.055); }
-      html.light .cp-account-tab[data-active="true"],html[data-theme="light"] .cp-account-tab[data-active="true"] { background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.1); }
+      html.light .cp-pool-save-state[data-kind="error"],html[data-theme="light"] .cp-pool-save-state[data-kind="error"] { color:#b91c1c; }
+      html.light .cp-pool-badge,html[data-theme="light"] .cp-pool-badge { background:rgba(0,0,0,.06); }
+      html.light .cp-pool-badge[data-kind="auto"],html[data-theme="light"] .cp-pool-badge[data-kind="auto"] { color:#1d4ed8; background:rgba(59,130,246,.12); }
+      html.light .cp-pool-badge[data-kind="priority"],html[data-theme="light"] .cp-pool-badge[data-kind="priority"] { color:#0369a1; background:rgba(14,165,233,.14); }
+      html.light .cp-pool-badge[data-kind="temporary"],html[data-theme="light"] .cp-pool-badge[data-kind="temporary"] { color:#b45309; background:rgba(245,158,11,.16); }
+      html.light .cp-pool-chip[data-active="true"],html[data-theme="light"] .cp-pool-chip[data-active="true"] { color:#1d4ed8; background:rgba(59,130,246,.1); border-color:rgba(59,130,246,.35); }
+      html.light .cp-pool-preset[data-active="true"],html[data-theme="light"] .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.15); color:#1d4ed8; }
+      html.light .cp-pool-health[data-kind="temporary"],html[data-theme="light"] .cp-pool-health[data-kind="temporary"],html.light .cp-pool-temp-hint,html[data-theme="light"] .cp-pool-temp-hint { color:#1d4ed8; }
+      html.light .cp-pool-health[data-kind="temporary_completed"],html[data-theme="light"] .cp-pool-health[data-kind="temporary_completed"] { color:#b45309; }
+      html.light .cp-pool-health[data-kind="error"],html[data-theme="light"] .cp-pool-health[data-kind="error"] { color:#b91c1c; }
       html.light .cp-import-batch-status[data-state="error"],html[data-theme="light"] .cp-import-batch-status[data-state="error"] { color:#b91c1c; }
       html.light .cp-import-batch-status[data-state="ok"],html[data-theme="light"] .cp-import-batch-status[data-state="ok"] { color:#1d4ed8; }
       html.light .cp-account-row[data-active="true"],html[data-theme="light"] .cp-account-row[data-active="true"] { background:rgba(51,156,255,.07); }
       html.light .cp-import-textarea,html[data-theme="light"] .cp-import-textarea { background:#fff; }
-      @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-button{width:100%}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%} }
+      @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-row[data-has-pool="true"] .cp-account-row-sub{padding-left:0}.cp-account-button{width:100%}.cp-account-row-actions .cp-btn-icon{width:auto}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%}.cp-pool-model{grid-template-columns:auto 1fr}.cp-pool-model-id{grid-column:2} }
     `;
     document.head.appendChild(style);
   }
@@ -609,8 +689,59 @@
     };
   }
 
+  const POOL_TYPING_DELAY = 700;
+  const cloneJson = (value) => JSON.parse(JSON.stringify(value ?? null));
+
+  function createPoolAutosave(run) {
+    let timer = null, running = null, again = false;
+    function execute() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (running) { again = true; return running; }
+      running = (async () => {
+        try { do { again = false; await run(); } while (again); }
+        finally { running = null; }
+      })();
+      return running;
+    }
+    return {
+      schedule(delay = 0) {
+        if (timer) clearTimeout(timer);
+        setPoolSaveState("pending", "有改动，即将自动保存…");
+        timer = setTimeout(() => void execute(), delay);
+      },
+      flush() { return timer ? execute() : running || Promise.resolve(); },
+      cancel() { if (timer) clearTimeout(timer); timer = null; },
+    };
+  }
+
+  const poolAutosave = createPoolAutosave(savePoolNow);
+
+  function setPoolSaveState(kind, textValue = "") {
+    const labels = { saving: "正在保存…", saved: "已自动保存" };
+    state.poolSaveState = { kind, text: textValue || labels[kind] || "" };
+    const node = state.modal?.querySelector("[data-cp-pool-save-state]");
+    if (node) {
+      node.dataset.kind = kind;
+      node.textContent = state.poolSaveState.text;
+    }
+  }
+
+  function updatePoolModelStatus() {
+    const node = state.modal?.querySelector("[data-cp-pool-model-status]");
+    if (!node) return;
+    if (!state.pool || state.signedOut || state.view !== "accounts") {
+      node.textContent = "";
+      node.title = "";
+      return;
+    }
+    const pending = window.__codexPlusModelRouting?.pendingModels?.() || [];
+    const text = pending.length ? `等待 Codex 加载模型能力（${pending.length}）` : "";
+    if (node.textContent !== text) node.textContent = text;
+    node.title = pending.map((model) => model.displayName).join("、");
+  }
+
   function closeModal() {
-    if (state.view === "pool") void window.__codexPlusApi?.unmountSubscription?.();
+    void poolAutosave.flush();
     state.generation += 1;
     const modal = document.getElementById(ROOT_ID);
     modal?.remove();
@@ -634,56 +765,33 @@
     if (!state.modal) return;
     const dialog = state.modal.querySelector(".cp-account-dialog");
     const subtitle = state.modal.querySelector("[data-cp-subtitle]");
-    const tabs = state.modal.querySelector("[data-cp-account-tabs]");
-    const poolMeta = state.modal.querySelector("[data-cp-pool-meta]");
-    const isPool = state.view === "pool";
-    if (dialog) dialog.dataset.wide = String(isPool);
+    const saveEl = state.modal.querySelector("[data-cp-pool-save-state]");
+    const hasPool = !state.signedOut && state.pool != null && state.view === "accounts";
+    if (dialog) dialog.dataset.wide = String(hasPool);
     if (subtitle) {
       subtitle.textContent = state.signedOut
         ? "当前未登录：选择已保存账户，或导入 auth.json 后切换"
-        : isPool
-          ? "聚合多个 ChatGPT 账户额度池，配置优先池、自动分配与保留规则"
-          : "切换 ChatGPT 账户、设置别名并查看额度状态";
+        : state.view === "import"
+          ? "粘贴 auth.json 或一次选取多个文件批量导入"
+          : hasPool
+            ? "切换账户、设置别名、管理额度重置卡与聚合 Codex 额度池"
+            : "切换 ChatGPT 账户、设置别名并查看额度状态";
     }
-    if (tabs) {
-      tabs.hidden = state.signedOut || state.view === "import";
-      tabs.querySelectorAll("[data-cp-account-tab]").forEach((btn) => {
-        const active = btn.dataset.cpAccountTab === state.view;
-        btn.dataset.active = String(active);
-        btn.setAttribute("aria-selected", String(active));
-      });
-    }
-    if (poolMeta) {
-      poolMeta.hidden = !isPool;
-      if (!isPool) {
-        const saveEl = poolMeta.querySelector("[data-cp-pool-save-state]");
-        if (saveEl) { saveEl.textContent = ""; saveEl.dataset.kind = "idle"; }
+    if (saveEl) {
+      if (!hasPool) {
+        saveEl.textContent = "";
+        saveEl.dataset.kind = "idle";
+      } else {
+        saveEl.dataset.kind = state.poolSaveState.kind;
+        saveEl.textContent = state.poolSaveState.text;
       }
     }
-  }
-
-  function renderPool() {
-    const body = state.modal?.querySelector("[data-cp-body]");
-    if (!body) return;
-    syncModalHeader();
-    const api = window.__codexPlusApi;
-    if (typeof api?.mountSubscription !== "function") {
-      body.innerHTML = `${messageMarkup()}<div class="cp-account-empty">聚合 Codex 管理模块尚未就绪，请稍后重试。</div>`;
-      return;
-    }
-    const saveStateEl = state.modal.querySelector("[data-cp-pool-save-state]");
-    const modelStatusEl = state.modal.querySelector("[data-cp-pool-model-status]");
-    api.mountSubscription(body, {
-      saveStateEl,
-      modelStatusEl,
-      onOpenAccounts: () => switchView("accounts"),
-    });
+    updatePoolModelStatus();
   }
 
   function renderBody() {
     syncModalHeader();
     if (state.view === "import") renderImport();
-    else if (state.view === "pool") renderPool();
     else if (state.view === "usage") renderUsageSummary();
     else renderAccounts();
   }
@@ -930,7 +1038,7 @@
           state.usage.set(recordId, { ...previous, status: "error", message: error?.message || "额度暂不可用" });
         }
         renderUsagePopover();
-        if (state.modal && state.view === "accounts") renderAccounts();
+        if (state.modal && state.view === "accounts") syncUsageSlot(recordId);
       }
     }
     const workers = Math.min(3, queue.length);
@@ -980,20 +1088,492 @@
     body.querySelector("[data-cp-usage-accounts]")?.addEventListener("click", () => openModal(state.summary?.item));
   }
 
+  function windowKind(windowValue) {
+    const seconds = Number(windowValue?.limit_window_seconds ?? windowValue?.limitWindowSeconds);
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    return seconds <= 86400 ? "short" : "long";
+  }
+
+  function currentRemaining(recordId, kind) {
+    const entry = state.usage.get(String(recordId));
+    if (!entry?.usage) return null;
+    for (const windowValue of usageWindows(entry.usage).filter(Boolean)) {
+      if (windowKind(windowValue) === kind) return remainingPercent(windowValue);
+    }
+    return null;
+  }
+
+  function currentResetAt(recordId, kind) {
+    const entry = state.usage.get(String(recordId));
+    if (!entry?.usage) return null;
+    for (const windowValue of usageWindows(entry.usage).filter(Boolean)) {
+      if (windowKind(windowValue) === kind) {
+        const resetAt = Number(windowValue.reset_at ?? windowValue.resetAt);
+        return Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null;
+      }
+    }
+    return null;
+  }
+
+  function hasTemporaryCondition(temp) {
+    return temp?.weeklyRemainingPercent != null
+      || temp?.shortTermPercent != null
+      || temp?.longTermPercent != null
+      || temp?.durationMinutes != null
+      || temp?.untilReset === "short"
+      || temp?.untilReset === "long";
+  }
+
+  function isPoolTemporary(config, id) {
+    return !!config?.accountOrder?.includes(id)
+      && Object.prototype.hasOwnProperty.call(config?.accountTemporary || {}, id);
+  }
+
+  function normalizePoolConfig(config, accounts = []) {
+    const validIds = new Set((accounts || []).map((account) => String(account.recordId)));
+    const filterMap = (map) => Object.fromEntries(Object.entries(map || {}).filter(([id]) => validIds.has(id)));
+    return {
+      enabled: config?.enabled === true,
+      autoActivate: config?.autoActivate === true,
+      accountOrder: Array.isArray(config?.accountOrder) ? config.accountOrder.slice() : [],
+      accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : [],
+      accountPriorityExit: filterMap(config?.accountPriorityExit),
+      forcePriority: config?.forcePriority === true,
+      models: (config?.models || []).map((model) => ({ ...model })),
+      proxyUrl: String(config?.proxyUrl || ""),
+      accountReserves: filterMap(config?.accountReserves),
+      accountTemporary: filterMap(config?.accountTemporary),
+    };
+  }
+
+  function extractPoolStates(snapshot) {
+    return [
+      ...(snapshot?.accountStates || []),
+      ...(snapshot?.blockedAccounts || []),
+      ...(snapshot?.quotaStates || []).map((item) => ({ ...item, reserve: true })),
+    ];
+  }
+
+  function applyPoolSnapshot(snapshot) {
+    if (!state.signedOut && snapshot?.config) {
+      state.pool = normalizePoolConfig(snapshot.config, state.accounts);
+      state.poolSaved = cloneJson(state.pool);
+      state.poolModels = (snapshot.config.models || []).map((model) => ({ ...model }));
+      state.poolStates = extractPoolStates(snapshot);
+      state.tempDraftAccounts.clear();
+      state.poolGeneration += 1;
+      setPoolSaveState("idle");
+    } else {
+      state.pool = null;
+      state.poolSaved = null;
+      state.poolModels = [];
+      state.poolStates = [];
+      state.tempDraftAccounts.clear();
+    }
+  }
+
+  function poolHealthItems(id) {
+    return state.poolStates
+      .filter((item) => item.recordId === id)
+      .map((item) => {
+        if (item.status === "temporary" || item.status === "priority_exit") return { kind: "temporary", text: item.reason };
+        if (item.status === "temporary_completed" || item.status === "priority_exit_completed") return { kind: "temporary_completed", text: item.reason };
+        if (item.blocked) return { kind: "error", text: item.reason };
+        if (item.reserve) return { kind: item.status === "reserved" ? "temporary_completed" : "muted", text: item.reason };
+        const retryAt = Number(item.retryAt);
+        const retryText = Number.isFinite(retryAt) && retryAt > 0 ? core.formatUtc8DateTime(retryAt * 1000) : "稍后";
+        return { kind: "error", text: `${item.model === "*" ? "账户" : item.model}：${item.reason}，${retryText} 后重试` };
+      });
+  }
+
+  function priorityExitHintText(id, exit) {
+    const parts = [];
+    if (exit?.weeklyRemainingPercent != null) parts.push(`周剩余 ≤ ${exit.weeklyRemainingPercent}% 后恢复自动分配`);
+    if (exit?.durationMinutes != null && Number.isFinite(Number(exit.durationMinutes))) {
+      parts.push(`限时 ${Number(exit.durationMinutes)} min 后恢复自动`);
+    }
+    if (exit?.untilReset === "long") {
+      const resetAt = currentResetAt(id, "long");
+      parts.push(resetAt ? `周额度刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动` : "周额度刷新后恢复自动");
+    } else if (exit?.untilReset === "short") {
+      const resetAt = currentResetAt(id, "short");
+      parts.push(resetAt ? `5h 刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动` : "5h 刷新后恢复自动");
+    }
+    return parts.join(" · ");
+  }
+
+  function temporaryHintText(id, temp) {
+    const parts = [];
+    const shortLimit = temp?.shortTermPercent;
+    const longLimit = temp?.longTermPercent;
+    if (shortLimit != null && Number.isFinite(Number(shortLimit))) {
+      const rem = currentRemaining(id, "short");
+      parts.push(rem != null
+        ? `5h 剩余 ≤ ${Math.max(0, rem - Number(shortLimit)).toFixed(0)}% 移出池`
+        : `5h 使用 ${shortLimit}% 后移出池`);
+    }
+    if (longLimit != null && Number.isFinite(Number(longLimit))) {
+      const rem = currentRemaining(id, "long");
+      parts.push(rem != null
+        ? `周剩余 ≤ ${Math.max(0, rem - Number(longLimit)).toFixed(0)}% 移出池`
+        : `周使用 ${longLimit}% 后移出池`);
+    }
+    if (temp?.durationMinutes != null && Number.isFinite(Number(temp.durationMinutes))) {
+      parts.push(`限时 ${Number(temp.durationMinutes)} min 移出池`);
+    }
+    if (temp?.untilReset === "short") {
+      const resetAt = currentResetAt(id, "short");
+      parts.push(resetAt ? `直到下次 5h 刷新（${core.formatUtc8Reset(resetAt)}）移出池` : "直到下次 5h 刷新移出池");
+    } else if (temp?.untilReset === "long") {
+      const resetAt = currentResetAt(id, "long");
+      parts.push(resetAt ? `直到下次周刷新（${core.formatUtc8Reset(resetAt)}）移出池` : "直到下次周刷新移出池");
+    }
+    return parts.join(" · ");
+  }
+
+  function poolRoutingInfo(id) {
+    const entry = state.usage.get(String(id));
+    const quota = entry?.usage;
+    const windows = quota ? usageWindows(quota).filter(Boolean) : [];
+    const week = windows.find((w) => Number(w.limit_window_seconds ?? w.limitWindowSeconds) === 604800)
+      || windows.find((w) => windowKind(w) === "long");
+    const reset = Number(week?.reset_at ?? week?.resetAt);
+    const seconds = reset - Date.now() / 1000;
+    const remaining = week ? remainingPercent(week) : null;
+    const score = remaining != null && seconds > 0 ? remaining * 86400 / seconds : null;
+    const rate = quota?.rate_limit ?? quota?.rateLimit;
+    const reserve = state.pool?.accountReserves?.[id];
+    const health = state.poolStates.filter((item) => item.recordId === id);
+    const blocked = health.some((item) => item.blocked || Number(item.retryAt) > Date.now() / 1000);
+    const coversReserve = (reserve?.shortTermPercent == null || windows.some((w) => windowKind(w) === "short"))
+      && (reserve?.longTermPercent == null || windows.some((w) => windowKind(w) === "long"));
+    const known = coversReserve && entry?.status === "ok" && windows.length > 0 && windows.every((w) => {
+      const resetAt = Number(w.reset_at ?? w.resetAt);
+      return windowKind(w) != null && remainingPercent(w) != null && resetAt > Date.now() / 1000;
+    });
+    const exhausted = rate?.allowed === false || rate?.limit_reached === true
+      || windows.some((w) => remainingPercent(w) === 0);
+    const reserved = windows.some((w) => {
+      const threshold = windowKind(w) === "short" ? reserve?.shortTermPercent : reserve?.longTermPercent;
+      return threshold != null && remainingPercent(w) != null && remainingPercent(w) <= threshold;
+    });
+    const ready = !blocked && known && !exhausted && !reserved;
+    const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽" : reserved ? "已达保留额度" : "可用";
+    return { ready, score, text: `${reason}${score != null ? ` · 周评分 ${score.toFixed(1)}%/天` : " · 周评分待确认"}` };
+  }
+
+  function poolNextHtml() {
+    const config = state.pool;
+    if (!config) return "";
+    if (!config.enabled) return "聚合 Codex 已停用（勾选上方开关即可启用多账户聚合调度）";
+    const existing = new Set(state.accounts.map((a) => String(a?.recordId || "")));
+    const priority = (config.accountPriority || []).filter((id) => existing.has(id));
+    const automatic = (config.accountOrder || [])
+      .filter((id) => existing.has(id) && !priority.includes(id))
+      .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+    const next = [...priority, ...automatic].find((id) => poolRoutingInfo(id).ready);
+    if (!next) return "新会话路由目标：等待可用账户与额度确认";
+    const account = state.accounts.find((a) => String(a?.recordId || "") === next);
+    const label = account ? accountDisplay(account).fullName : next;
+    return `新会话预计使用 <strong>${escapeHtml(label)}</strong> · 来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`;
+  }
+
+  function poolAnyUsageLoading() {
+    return state.accounts.some((account) => state.usage.get(String(account?.recordId || ""))?.status === "loading");
+  }
+
+  function isEditingInModal() {
+    if (state.editing) return true;
+    const body = state.modal?.querySelector("[data-cp-body]");
+    const active = document.activeElement;
+    return !!(active && body?.contains(active) && active.matches("input:not([type=checkbox]), textarea, select"));
+  }
+
+  function syncPoolModels(root) {
+    if (!root) return;
+    state.poolModels.forEach((model, i) => {
+      const visibleInput = root.querySelector(`[data-pool-model-visible="${i}"]`);
+      if (visibleInput) model.visible = !!visibleInput.checked;
+      const nameInput = root.querySelector(`[data-pool-model-name="${i}"]`);
+      if (nameInput) model.displayName = nameInput.value || model.modelId;
+    });
+  }
+
+  function poolPayload(config) {
+    let pending = 0;
+    const heldDrafts = new Set();
+    for (const [id, temp] of Object.entries(config.accountTemporary || {})) {
+      if (!config.accountOrder.includes(id)) continue;
+      if (!hasTemporaryCondition(temp)) {
+        pending += 1;
+        if (state.tempDraftAccounts.has(id)) heldDrafts.add(id);
+      }
+    }
+    const accountOrder = config.accountOrder.filter((id) => !heldDrafts.has(id));
+    const accountPriority = (config.accountPriority || []).filter((id) => accountOrder.includes(id));
+    const accountPriorityExit = cloneJson(Object.fromEntries(
+      Object.entries(config.accountPriorityExit || {}).filter(([id, exit]) => accountPriority.includes(id) && hasTemporaryCondition(exit)),
+    ));
+    const accountTemporary = cloneJson(Object.fromEntries(
+      Object.entries(config.accountTemporary || {}).filter(([id, temp]) => accountOrder.includes(id) && hasTemporaryCondition(temp)),
+    ));
+    return {
+      payload: {
+        ...config,
+        accountOrder,
+        accountPriority,
+        accountPriorityExit,
+        accountTemporary,
+        accountReserves: cloneJson(config.accountReserves || {}),
+        models: state.poolModels.map((m) => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
+      },
+      pending,
+    };
+  }
+
+  async function savePoolNow() {
+    const config = state.pool;
+    if (!config) return;
+    const body = state.modal?.querySelector("[data-cp-body]");
+    if (body && state.view === "accounts") {
+      syncPoolModels(body);
+      for (const input of body.querySelectorAll("[data-pool-reserve], [data-pool-temp], [data-pool-priority-exit]")) {
+        if (!input.checkValidity()) {
+          setPoolSaveState("error", `未保存：${input.getAttribute("aria-label") || "数值"}须为有效的整数范围`);
+          return;
+        }
+      }
+    }
+    const { payload, pending } = poolPayload(config);
+    const generation = state.poolGeneration;
+    setPoolSaveState("saving");
+    try {
+      const result = await invoke("/api-providers/subscription/save", payload);
+      void Promise.resolve(window.__codexPlusModelRouting?.loadCatalog?.(true)).catch(() => {});
+      if (generation !== state.poolGeneration || !state.pool) return;
+      const unchanged = JSON.stringify(poolPayload(config).payload) === JSON.stringify(payload);
+      state.poolSaved = cloneJson(result?.config || payload);
+      let configChanged = false;
+      if (result?.config && unchanged && pending === 0) {
+        const normalized = normalizePoolConfig(result.config, state.accounts);
+        configChanged = JSON.stringify(normalized) !== JSON.stringify(config);
+        Object.assign(config, normalized);
+      }
+      const previousStates = JSON.stringify(state.poolStates);
+      state.poolStates = extractPoolStates(result);
+      setPoolSaveState("saved", pending ? "已自动保存；临时加入账户需设置退出条件后生效" : "");
+      if (state.modal && state.view === "accounts" && !isEditingInModal()
+        && (configChanged || previousStates !== JSON.stringify(state.poolStates))) {
+        renderAccounts();
+      }
+    } catch (error) {
+      if (generation !== state.poolGeneration) return;
+      setPoolSaveState("error", `未保存：${error?.message || String(error)}`);
+    }
+  }
+
+  async function discoverPoolModels() {
+    if (!state.pool || state.poolBusy) return;
+    const body = state.modal?.querySelector("[data-cp-body]");
+    syncPoolModels(body);
+    const config = state.pool;
+    const generation = state.poolGeneration;
+    state.poolBusy = true;
+    setMessage("");
+    renderAccounts();
+    try {
+      const result = await invoke("/api-providers/subscription/discover", {
+        ...config,
+        models: state.poolModels.map((m) => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
+      });
+      if (generation !== state.poolGeneration) return;
+      state.poolModels = (result?.models || []).map((m) => ({ ...m }));
+      setMessage(`已读取 ${state.poolModels.length} 个聚合模型。`, "success");
+      poolAutosave.schedule(0);
+    } catch (error) {
+      if (generation !== state.poolGeneration) return;
+      setMessage(error?.message || "读取聚合模型失败", "error");
+    } finally {
+      if (generation === state.poolGeneration) {
+        state.poolBusy = false;
+        if (state.modal && state.view === "accounts") renderAccounts();
+      }
+    }
+  }
+
+  function poolReserveEditor(id, reserve, disabled) {
+    const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
+      .filter(([key]) => reserve?.[key] != null)
+      .map(([key, name]) => `${name} ${reserve[key]}%`)
+      .join(" · ");
+    const fields = [["shortTermPercent", "短期保留"], ["longTermPercent", "长期保留（如每周）"]]
+      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限制" aria-label="${label}百分比" data-pool-reserve="${key}" data-pool-reserve-account="${escapeHtml(id)}" value="${escapeHtml(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`)
+      .join("");
+    return `<details class="cp-pool-policy" data-pool-policy="reserve:${escapeHtml(id)}" ${state.expandedPolicies.has(`reserve:${id}`) ? "open" : ""}><summary data-pool-reserve-summary="${escapeHtml(id)}">保留额度 · ${escapeHtml(summary || "不限制")}</summary><div class="cp-pool-reserve">${fields}</div></details>`;
+  }
+
+  function poolPriorityExitEditor(id, exit, disabled) {
+    const percentInput = `<label>周剩余达到<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="优先池周剩余退出阈值" data-pool-priority-exit="weeklyRemainingPercent" data-pool-priority-account="${escapeHtml(id)}" value="${escapeHtml(exit?.weeklyRemainingPercent ?? "")}" ${disabled ? "disabled" : ""}>% 后恢复自动</label>`;
+    const durationInput = `<label>有效时间<input class="cp-pool-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="优先池有效时间（分钟）" data-pool-priority-exit="durationMinutes" data-pool-priority-account="${escapeHtml(id)}" value="${escapeHtml(exit?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
+    const presetButtons = [["long", "周额度重置后恢复自动"]]
+      .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-priority-preset="${preset}" data-pool-priority-account="${escapeHtml(id)}" data-active="${exit?.untilReset === preset}" aria-pressed="${exit?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
+      .join("");
+    const hint = priorityExitHintText(id, exit);
+    return `<details class="cp-pool-policy" data-pool-policy="priority-exit:${escapeHtml(id)}" ${state.expandedPolicies.has(`priority-exit:${id}`) ? "open" : ""}><summary data-pool-priority-summary="${escapeHtml(id)}">优先退出条件 · ${escapeHtml(hint || "手动移除前保持优先")}</summary><div class="cp-pool-temp"><div class="cp-pool-temp-row">${percentInput}</div><div class="cp-pool-temp-row">${durationInput}<div class="cp-pool-presets">${presetButtons}</div></div><div class="cp-pool-temp-hint" data-pool-priority-hint="${escapeHtml(id)}">${escapeHtml(hint || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。")}</div></div></details>`;
+  }
+
+  function poolTemporaryEditor(id, temp, disabled) {
+    const percentInputs = [["shortTermPercent", "5h 本次使用"], ["longTermPercent", "周本次使用"]]
+      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="1" max="100" step="1" placeholder="留空不限" aria-label="临时加入${label}百分比" data-pool-temp="${key}" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`)
+      .join("");
+    const durationInput = `<label>有效时间<input class="cp-pool-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="临时使用时间（分钟）" data-pool-temp="durationMinutes" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
+    const presetButtons = [["short", "直到下一次 5h 刷新"], ["long", "直到下一次周刷新"]]
+      .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-temp-preset="${preset}" data-pool-temp-account="${escapeHtml(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
+      .join("");
+    const hint = temporaryHintText(id, temp);
+    return `<details class="cp-pool-policy" data-pool-policy="temp:${escapeHtml(id)}" ${state.expandedPolicies.has(`temp:${id}`) ? "open" : ""}><summary data-pool-temp-summary="${escapeHtml(id)}">临时加入条件（达标移出池） · ${escapeHtml(hint || "请至少设置一项条件")}</summary><div class="cp-pool-temp"><div class="cp-pool-temp-row">${percentInputs}</div><div class="cp-pool-temp-row">${durationInput}<div class="cp-pool-presets">${presetButtons}</div></div><div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。")}</div></div></details>`;
+  }
+
+  function poolBarMarkup() {
+    const config = state.pool;
+    if (!config || state.signedOut) return "";
+    const busy = state.poolBusy;
+    const usageLoading = poolAnyUsageLoading();
+    const order = config.accountOrder || [];
+    const modelsMarkup = state.poolModels.length
+      ? `<div class="cp-pool-models">${state.poolModels.map((m, i) => `<div class="cp-pool-model"><input type="checkbox" data-pool-model-visible="${i}" ${m.visible ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-pool-model-id" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</span><input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" aria-label="模型显示名称" ${busy ? "disabled" : ""}></div>`).join("")}</div>`
+      : '<p class="cp-pool-note">暂无聚合模型；勾选参与账户后点击“读取模型”。</p>';
+    const advanced = state.poolAdvancedOpen
+      ? `<div class="cp-pool-advanced" data-pool-advanced>
+          <label class="cp-pool-check"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span>强制优先（覆盖已有会话的账户绑定）</span></label>
+          <label class="cp-pool-check"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span>自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</span></label>
+          <p class="cp-pool-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>
+          <div class="cp-pool-models-head"><span>模型与显示名称</span><button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button></div>
+          ${modelsMarkup}
+        </div>`
+      : "";
+    return `<section class="cp-pool-bar" data-pool-bar data-enabled="${config.enabled}">
+      <div class="cp-pool-bar-top">
+        <label class="cp-pool-check cp-pool-master"><input type="checkbox" data-pool-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}><span>启用聚合 Codex</span></label>
+        <div class="cp-pool-bar-actions">
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-refresh-all ${busy || usageLoading || !state.accounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新全部额度"}</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}">高级与模型 ${state.poolAdvancedOpen ? "▾" : "▸"}</button>
+        </div>
+      </div>
+      <div class="cp-pool-next" data-pool-next>${poolNextHtml()}</div>
+      ${advanced}
+    </section>`;
+  }
+
+  function syncPoolDynamicDom(recordId = null) {
+    const body = state.modal?.querySelector("[data-cp-body]");
+    const config = state.pool;
+    if (!body || !config || state.view !== "accounts") return;
+    if (recordId) {
+      const id = String(recordId);
+      body.querySelectorAll("[data-pool-routing]").forEach((el) => {
+        if (el.dataset.poolRouting === id) el.textContent = poolRoutingInfo(id).text;
+      });
+      const tempHint = body.querySelector(`[data-pool-temp-hint="${id}"]`);
+      if (tempHint) tempHint.textContent = temporaryHintText(id, config.accountTemporary?.[id]) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
+      const tempSummary = body.querySelector(`[data-pool-temp-summary="${id}"]`);
+      if (tempSummary) tempSummary.textContent = `临时加入条件（达标移出池） · ${temporaryHintText(id, config.accountTemporary?.[id]) || "请至少设置一项条件"}`;
+      const prioHint = body.querySelector(`[data-pool-priority-hint="${id}"]`);
+      if (prioHint) prioHint.textContent = priorityExitHintText(id, config.accountPriorityExit?.[id]) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
+      const prioSummary = body.querySelector(`[data-pool-priority-summary="${id}"]`);
+      if (prioSummary) prioSummary.textContent = `优先退出条件 · ${priorityExitHintText(id, config.accountPriorityExit?.[id]) || "手动移除前保持优先"}`;
+    } else {
+      body.querySelectorAll("[data-pool-routing]").forEach((el) => {
+        el.textContent = poolRoutingInfo(el.dataset.poolRouting).text;
+      });
+    }
+    const nextSlot = body.querySelector("[data-pool-next]");
+    if (nextSlot) nextSlot.innerHTML = poolNextHtml();
+    const refreshBtn = body.querySelector("[data-pool-refresh-all]");
+    if (refreshBtn) {
+      const loading = poolAnyUsageLoading();
+      refreshBtn.disabled = state.poolBusy || loading || !state.accounts.length;
+      refreshBtn.textContent = loading ? "刷新中…" : "刷新全部额度";
+    }
+  }
+
+  function syncUsageSlot(recordId) {
+    const body = state.modal?.querySelector("[data-cp-body]");
+    if (!body || state.view !== "accounts") return;
+    const id = String(recordId || "");
+    const slot = body.querySelector(`[data-cp-usage-slot="${id}"]`);
+    const account = state.accounts.find((a) => String(a?.recordId || "") === id);
+    if (!slot || !account) {
+      if (!isEditingInModal()) renderAccounts();
+      return;
+    }
+    const usageState = state.usage.get(id);
+    slot.innerHTML = `${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}`;
+    slot.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
+      button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
+    });
+    bindResetActions(slot);
+    syncPoolDynamicDom(id);
+  }
+
+  function refreshAllUsage() {
+    const generation = state.generation;
+    const queue = state.accounts.map((account) => String(account?.recordId || "")).filter(Boolean);
+    if (!queue.length) return;
+    for (const id of queue) {
+      state.usage.set(id, { ...state.usage.get(id), status: "loading" });
+      syncUsageSlot(id);
+    }
+    async function worker() {
+      while (queue.length && viewIsCurrent(generation)) await loadUsage(queue.shift(), generation);
+    }
+    const workers = Math.min(3, queue.length);
+    for (let index = 0; index < workers; index += 1) void worker();
+  }
+
   function renderAccounts() {
     const body = state.modal?.querySelector("[data-cp-body]");
     if (!body) return;
+    const prevScroll = body.scrollTop;
+    syncModalHeader();
     if (state.loading) {
       body.innerHTML = `${messageMarkup()}<div class="cp-account-empty">正在读取本地账户…</div>`;
       return;
     }
-    const list = state.accounts.length
-      ? `<div class="cp-account-list">${state.accounts.map(accountMarkup).join("")}</div>`
-      : '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
+    const hasPool = !state.signedOut && state.pool != null;
+    const config = state.pool;
+    let listMarkup = "";
+    if (!state.accounts.length) {
+      listMarkup = '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
+    } else if (!hasPool) {
+      listMarkup = `<div class="cp-account-list">${state.accounts.map((account) => accountMarkup(account, null)).join("")}</div>`;
+    } else {
+      const byId = new Map(state.accounts.map((a) => [String(a?.recordId || ""), a]));
+      const order = config.accountOrder || [];
+      const priority = (config.accountPriority || []).filter((id) => byId.has(id));
+      const autoIds = order
+        .filter((id) => byId.has(id) && !priority.includes(id))
+        .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+      const otherIds = state.accounts
+        .map((a) => String(a?.recordId || ""))
+        .filter((id) => !order.includes(id));
+      const poolCtx = { config, order, priority };
+      const group = (title, ids, hint, key) => (
+        ids.length
+          ? `<section class="cp-pool-group" data-pool-group="${key}"><div class="cp-pool-group-head"><span class="cp-pool-group-title">${title}<span class="cp-pool-group-count">${ids.length}</span></span><span class="cp-pool-group-hint">${hint}</span></div><div class="cp-account-list">${ids.map((id) => accountMarkup(byId.get(id), poolCtx)).join("")}</div></section>`
+          : ""
+      );
+      listMarkup = [
+        group("额外优先池", priority, "按手动顺序优先使用", "priority"),
+        group("自动分配池", autoIds, "按周额度评分排序", "auto"),
+        group("未参与聚合", otherIds, "勾选左侧复选框加入自动分配", "other"),
+      ].join("");
+    }
     const busy = state.switching || state.deleting || state.webLoginStarting;
     // 未登录时原生登录页已在背后，无需再重启到登录页。
     const webLogin = state.signedOut ? "" : `<button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button>`;
-    body.innerHTML = `${messageMarkup()}${list}<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button>${webLogin}</div>`;
+    body.innerHTML = `${messageMarkup()}${hasPool ? poolBarMarkup() : ""}${listMarkup}<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button>${webLogin}</div>`;
+    body.scrollTop = prevScroll;
     body.querySelectorAll("[data-cp-switch]").forEach((button) => {
       button.addEventListener("click", () => void switchAccount(button.dataset.cpSwitch, button));
     });
@@ -1020,6 +1600,7 @@
       button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
     });
     bindResetActions(body);
+    if (hasPool) bindPoolActions(body);
     body.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
     body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
     const renameInput = body.querySelector("[data-cp-rename-input]");
@@ -1029,22 +1610,269 @@
     }
   }
 
-  function accountMarkup(account) {
+  function bindPoolActions(body) {
+    const config = state.pool;
+    if (!config) return;
+    const saveSoon = (delay = 0) => poolAutosave.schedule(delay);
+    body.querySelector("[data-pool-enabled]")?.addEventListener("change", (event) => {
+      config.enabled = event.target.checked;
+      const bar = body.querySelector("[data-pool-bar]");
+      if (bar) bar.dataset.enabled = String(config.enabled);
+      syncPoolDynamicDom();
+      saveSoon();
+    });
+    body.querySelector("[data-pool-refresh-all]")?.addEventListener("click", () => refreshAllUsage());
+    body.querySelector("[data-pool-advanced-toggle]")?.addEventListener("click", () => {
+      syncPoolModels(body);
+      state.poolAdvancedOpen = !state.poolAdvancedOpen;
+      renderAccounts();
+    });
+    body.querySelector("[data-pool-force-priority]")?.addEventListener("change", (event) => {
+      config.forcePriority = event.target.checked;
+      saveSoon();
+    });
+    body.querySelector("[data-pool-auto-activate]")?.addEventListener("change", (event) => {
+      config.autoActivate = event.target.checked;
+      saveSoon();
+    });
+    body.querySelector("[data-pool-discover]")?.addEventListener("click", () => void discoverPoolModels());
+    body.querySelectorAll("[data-pool-model-visible], [data-pool-model-name]").forEach((input) => {
+      input.addEventListener("input", () => {
+        syncPoolModels(body);
+        saveSoon(input.type === "checkbox" ? 0 : POOL_TYPING_DELAY);
+      });
+    });
+    body.querySelectorAll("[data-pool-policy]").forEach((details) => {
+      details.addEventListener("toggle", () => {
+        if (details.open) state.expandedPolicies.add(details.dataset.poolPolicy);
+        else state.expandedPolicies.delete(details.dataset.poolPolicy);
+      });
+    });
+    body.querySelectorAll("[data-pool-account]").forEach((input) => {
+      input.addEventListener("change", () => {
+        syncPoolModels(body);
+        const id = input.dataset.poolAccount;
+        config.accountOrder = (config.accountOrder || []).filter((item) => item !== id);
+        if (input.checked) {
+          config.accountOrder.push(id);
+          state.tempDraftAccounts.delete(id);
+        } else {
+          delete config.accountTemporary[id];
+          delete (config.accountPriorityExit ||= {})[id];
+          config.accountPriority = (config.accountPriority || []).filter((item) => item !== id);
+          state.tempDraftAccounts.delete(id);
+        }
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    body.querySelectorAll("[data-pool-priority-toggle]").forEach((button) => {
+      button.addEventListener("click", () => {
+        syncPoolModels(body);
+        const id = button.dataset.poolPriorityToggle;
+        if ((config.accountPriority || []).includes(id)) {
+          config.accountPriority = config.accountPriority.filter((item) => item !== id);
+          delete (config.accountPriorityExit ||= {})[id];
+        } else {
+          if (!(config.accountOrder || []).includes(id)) config.accountOrder.push(id);
+          config.accountPriority.push(id);
+        }
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-toggle]").forEach((button) => {
+      button.addEventListener("click", () => {
+        syncPoolModels(body);
+        const id = button.dataset.poolTempToggle;
+        if (isPoolTemporary(config, id)) {
+          delete config.accountTemporary[id];
+          state.expandedPolicies.delete(`temp:${id}`);
+          if (state.tempDraftAccounts.delete(id)) {
+            config.accountOrder = config.accountOrder.filter((item) => item !== id);
+            config.accountPriority = config.accountPriority.filter((item) => item !== id);
+            delete (config.accountPriorityExit ||= {})[id];
+          }
+          renderAccounts();
+          saveSoon();
+        } else {
+          if (!(config.accountOrder || []).includes(id)) {
+            config.accountOrder.push(id);
+            state.tempDraftAccounts.add(id);
+          }
+          config.accountTemporary[id] = { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null };
+          state.expandedPolicies.add(`temp:${id}`);
+          renderAccounts();
+          saveSoon();
+          state.modal?.querySelector(`[data-pool-temp="shortTermPercent"][data-pool-temp-account="${id}"]`)?.focus();
+        }
+      });
+    });
+    const movePriority = (id, delta, toEdge) => {
+      const priorities = config.accountPriority || [];
+      const index = priorities.indexOf(id);
+      const target = toEdge ? (delta < 0 ? 0 : priorities.length - 1) : index + delta;
+      if (index < 0 || target === index || target < 0 || target >= priorities.length) return;
+      syncPoolModels(body);
+      priorities.splice(index, 1);
+      priorities.splice(target, 0, id);
+      renderAccounts();
+      saveSoon();
+      const focusUp = target === priorities.length - 1 || (target > 0 && delta < 0);
+      state.modal?.querySelector(`[${focusUp ? "data-pool-up" : "data-pool-down"}="${id}"]`)?.focus();
+    };
+    body.querySelectorAll("[data-pool-up]").forEach((btn) => {
+      btn.addEventListener("click", (event) => movePriority(btn.dataset.poolUp, -1, event.shiftKey));
+    });
+    body.querySelectorAll("[data-pool-down]").forEach((btn) => {
+      btn.addEventListener("click", (event) => movePriority(btn.dataset.poolDown, 1, event.shiftKey));
+    });
+    body.querySelectorAll("[data-pool-reserve]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const id = input.dataset.poolReserveAccount;
+        const reserve = ((config.accountReserves ||= {})[id] ||= {});
+        const value = input.value.trim();
+        reserve[input.dataset.poolReserve] = value === "" ? null : Number(value);
+        const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
+          .filter(([key]) => reserve?.[key] != null)
+          .map(([key, name]) => `${name} ${reserve[key]}%`)
+          .join(" · ");
+        const summaryEl = body.querySelector(`[data-pool-reserve-summary="${id}"]`);
+        if (summaryEl) summaryEl.textContent = `保留额度 · ${summary || "不限制"}`;
+        syncPoolDynamicDom(id);
+        saveSoon(POOL_TYPING_DELAY);
+      });
+    });
+    const syncTemporaryButtons = (id) => {
+      const temp = config.accountTemporary?.[id];
+      body.querySelectorAll(`[data-pool-temp-preset][data-pool-temp-account="${id}"]`).forEach((btn) => {
+        const active = temp?.untilReset === btn.dataset.poolTempPreset;
+        btn.dataset.active = String(active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+      syncPoolDynamicDom(id);
+    };
+    const syncPriorityButtons = (id) => {
+      const exit = config.accountPriorityExit?.[id];
+      body.querySelectorAll(`[data-pool-priority-preset][data-pool-priority-account="${id}"]`).forEach((btn) => {
+        const active = exit?.untilReset === btn.dataset.poolPriorityPreset;
+        btn.dataset.active = String(active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
+      syncPoolDynamicDom(id);
+    };
+    body.querySelectorAll("[data-pool-temp]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const id = input.dataset.poolTempAccount;
+        const temp = ((config.accountTemporary ||= {})[id] ||= {});
+        const key = input.dataset.poolTemp;
+        const value = input.value.trim();
+        temp[key] = value === "" ? null : Number(value);
+        if (key === "durationMinutes" && value !== "") temp.untilReset = null;
+        if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
+        syncTemporaryButtons(id);
+        saveSoon(POOL_TYPING_DELAY);
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-preset]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const id = button.dataset.poolTempAccount;
+        const preset = button.dataset.poolTempPreset;
+        const temp = ((config.accountTemporary ||= {})[id] ||= { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null });
+        if (temp.untilReset === preset) {
+          temp.untilReset = null;
+        } else {
+          temp.untilReset = preset;
+          temp.durationMinutes = null;
+          const durationInput = body.querySelector(`[data-pool-temp="durationMinutes"][data-pool-temp-account="${id}"]`);
+          if (durationInput) durationInput.value = "";
+        }
+        if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
+        syncTemporaryButtons(id);
+        saveSoon();
+      });
+    });
+    body.querySelectorAll("[data-pool-priority-exit]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const id = input.dataset.poolPriorityAccount;
+        const exit = ((config.accountPriorityExit ||= {})[id] ||= {});
+        const key = input.dataset.poolPriorityExit;
+        const value = input.value.trim();
+        exit[key] = value === "" ? null : Number(value);
+        if (key === "durationMinutes" && value !== "") exit.untilReset = null;
+        syncPriorityButtons(id);
+        saveSoon(POOL_TYPING_DELAY);
+      });
+    });
+    body.querySelectorAll("[data-pool-priority-preset]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const id = button.dataset.poolPriorityAccount;
+        const preset = button.dataset.poolPriorityPreset;
+        const exit = ((config.accountPriorityExit ||= {})[id] ||= { weeklyRemainingPercent: null, durationMinutes: null, untilReset: null });
+        if (exit.untilReset === preset) {
+          exit.untilReset = null;
+        } else {
+          exit.untilReset = preset;
+          exit.durationMinutes = null;
+          const durationInput = body.querySelector(`[data-pool-priority-exit="durationMinutes"][data-pool-priority-account="${id}"]`);
+          if (durationInput) durationInput.value = "";
+        }
+        syncPriorityButtons(id);
+        saveSoon();
+      });
+    });
+  }
+
+  function accountMarkup(account, poolCtx = null) {
     const id = String(account?.recordId || "");
     const active = account?.active === true;
-    const { realName, alias, displayName, secondary } = accountDisplay(account);
+    const { realName, alias, displayName, fullName, secondary } = accountDisplay(account);
     const usageState = state.usage.get(id);
     const renaming = state.editing === id;
+    const hasPool = !!poolCtx;
+    const poolBusy = state.poolBusy;
+    const inPool = hasPool && poolCtx.order.includes(id);
+    const rank = hasPool ? poolCtx.priority.indexOf(id) : -1;
+    const prioritized = rank >= 0;
+    const tempActive = hasPool && isPoolTemporary(poolCtx.config, id);
+    const poolCheckbox = hasPool
+      ? `<input type="checkbox" data-pool-account="${escapeHtml(id)}" aria-label="允许使用 ${escapeHtml(fullName)} 的额度" ${inPool ? "checked" : ""} ${poolBusy ? "disabled" : ""}>`
+      : "";
+    const poolBadges = hasPool
+      ? `<span class="cp-pool-badge" data-kind="${!inPool ? "none" : prioritized ? "priority" : "auto"}">${!inPool ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-pool-badge" data-kind="temporary">临时</span>' : ""}`
+      : "";
     const nameMarkup = renaming
-      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
-      : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>`;
-    return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
+      ? `<div class="cp-account-rename">${poolCheckbox}<input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
+      : `<div class="cp-account-name-line">${poolCheckbox}${prioritized ? `<span class="cp-pool-rank">${rank + 1}.</span>` : ""}<span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}${poolBadges}</div>`;
+    const routingSpan = hasPool ? `<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>` : "";
+    const healthItems = hasPool ? poolHealthItems(id) : [];
+    const healthMarkup = healthItems.length
+      ? `<div class="cp-pool-health-list">${healthItems.map((item) => `<span class="cp-pool-health" data-kind="${escapeHtml(item.kind)}">${escapeHtml(item.text)}</span>`).join("")}</div>`
+      : "";
+    const poolControls = hasPool
+      ? `<div class="cp-pool-controls">
+          <button type="button" class="cp-pool-chip" data-pool-priority-toggle="${escapeHtml(id)}" data-active="${prioritized}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${escapeHtml(fullName)}" ${poolBusy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>
+          <button type="button" class="cp-pool-chip" data-pool-temp-toggle="${escapeHtml(id)}" data-active="${tempActive}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${escapeHtml(fullName)}" ${poolBusy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button>
+        </div>
+        ${tempActive ? poolTemporaryEditor(id, poolCtx.config.accountTemporary?.[id], poolBusy) : ""}
+        ${prioritized ? poolPriorityExitEditor(id, poolCtx.config.accountPriorityExit?.[id], poolBusy) : ""}
+        ${poolReserveEditor(id, poolCtx.config.accountReserves?.[id], poolBusy || !inPool)}`
+      : "";
+    const priorityArrows = prioritized
+      ? `<button type="button" class="cp-account-button cp-btn-icon" data-pool-up="${escapeHtml(id)}" title="上移一位，按住 Shift 点击置顶" aria-label="上移账户 ${escapeHtml(fullName)}" ${poolBusy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-account-button cp-btn-icon" data-pool-down="${escapeHtml(id)}" title="下移一位，按住 Shift 点击置底" aria-label="下移账户 ${escapeHtml(fullName)}" ${poolBusy || rank === poolCtx.priority.length - 1 ? "disabled" : ""}>↓</button>`
+      : "";
+    const actionBusy = state.switching || state.deleting || state.webLoginStarting;
+    return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}" data-has-pool="${hasPool}" data-prioritized="${prioritized}">
       <div class="cp-account-main">
         ${nameMarkup}
-        <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
-        <div class="cp-account-usage">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
+        <div class="cp-account-row-sub">
+          <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}${routingSpan}</div>
+          ${healthMarkup}
+          <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
+          ${poolControls}
+        </div>
       </div>
-      <div class="cp-account-row-actions"><button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || state.switching || state.deleting || state.webLoginStarting ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || state.switching || state.deleting || state.webLoginStarting ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
+      <div class="cp-account-row-actions">${priorityArrows}<button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
     </div>`;
   }
 
@@ -1348,6 +2176,8 @@
         const accounts = new Map(state.accounts.map((account) => [account.recordId, account]));
         state.summaryMissing = order.filter((id) => !accounts.has(id)).length;
         state.accounts = order.map((id) => accounts.get(id)).filter(Boolean);
+      } else {
+        applyPoolSnapshot(result?.subscription);
       }
       const ids = new Set(state.accounts.map((account) => String(account?.recordId || "")));
       for (const id of state.usage.keys()) if (!ids.has(id)) state.usage.delete(id);
@@ -1378,7 +2208,8 @@
     const previous = state.usage.get(recordId);
     const request = {};
     state.usage.set(recordId, { ...previous, status: "loading", request });
-    if (state.view === "accounts" || state.view === "usage") renderBody();
+    if (state.view === "accounts") syncUsageSlot(recordId);
+    else if (state.view === "usage") renderUsageSummary();
     const current = () => viewIsCurrent(generation) && state.usage.get(recordId)?.request === request;
     try {
       const result = await invoke("/accounts/usage", { recordId });
@@ -1388,7 +2219,8 @@
       if (!current()) return;
       state.usage.set(recordId, { ...previous, status: "error", message: error?.message || "额度暂不可用" });
     }
-    if (state.view === "accounts" || state.view === "usage") renderBody();
+    if (state.view === "accounts") syncUsageSlot(recordId);
+    else if (state.view === "usage") renderUsageSummary();
     if (state.popover?.root?.isConnected) renderUsagePopover();
   }
 
@@ -1466,6 +2298,14 @@
       await invoke("/accounts/delete", { recordId });
       state.accounts = state.accounts.filter((value) => String(value?.recordId || "") !== recordId);
       state.usage.delete(recordId);
+      if (state.pool) {
+        state.pool.accountOrder = state.pool.accountOrder.filter((id) => id !== recordId);
+        state.pool.accountPriority = state.pool.accountPriority.filter((id) => id !== recordId);
+        delete state.pool.accountReserves[recordId];
+        delete state.pool.accountTemporary[recordId];
+        delete state.pool.accountPriorityExit[recordId];
+        state.tempDraftAccounts.delete(recordId);
+      }
       setMessage("已删除保存的账户。", "success");
     } catch (error) {
       setMessage(error?.message || String(error), "error");
@@ -1690,10 +2530,10 @@
   }
 
   function switchView(view) {
-    const next = view === "import" ? "import" : view === "pool" && !state.signedOut ? "pool" : "accounts";
+    const next = view === "import" ? "import" : "accounts";
     const prev = state.view;
     if (prev === next && next !== "accounts") return;
-    if (prev === "pool") void window.__codexPlusApi?.unmountSubscription?.();
+    if (prev === "accounts" && next === "import") void poolAutosave.flush();
     if (next !== "import") state.importFiles = [];
     state.view = next;
     setMessage("");
@@ -1712,7 +2552,7 @@
     installStyle();
     state.opener = opener instanceof HTMLElement ? opener : document.activeElement;
     state.signedOut = options?.signedOut === true;
-    state.view = options?.tab === "pool" && !state.signedOut ? "pool" : "accounts";
+    state.view = "accounts";
     state.accounts = [];
     state.loading = false;
     state.switching = "";
@@ -1725,6 +2565,14 @@
     state.messageType = "";
     state.importFiles = [];
     state.importing = false;
+    state.pool = null;
+    state.poolSaved = null;
+    state.poolStates = [];
+    state.poolModels = [];
+    state.poolBusy = false;
+    state.poolAdvancedOpen = false;
+    state.tempDraftAccounts.clear();
+    state.poolSaveState = { kind: "idle", text: "" };
     const overlay = document.createElement("div");
     overlay.id = ROOT_ID;
     overlay.className = "cp-account-overlay";
@@ -1733,24 +2581,17 @@
         <div class="cp-account-header-main">
           <div class="cp-account-title-row">
             <h2 class="cp-account-title" id="cp-account-title">账户管理</h2>
-            <div class="cp-account-tabs" role="tablist" aria-label="账户管理视图" data-cp-account-tabs ${state.signedOut ? "hidden" : ""}>
-              <button type="button" class="cp-account-tab" role="tab" data-cp-account-tab="accounts" data-active="${state.view === "accounts"}" aria-selected="${state.view === "accounts"}">账户列表</button>
-              <button type="button" class="cp-account-tab" role="tab" data-cp-account-tab="pool" data-active="${state.view === "pool"}" aria-selected="${state.view === "pool"}">聚合 Codex</button>
+            <div class="cp-account-pool-meta">
+              <div class="cp-pool-save-state" data-cp-pool-save-state role="status" aria-live="polite"></div>
+              <div class="cp-pool-save-state" data-cp-pool-model-status role="status"></div>
             </div>
           </div>
           <p class="cp-account-subtitle" data-cp-subtitle></p>
-          <div class="cp-account-pool-meta" data-cp-pool-meta hidden>
-            <div class="cp-api-save-state" data-cp-pool-save-state role="status" aria-live="polite"></div>
-            <div class="cp-api-save-state" data-cp-pool-model-status role="status"></div>
-          </div>
         </div>
         <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
       </header>
       <div class="cp-account-body" data-cp-body aria-live="polite"></div>
     </section>`;
-    overlay.querySelectorAll("[data-cp-account-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => switchView(btn.dataset.cpAccountTab));
-    });
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay || event.target.closest(".cp-account-close")) {
         closeModal();
@@ -1773,10 +2614,11 @@
     document.body.appendChild(overlay);
     state.modal = overlay;
     renderBody();
-    if (state.view === "accounts") void loadAccounts();
+    void loadAccounts();
   }
 
   function destroy() {
+    void poolAutosave.flush();
     closeUsageSummary();
     closeUsagePopover();
     state.generation += 1;
@@ -1792,12 +2634,18 @@
     document.getElementById(STYLE_ID)?.remove();
   }
 
+  async function flushSaves() {
+    await poolAutosave.flush();
+  }
+
   window.__codexPlusAccounts = {
     version: VERSION,
     install,
     health,
     destroy,
     open: openModal,
+    flushSaves,
+    updateModelStatus: updatePoolModelStatus,
     state,
   };
   install();

@@ -89,7 +89,13 @@ impl BridgeService {
         .await
         .context("账户读取任务失败")??;
         let rules = self.apis.automation.list_rules();
-        Ok(json!({"status": "ok", "accounts": accounts, "resetCreditRules": rules["rules"]}))
+        let subscription = self.apis.subscription.pool_snapshot().ok();
+        Ok(json!({
+            "status": "ok",
+            "accounts": accounts,
+            "resetCreditRules": rules["rules"],
+            "subscription": subscription,
+        }))
     }
 
     async fn usage(&self, payload: Value) -> anyhow::Result<Value> {
