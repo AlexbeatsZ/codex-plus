@@ -324,3 +324,48 @@ test("signal-graph engine works with renamed module ids and resolves internal fa
     ctrl.destroy();
   } finally { dom.window.close(); }
 });
+
+test("never invokes unloaded async module ids or poisons Rspack require.c error cache", () => {
+  const dom = new JSDOM("<!doctype html><body></body>", { runScripts: "dangerously" });
+  try {
+    dom.window.eval(coreScript);
+    dom.window.eval(script);
+    const cache = {};
+    const factories = {
+      // Throwing module that mimics an early probe failure on an unrelated factory.
+      badMod(_m, _e, _r) { throw new Error("selection target write boom"); },
+    };
+    // Exact Rspack runtime behavior observed in ChatGPT Desktop 0.179.0:
+    // calling u(id) before its async chunk populates factories[id] permanently caches c.error.
+    function rspackRequire(id) {
+      const cached = cache[id];
+      if (cached !== undefined) {
+        if (cached.error !== undefined) throw cached.error;
+        return cached.exports;
+      }
+      const mod = (cache[id] = { id, exports: {} });
+      try {
+        factories[id].call(mod.exports, mod, mod.exports, rspackRequire);
+      } catch (err) {
+        mod.error = err;
+        throw err;
+      }
+      return mod.exports;
+    }
+    rspackRequire.m = factories;
+    rspackRequire.c = cache;
+
+    const ctrl = dom.window.__codexPlusQuotaRouting;
+    // Eklu, a6kU, eLmE, Sd8U, etc. are not in factories yet.
+    assert.equal(ctrl.installRuntimeForTest(rspackRequire), false);
+    // Neither unloaded preferred ids nor throwing probed factories may remain poisoned in require.c.
+    assert.equal(Object.hasOwn(cache, "Eklu"), false);
+    assert.equal(Object.hasOwn(cache, "a6kU"), false);
+    assert.equal(Object.hasOwn(cache, "badMod"), false);
+
+    // Once the async chunk loads Eklu later, importing it succeeds cleanly without TypeError.
+    factories.Eklu = (_m, exports) => { exports.loaded = true; };
+    assert.deepEqual(rspackRequire("Eklu"), { loaded: true });
+    ctrl.destroy();
+  } finally { dom.window.close(); }
+});
