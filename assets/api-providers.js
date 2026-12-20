@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 25;
+  const VERSION = 26;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -250,7 +250,12 @@
     return () => generation === viewGeneration && !!body();
   }
   function accountLabel(account) {
-    return [account?.name, account?.email !== account?.name && account?.email].filter(Boolean).join(" · ") || (account ? "ChatGPT 账户" : "账户已删除，请移出");
+    if (!account) return "账户已删除，请移出";
+    const alias = String(account.alias || "").trim();
+    const realName = account.name || account.email || "ChatGPT 账户";
+    const base = alias ? `${alias} (${realName})` : realName;
+    const email = account.email && account.email !== realName ? account.email : "";
+    return [base, email].filter(Boolean).join(" · ");
   }
   function body() { return document.querySelector(`#${ROOT_ID} [data-api-body]`); }
 

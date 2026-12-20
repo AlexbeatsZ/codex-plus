@@ -3,13 +3,19 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 19;
+  const VERSION = 20;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
   const ITEM_ATTR = "data-codex-plus-account-item";
   const USAGE_ITEM_ATTR = "data-codex-plus-usage-item";
   const SIGNED_OUT_ATTR = "data-codex-plus-signed-out-account";
+  const POPOVER_ATTR = "data-cp-usage-popover";
+  const POPOVER_ROOT_ATTR = "data-cp-usage-popover-root";
+  const POPOVER_HEAD_ATTR = "data-cp-usage-popover-head";
+  const POPOVER_ALL_ATTR = "data-cp-usage-popover-all";
+  const POPOVER_TAB_STORAGE_KEY = "codex-plus:usage-popover-tab";
+  const POPOVER_USAGE_TTL_MS = 60_000;
 
   if (window.__codexPlusAccounts?.version === VERSION) {
     window.__codexPlusAccounts.install();
@@ -36,10 +42,20 @@
     summaryEnabled: false,
     summaryMissing: 0,
     summary: null,
+    popover: null,
+    popoverAccounts: [],
+    popoverGeneration: 0,
+    popoverLoading: false,
+    popoverError: "",
+    popoverTab: "",
+    popoverHoverId: "",
     generation: 0,
     loading: false,
     switching: "",
     deleting: "",
+    editing: "",
+    aliasDraft: "",
+    aliasSaving: "",
     webLoginStarting: false,
     message: "",
     messageType: "",
@@ -54,6 +70,14 @@
 
   function closeIcon() {
     return `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`;
+  }
+
+  function pencilIcon() {
+    return `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"></path><path d="m15 5 4 4"></path></svg>`;
+  }
+
+  function refreshIcon() {
+    return `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>`;
   }
 
   function installStyle() {
@@ -105,6 +129,70 @@
       .cp-account-main { min-width:0; }
       .cp-account-name-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
       .cp-account-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; }
+      .cp-account-inline-real { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font-size:12.5px; font-weight:400; }
+      .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.55; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
+      .cp-account-row:hover .cp-account-pencil,.cp-account-pencil:hover,.cp-account-pencil:focus-visible { opacity:1; }
+      .cp-account-pencil:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-account-rename { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+      .cp-account-rename-input { min-width:0; width:min(220px,45vw); height:28px; border:1px solid var(--cp-accent); border-radius:7px; padding:0 8px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:13px; outline:0; }
+      .cp-account-rename-actions { display:flex; gap:5px; }
+      .cp-account-rename-actions button { height:28px; min-width:46px; padding:0 10px; }
+      /* Bottom-left native usage popover enhancement */
+      [${POPOVER_ROOT_ATTR}][data-cp-usage-tab="all"] { min-width:296px!important; width:304px!important; max-width:calc(100vw - 24px)!important; }
+      [${POPOVER_ATTR}][data-cp-usage-tab="all"] > :not([${POPOVER_HEAD_ATTR}]):not([${POPOVER_ALL_ATTR}]) { display:none!important; }
+      [${POPOVER_ATTR}][data-cp-usage-tab="current"] > [${POPOVER_ALL_ATTR}] { display:none!important; }
+      .cp-pop-head { display:flex; align-items:center; gap:6px; padding:4px 4px 6px; font-family:inherit; }
+      .cp-pop-seg { display:grid; flex:1 1 auto; grid-template-columns:1fr 1fr; gap:2px; padding:2px; border-radius:8px; background:rgba(255,255,255,.06); }
+      .cp-pop-seg-btn { height:24px; border:0; border-radius:6px; padding:0 8px; background:transparent; color:inherit; opacity:.68; font:inherit; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap; transition:background-color .12s ease,opacity .12s ease; }
+      .cp-pop-seg-btn:hover { opacity:.95; }
+      .cp-pop-seg-btn[data-active="true"] { background:rgba(255,255,255,.13); opacity:1; box-shadow:0 1px 2px rgba(0,0,0,.16); }
+      .cp-pop-icon-btn { display:grid; flex:0 0 auto; place-items:center; width:26px; height:26px; border:0; border-radius:7px; padding:0; background:transparent; color:inherit; opacity:.66; cursor:pointer; transition:background-color .12s ease,opacity .12s ease; }
+      .cp-pop-icon-btn:hover:not(:disabled) { opacity:1; background:rgba(255,255,255,.07); }
+      .cp-pop-icon-btn:disabled { opacity:.35; cursor:default; }
+      .cp-pop-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
+      @keyframes cp-spin { to { transform:rotate(360deg); } }
+      .cp-pop-all { color:inherit; font-family:inherit; font-variant-numeric:tabular-nums; }
+      .cp-pop-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px 6px; font-size:11px; opacity:.56; }
+      .cp-pop-divider { height:1px; margin:0 6px; background:rgba(255,255,255,.08); }
+      .cp-pop-cols { display:grid; grid-template-columns:minmax(0,1fr) 48px 48px; gap:8px; padding:7px 8px 4px; font-size:11px; opacity:.5; }
+      .cp-pop-cols > :first-child { padding-left:12px; }
+      .cp-pop-cols > :not(:first-child) { text-align:right; }
+      .cp-pop-list { max-height:264px; overflow-y:auto; padding:2px 2px 4px; scrollbar-width:thin; }
+      .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 48px 48px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
+      .cp-pop-row:hover { background:rgba(255,255,255,.06); }
+      .cp-pop-name-cell { display:flex; align-items:center; gap:6px; min-width:0; }
+      .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
+      .cp-pop-dot[data-active="true"] { background:#339cff; }
+      .cp-pop-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; line-height:17px; }
+      .cp-pop-row[data-active="true"] .cp-pop-name { font-weight:600; }
+      .cp-pop-metric { display:grid; gap:3px; }
+      .cp-pop-pct { text-align:right; font-size:11.5px; line-height:1; }
+      .cp-pop-pct[data-tone="warn"] { color:#eab308; }
+      .cp-pop-pct[data-tone="danger"] { color:#f87171; }
+      .cp-pop-pct[data-tone="muted"] { opacity:.48; }
+      .cp-pop-bar { height:2.5px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.11); }
+      .cp-pop-bar-fill { display:block; height:100%; border-radius:inherit; background:rgba(255,255,255,.72); }
+      .cp-pop-bar-fill[data-tone="warn"] { background:#eab308; }
+      .cp-pop-bar-fill[data-tone="danger"] { background:#f87171; }
+      .cp-pop-detail { padding:5px 8px 6px; font-size:11px; line-height:15px; opacity:.58; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-pop-empty { padding:16px 8px; text-align:center; font-size:12px; opacity:.62; }
+      .cp-pop-footer { display:flex; align-items:center; justify-content:space-between; gap:4px; padding:4px 2px 2px; }
+      .cp-pop-footer-btn { border:0; border-radius:7px; padding:6px 8px; background:transparent; color:inherit; font:inherit; font-size:12.5px; cursor:pointer; transition:background-color .1s ease,opacity .1s ease; }
+      .cp-pop-footer-btn:hover { background:rgba(255,255,255,.06); }
+      .cp-pop-footer-btn[data-secondary="true"] { font-size:12px; opacity:.66; }
+      .cp-pop-footer-btn[data-secondary="true"]:hover { opacity:1; }
+      html.light .cp-pop-seg,html[data-theme="light"] .cp-pop-seg { background:rgba(0,0,0,.055); }
+      html.light .cp-pop-seg-btn[data-active="true"],html[data-theme="light"] .cp-pop-seg-btn[data-active="true"] { background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.1); }
+      html.light .cp-pop-icon-btn:hover:not(:disabled),html[data-theme="light"] .cp-pop-icon-btn:hover:not(:disabled),
+      html.light .cp-pop-row:hover,html[data-theme="light"] .cp-pop-row:hover,
+      html.light .cp-pop-footer-btn:hover,html[data-theme="light"] .cp-pop-footer-btn:hover { background:rgba(0,0,0,.05); }
+      html.light .cp-pop-divider,html[data-theme="light"] .cp-pop-divider { background:rgba(0,0,0,.08); }
+      html.light .cp-pop-bar,html[data-theme="light"] .cp-pop-bar { background:rgba(0,0,0,.09); }
+      html.light .cp-pop-bar-fill,html[data-theme="light"] .cp-pop-bar-fill { background:rgba(28,28,30,.72); }
+      html.light .cp-pop-pct[data-tone="warn"],html[data-theme="light"] .cp-pop-pct[data-tone="warn"] { color:#ca8a04; }
+      html.light .cp-pop-pct[data-tone="danger"],html[data-theme="light"] .cp-pop-pct[data-tone="danger"] { color:#dc2626; }
+      html.light .cp-pop-bar-fill[data-tone="warn"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="warn"] { background:#ca8a04; }
+      html.light .cp-pop-bar-fill[data-tone="danger"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="danger"] { background:#dc2626; }
       .cp-account-badge { border-radius:999px; padding:1px 6px; color:#8cc9ff; background:rgba(51,156,255,.14); font-size:10px; line-height:18px; font-weight:600; }
       .cp-account-meta { display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:2px; color:var(--cp-muted); font-size:12px; line-height:18px; }
       .cp-account-usage { display:grid; gap:6px; margin-top:8px; }
@@ -154,7 +242,7 @@
       html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
       html.light .cp-account-row[data-active="true"],html[data-theme="light"] .cp-account-row[data-active="true"] { background:rgba(51,156,255,.07); }
       html.light .cp-import-textarea,html[data-theme="light"] .cp-import-textarea { background:#fff; }
-      @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-button{width:100%}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px} }
+      @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-button{width:100%}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%} }
     `;
     document.head.appendChild(style);
   }
@@ -304,8 +392,129 @@
     }
   }
 
+  function readSavedPopoverTab() {
+    if (state.popoverTab === "current" || state.popoverTab === "all") return state.popoverTab;
+    try {
+      const saved = window.localStorage?.getItem(POPOVER_TAB_STORAGE_KEY);
+      if (saved === "current" || saved === "all") {
+        state.popoverTab = saved;
+        return saved;
+      }
+    } catch {}
+    state.popoverTab = "all";
+    return state.popoverTab;
+  }
+
+  function savePopoverTab(tab) {
+    state.popoverTab = tab === "current" ? "current" : "all";
+    try { window.localStorage?.setItem(POPOVER_TAB_STORAGE_KEY, state.popoverTab); } catch {}
+  }
+
+  function isManageUsageItem(node) {
+    return /^(管理用量|Manage\s*usage)$/i.test(normalizedText(node));
+  }
+
+  function isUsageTrigger(node) {
+    if (!node || node.getAttribute?.("aria-haspopup") !== "menu") return false;
+    const label = String(node.getAttribute?.("aria-label") || "").trim();
+    return /^(用量|Usage)$/i.test(label);
+  }
+
+  function findUsagePopoverMenu() {
+    const menus = Array.from(document.querySelectorAll('[role="menu"]'));
+    for (const menu of menus) {
+      if (menu.querySelector(`[${ITEM_ATTR}]`)) continue;
+      const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+      if (items.some(isSettings) && items.some(isLogout)) continue;
+      const manageItem = items.find(isManageUsageItem) || null;
+      const labelledBy = String(menu.getAttribute("aria-labelledby") || "").trim();
+      const triggerByLabel = labelledBy ? document.getElementById(labelledBy) : null;
+      const triggerByControls = menu.id
+        ? Array.from(document.querySelectorAll('button[aria-haspopup="menu"]')).find((b) => b.getAttribute("aria-controls") === menu.id)
+        : null;
+      const trigger = [triggerByLabel, triggerByControls].find(isUsageTrigger) || null;
+      const menuText = normalizedText(menu);
+      const looksLikeUsage = /(5\s*小时|每周限额|5-hour|Weekly\s*limit|额度来源|Usage\s*from)/i.test(menuText);
+      if (!trigger && !(manageItem && looksLikeUsage)) continue;
+      let container = manageItem?.parentElement || menu;
+      while (container && container !== menu && !/(5\s*小时|每周限额|5-hour|Weekly\s*limit|额度来源|Usage\s*from)/i.test(normalizedText(container))) {
+        container = container.parentElement;
+      }
+      if (!container || !menu.contains(container)) container = menu;
+      return { root: menu, container, trigger, manageItem };
+    }
+    return null;
+  }
+
+  function isolatePopoverEvents(node) {
+    for (const type of ["pointerdown", "mousedown", "click"]) {
+      node.addEventListener(type, (event) => {
+        event.stopPropagation();
+      });
+    }
+    node.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") event.stopPropagation();
+    });
+  }
+
+  function closeUsagePopover() {
+    if (!state.popover) return;
+    state.popoverGeneration += 1;
+    state.popoverLoading = false;
+    state.popoverHoverId = "";
+    state.popover = null;
+  }
+
+  function dismissNativeUsagePopover(popover) {
+    if (!popover) return;
+    const target = popover.root || document.activeElement;
+    try {
+      target?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    } catch {}
+    if (popover.root?.isConnected && popover.trigger?.getAttribute?.("aria-expanded") === "true") {
+      popover.trigger.click();
+    }
+  }
+
+  function attachUsagePopover(match) {
+    const { root, container, trigger, manageItem } = match;
+    if (state.popover?.root === root && state.popover.container === container) {
+      state.popover.trigger = trigger || state.popover.trigger;
+      state.popover.manageItem = manageItem || state.popover.manageItem;
+      return;
+    }
+    closeUsagePopover();
+    const tab = readSavedPopoverTab();
+    root.setAttribute(POPOVER_ROOT_ATTR, "true");
+    root.setAttribute("data-cp-usage-tab", tab);
+    container.setAttribute(POPOVER_ATTR, "true");
+    container.setAttribute("data-cp-usage-tab", tab);
+    let head = container.querySelector(`:scope > [${POPOVER_HEAD_ATTR}]`);
+    if (!head) {
+      head = document.createElement("div");
+      head.className = "cp-pop-head";
+      head.setAttribute(POPOVER_HEAD_ATTR, "true");
+      isolatePopoverEvents(head);
+      container.insertBefore(head, container.firstChild);
+    }
+    let allPanel = container.querySelector(`:scope > [${POPOVER_ALL_ATTR}]`);
+    if (!allPanel) {
+      allPanel = document.createElement("div");
+      allPanel.className = "cp-pop-all";
+      allPanel.setAttribute(POPOVER_ALL_ATTR, "true");
+      isolatePopoverEvents(allPanel);
+      head.insertAdjacentElement("afterend", allPanel);
+    }
+    state.popover = { root, container, trigger, manageItem, head, allPanel };
+    state.popoverHoverId = "";
+    state.popoverError = "";
+    renderUsagePopover();
+    void loadPopoverAccounts({ force: false });
+  }
+
   function scanMenus() {
     if (state.summary && !state.summary.body.isConnected) closeUsageSummary();
+    if (state.popover && !state.popover.root.isConnected) closeUsagePopover();
     for (const { parent, settings: settingsItem, logout } of core.profileMenus()) {
       if (!parent.querySelector(`:scope > [${ITEM_ATTR}]`)) parent.insertBefore(createMenuItem(settingsItem), logout);
       const nativeHeader = Array.from(parent.querySelectorAll('[role="menuitem"],button')).find((node) => !node.hasAttribute(USAGE_ITEM_ATTR) && /^(剩余用量|用量限制|Usage remaining|Usage limits|Remaining usage|Usage)(?:\s*[\d.,]+\s*%)?$/i.test(normalizedText(node)));
@@ -315,6 +524,8 @@
         parent.insertBefore(createUsageSection(nativeHeader), nativeBlock.nextSibling);
       }
     }
+    const usagePopover = findUsagePopoverMenu();
+    if (usagePopover) attachUsagePopover(usagePopover);
   }
 
   function mutationMayContainChatGptLogin(records) {
@@ -333,6 +544,7 @@
   }
 
   function queueScan(records) {
+    if (state.popover && !state.popover.root.isConnected) closeUsagePopover();
     const menus = mutationMayContainMenu(records);
     const signedOut = mutationMayContainChatGptLogin(records);
     if (!menus && !signedOut) return;
@@ -404,6 +616,244 @@
     return [limits.primary_window || limits.primaryWindow, limits.secondary_window || limits.secondaryWindow];
   }
 
+  function accountWindowPair(usage) {
+    const windows = usageWindows(usage).filter(Boolean);
+    let shortWin = null;
+    let longWin = null;
+    for (const w of windows) {
+      const seconds = Number(w.limit_window_seconds ?? w.limitWindowSeconds);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        if (seconds <= 6 * 3600 && !shortWin) { shortWin = w; continue; }
+        if (seconds >= 6 * 24 * 3600 && !longWin) { longWin = w; continue; }
+      }
+      if (!shortWin) shortWin = w;
+      else if (!longWin) longWin = w;
+    }
+    const mapWin = (w) => {
+      if (!w) return null;
+      const remaining = remainingPercent(w);
+      const resetAt = Number(w.reset_at ?? w.resetAt);
+      return {
+        remaining,
+        resetAt: Number.isFinite(resetAt) && resetAt > 0 ? resetAt : null,
+      };
+    };
+    return { short: mapWin(shortWin), long: mapWin(longWin) };
+  }
+
+  function accountDisplay(account) {
+    const realName = account?.name || account?.email || "ChatGPT 账户";
+    const alias = String(account?.alias || "").trim();
+    const displayName = alias || realName;
+    const fullName = alias ? `${alias} (${realName})` : realName;
+    const secondary = account?.email && account.email !== realName ? account.email : "";
+    return { realName, alias, displayName, fullName, secondary };
+  }
+
+  function quotaTone(remaining) {
+    if (remaining == null) return "muted";
+    if (remaining <= 0) return "danger";
+    if (remaining <= 20) return "warn";
+    return "normal";
+  }
+
+  function popoverDetailText(account, entry, nowMs) {
+    const { fullName } = accountDisplay(account);
+    if (!entry || (entry.status === "loading" && !entry.usage)) return `${fullName} · 额度读取中…`;
+    if (entry.status === "error" && !entry.usage) return `${fullName} · ${entry.message || "额度暂不可用"}`;
+    const pair = accountWindowPair(entry.usage);
+    const parts = [fullName];
+    if (pair.short) {
+      const reset = pair.short.resetAt ? core.formatUtc8Reset(pair.short.resetAt, nowMs, { compact: true }) : "";
+      parts.push(`5h ${pair.short.remaining != null ? `${pair.short.remaining.toFixed(0)}%` : "—"}${reset ? ` (${reset})` : ""}`);
+    }
+    if (pair.long) {
+      const reset = pair.long.resetAt ? core.formatUtc8Reset(pair.long.resetAt, nowMs, { compact: true }) : "";
+      parts.push(`周 ${pair.long.remaining != null ? `${pair.long.remaining.toFixed(0)}%` : "—"}${reset ? ` (${reset})` : ""}`);
+    }
+    return parts.join(" · ");
+  }
+
+  function renderUsagePopover() {
+    const popover = state.popover;
+    if (!popover?.root?.isConnected) return;
+    const tab = readSavedPopoverTab();
+    popover.root.setAttribute("data-cp-usage-tab", tab);
+    popover.container.setAttribute("data-cp-usage-tab", tab);
+    const accounts = state.popoverAccounts;
+    const pending = state.popoverLoading || accounts.some((a) => state.usage.get(String(a?.recordId || ""))?.status === "loading");
+    const countSuffix = accounts.length ? ` · ${accounts.length}` : "";
+    popover.head.innerHTML = `<div class="cp-pop-seg" role="tablist" aria-label="额度视图"><button type="button" class="cp-pop-seg-btn" role="tab" aria-selected="${tab === "current"}" data-cp-pop-tab="current" data-active="${tab === "current"}">当前</button><button type="button" class="cp-pop-seg-btn" role="tab" aria-selected="${tab === "all"}" data-cp-pop-tab="all" data-active="${tab === "all"}">全部${escapeHtml(countSuffix)}</button></div>${tab === "all" ? `<button type="button" class="cp-pop-icon-btn" data-cp-pop-refresh data-spinning="${pending}" ${pending ? "disabled" : ""} title="刷新全部账号额度" aria-label="刷新全部账号额度">${refreshIcon()}</button>` : ""}`;
+    popover.head.querySelectorAll("[data-cp-pop-tab]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextTab = btn.dataset.cpPopTab;
+        if (nextTab === tab) return;
+        savePopoverTab(nextTab);
+        state.popoverHoverId = "";
+        renderUsagePopover();
+        if (nextTab === "all" && !state.popoverAccounts.length && !state.popoverLoading) {
+          void loadPopoverAccounts({ force: false });
+        }
+      });
+    });
+    popover.head.querySelector("[data-cp-pop-refresh]")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void loadPopoverAccounts({ force: true });
+    });
+    if (tab !== "all") return;
+    const nowMs = Date.now();
+    const shortVals = [];
+    const longVals = [];
+    let available = 0;
+    let readyCount = 0;
+    for (const account of accounts) {
+      const entry = state.usage.get(String(account?.recordId || ""));
+      if (!entry?.usage) continue;
+      const pair = accountWindowPair(entry.usage);
+      const s = pair.short?.remaining;
+      const l = pair.long?.remaining;
+      if (s != null) shortVals.push(s);
+      if (l != null) longVals.push(l);
+      if (s != null || l != null) {
+        readyCount += 1;
+        if ((s == null || s > 0) && (l == null || l > 0)) available += 1;
+      }
+    }
+    const meanText = (values) => (values.length ? `${(values.reduce((a, b) => a + b, 0) / values.length).toFixed(0)}%` : "—");
+    const summaryLeft = state.popoverLoading && !accounts.length
+      ? "正在读取账户…"
+      : state.popoverError
+        ? state.popoverError
+        : `平均 5h ${meanText(shortVals)} · 周 ${meanText(longVals)}`;
+    const summaryRight = accounts.length
+      ? (readyCount ? `${available}/${accounts.length} 可用` : (pending ? "读取中…" : `${accounts.length} 个账户`))
+      : "";
+    const renderMetric = (win, loading, errored) => {
+      const rem = win?.remaining;
+      const tone = quotaTone(rem);
+      const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "…" : errored ? "—" : "—");
+      const width = rem != null ? rem : 0;
+      return `<div class="cp-pop-metric"><div class="cp-pop-pct" data-tone="${tone}">${escapeHtml(label)}</div><div class="cp-pop-bar"><span class="cp-pop-bar-fill" data-tone="${tone}" style="width:${width}%"></span></div></div>`;
+    };
+    const rowsMarkup = accounts.length
+      ? accounts.map((account) => {
+        const id = String(account?.recordId || "");
+        const active = account?.active === true;
+        const { displayName } = accountDisplay(account);
+        const entry = state.usage.get(id);
+        const loading = !entry || (entry.status === "loading" && !entry.usage);
+        const errored = entry?.status === "error" && !entry?.usage;
+        const pair = entry?.usage ? accountWindowPair(entry.usage) : { short: null, long: null };
+        const tip = popoverDetailText(account, entry, nowMs);
+        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" title="${escapeHtml(tip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
+      }).join("")
+      : `<div class="cp-pop-empty">${escapeHtml(state.popoverLoading ? "正在读取本地账户…" : (state.popoverError || "暂无已保存账户"))}</div>`;
+    const hovered = state.popoverHoverId
+      ? accounts.find((a) => String(a?.recordId || "") === state.popoverHoverId)
+      : null;
+    const defaultDetail = accounts.length ? "悬停账号查看真名与重置时间（UTC+8）" : "";
+    const detailText = hovered ? popoverDetailText(hovered, state.usage.get(String(hovered.recordId || "")), nowMs) : defaultDetail;
+    const manageBtn = popover.manageItem
+      ? '<button type="button" class="cp-pop-footer-btn" data-secondary="true" data-cp-pop-manage-usage>管理用量</button>'
+      : "";
+    popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
+    const detailEl = popover.allPanel.querySelector("[data-cp-pop-detail]");
+    popover.allPanel.querySelectorAll("[data-cp-pop-row]").forEach((row) => {
+      row.addEventListener("mouseenter", () => {
+        const id = row.dataset.cpPopRow;
+        state.popoverHoverId = id;
+        const acc = state.popoverAccounts.find((a) => String(a?.recordId || "") === id);
+        if (detailEl && acc) detailEl.textContent = popoverDetailText(acc, state.usage.get(id), Date.now());
+      });
+    });
+    popover.allPanel.querySelector(".cp-pop-list")?.addEventListener("mouseleave", () => {
+      state.popoverHoverId = "";
+      if (detailEl) detailEl.textContent = defaultDetail;
+    });
+    popover.allPanel.querySelector("[data-cp-pop-open-accounts]")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const trigger = popover.trigger;
+      dismissNativeUsagePopover(popover);
+      openModal(trigger);
+    });
+    popover.allPanel.querySelector("[data-cp-pop-manage-usage]")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      popover.manageItem?.click();
+    });
+  }
+
+  function popoverIsCurrent(generation) {
+    return generation === state.popoverGeneration && !!state.popover?.root?.isConnected;
+  }
+
+  async function loadPopoverAccounts({ force = false } = {}) {
+    if (!state.popover?.root?.isConnected) return;
+    const generation = ++state.popoverGeneration;
+    state.popoverLoading = true;
+    state.popoverError = "";
+    renderUsagePopover();
+    try {
+      const result = await invoke("/accounts/list", {});
+      if (!popoverIsCurrent(generation)) return;
+      state.popoverAccounts = Array.isArray(result?.accounts) ? result.accounts : [];
+      const validIds = new Set(state.popoverAccounts.map((a) => String(a?.recordId || "")));
+      for (const id of state.usage.keys()) {
+        if (!validIds.has(id) && !state.accounts.some((a) => String(a?.recordId || "") === id)) {
+          state.usage.delete(id);
+        }
+      }
+    } catch (error) {
+      if (!popoverIsCurrent(generation)) return;
+      state.popoverError = error?.message || "读取账户失败";
+    } finally {
+      if (popoverIsCurrent(generation)) {
+        state.popoverLoading = false;
+        renderUsagePopover();
+      }
+    }
+    if (!popoverIsCurrent(generation)) return;
+    const now = Date.now();
+    const queue = state.popoverAccounts
+      .map((a) => String(a?.recordId || ""))
+      .filter((id) => {
+        if (!id) return false;
+        const entry = state.usage.get(id);
+        if (force) return true;
+        if (!entry || entry.status === "error") return true;
+        if (entry.status === "ok" && entry.updatedAt && now - entry.updatedAt < POPOVER_USAGE_TTL_MS) return false;
+        return entry.status !== "loading";
+      });
+    for (const id of queue) {
+      state.usage.set(id, { ...state.usage.get(id), status: "loading" });
+    }
+    if (queue.length) renderUsagePopover();
+    async function worker() {
+      while (queue.length && popoverIsCurrent(generation)) {
+        const recordId = queue.shift();
+        const previous = state.usage.get(recordId);
+        const request = {};
+        state.usage.set(recordId, { ...previous, status: "loading", request });
+        try {
+          const result = await invoke("/accounts/usage", { recordId });
+          if (!popoverIsCurrent(generation) || state.usage.get(recordId)?.request !== request) continue;
+          state.usage.set(recordId, { status: "ok", usage: result?.usage || {}, updatedAt: Date.now() });
+        } catch (error) {
+          if (!popoverIsCurrent(generation) || state.usage.get(recordId)?.request !== request) continue;
+          state.usage.set(recordId, { ...previous, status: "error", message: error?.message || "额度暂不可用" });
+        }
+        renderUsagePopover();
+        if (state.modal && state.view === "accounts") renderAccounts();
+      }
+    }
+    const workers = Math.min(3, queue.length);
+    for (let index = 0; index < workers; index += 1) void worker();
+  }
+
   function renderUsageSummary() {
     const body = state.summary?.body;
     if (!body?.isConnected) return;
@@ -467,23 +917,47 @@
     body.querySelectorAll("[data-cp-delete]").forEach((button) => {
       button.addEventListener("click", () => void deleteAccount(button.dataset.cpDelete));
     });
+    body.querySelectorAll("[data-cp-rename-start]").forEach((button) => {
+      button.addEventListener("click", () => beginRename(button.dataset.cpRenameStart));
+    });
+    body.querySelectorAll("[data-cp-rename-cancel]").forEach((button) => {
+      button.addEventListener("click", () => cancelRename());
+    });
+    body.querySelectorAll("[data-cp-rename-save]").forEach((button) => {
+      button.addEventListener("click", () => void saveRename(button.dataset.cpRenameSave));
+    });
+    body.querySelectorAll("[data-cp-rename-input]").forEach((input) => {
+      input.addEventListener("input", () => { state.aliasDraft = input.value; });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void saveRename(input.dataset.cpRenameInput); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); cancelRename(); }
+      });
+    });
     body.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
       button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
     });
     bindResetActions(body);
     body.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
     body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
+    const renameInput = body.querySelector("[data-cp-rename-input]");
+    if (renameInput) {
+      renameInput.focus();
+      renameInput.select?.();
+    }
   }
 
   function accountMarkup(account) {
     const id = String(account?.recordId || "");
     const active = account?.active === true;
-    const displayName = account?.name || account?.email || "ChatGPT 账户";
-    const secondary = account?.name && account?.email && account.name !== account.email ? account.email : "";
+    const { realName, alias, displayName, secondary } = accountDisplay(account);
     const usageState = state.usage.get(id);
+    const renaming = state.editing === id;
+    const nameMarkup = renaming
+      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
+      : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>`;
     return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
       <div class="cp-account-main">
-        <div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>
+        ${nameMarkup}
         <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
         <div class="cp-account-usage">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
       </div>
@@ -832,6 +1306,53 @@
       state.usage.set(recordId, { ...previous, status: "error", message: error?.message || "额度暂不可用" });
     }
     if (state.view === "accounts" || state.view === "usage") renderBody();
+    if (state.popover?.root?.isConnected) renderUsagePopover();
+  }
+
+  function beginRename(recordId) {
+    const account = state.accounts.find((value) => String(value?.recordId || "") === String(recordId));
+    if (!account) return;
+    state.editing = String(recordId);
+    state.aliasDraft = String(account.alias || "");
+    setMessage("");
+    renderAccounts();
+  }
+
+  function cancelRename() {
+    state.editing = "";
+    state.aliasDraft = "";
+    state.aliasSaving = "";
+    renderAccounts();
+  }
+
+  async function saveRename(recordId) {
+    if (!recordId || state.aliasSaving) return;
+    const alias = String(state.aliasDraft || "").trim();
+    if (alias.length > 80 || /[\u0000-\u001f\u007f]/.test(alias)) {
+      setMessage("账户别名最多 80 个字符，不能包含控制字符。", "error");
+      renderAccounts();
+      return;
+    }
+    state.aliasSaving = String(recordId);
+    setMessage("");
+    renderAccounts();
+    try {
+      const result = await invoke("/accounts/rename", { recordId, alias });
+      const nextAlias = result?.account?.alias || (alias || null);
+      const account = state.accounts.find((value) => String(value?.recordId || "") === String(recordId));
+      if (account) account.alias = nextAlias;
+      const popAccount = state.popoverAccounts.find((value) => String(value?.recordId || "") === String(recordId));
+      if (popAccount) popAccount.alias = nextAlias;
+      state.editing = "";
+      state.aliasDraft = "";
+      setMessage(alias ? "账户别名已保存。" : "已恢复显示真名。", "success");
+      if (state.popover?.root?.isConnected) renderUsagePopover();
+    } catch (error) {
+      setMessage(error?.message || "账户别名保存失败", "error");
+    } finally {
+      state.aliasSaving = "";
+    }
+    renderAccounts();
   }
 
   async function switchAccount(recordId, button) {
@@ -853,7 +1374,7 @@
   async function deleteAccount(recordId) {
     if (!recordId || state.switching || state.deleting || state.webLoginStarting) return;
     const account = state.accounts.find((value) => String(value?.recordId || "") === recordId);
-    const label = account?.email || account?.name || "这个账户";
+    const label = account ? (String(account.alias || "").trim() ? accountDisplay(account).fullName : (account.email || account.name || "这个账户")) : "这个账户";
     if (!window.confirm(`确定删除已保存账户“${label}”吗？\n\n这不会删除 ChatGPT 账户本身。`)) return;
     state.deleting = recordId;
     setMessage("");
@@ -973,6 +1494,9 @@
     state.loading = false;
     state.switching = "";
     state.deleting = "";
+    state.editing = "";
+    state.aliasDraft = "";
+    state.aliasSaving = "";
     state.webLoginStarting = false;
     state.message = "";
     state.messageType = "";
@@ -1011,10 +1535,16 @@
 
   function destroy() {
     closeUsageSummary();
+    closeUsagePopover();
     state.generation += 1;
     state.unsubscribe?.();
     state.unsubscribe = null;
-    document.querySelectorAll(`[${ITEM_ATTR}],[data-codex-plus-usage-section],[${SIGNED_OUT_ATTR}]`).forEach((node) => node.remove());
+    document.querySelectorAll(`[${ITEM_ATTR}],[data-codex-plus-usage-section],[${SIGNED_OUT_ATTR}],[${POPOVER_HEAD_ATTR}],[${POPOVER_ALL_ATTR}]`).forEach((node) => node.remove());
+    document.querySelectorAll(`[${POPOVER_ATTR}],[${POPOVER_ROOT_ATTR}]`).forEach((node) => {
+      node.removeAttribute(POPOVER_ATTR);
+      node.removeAttribute(POPOVER_ROOT_ATTR);
+      node.removeAttribute("data-cp-usage-tab");
+    });
     document.getElementById(ROOT_ID)?.remove();
     document.getElementById(STYLE_ID)?.remove();
   }

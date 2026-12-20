@@ -118,6 +118,8 @@ UI 显示的历史不直接读 rollout，而是读 `$CODEX_HOME/thread_history_1
   - 规则创建时生成并持久化固定 `redeem_request_id`，网络失败置 `uncertain=true` 并沿用同一 ID 重试，绝不重复扣卡；一旦成功消耗（或手动消耗该卡、或卡已过期/不可用），规则自动删除取消；成功后立刻清理 `SubscriptionApi` 额度冷却并刷新额度、递增 `resetCreditVersion` 以唤醒等待中的自动继续任务。
 - 0.3.28（`assets/auto-continue.js` + `/automation/*`）在 Composer 模型选择器旁注入单任务「自动继续」开关（持久化在 `.codex-plus/auto-continue.json`，新草稿开启会在首轮 `turn/started` 时自动转移到新 `threadId`）。当该任务因额度不足（`usageLimitExceeded`、网关 429 或订阅池可重试 503 `subscription_reserve_busy` / `subscription_quota_unknown`，排除 `image_gen` 与主动停用 `pool_disabled`）中断且处于空闲无待审批状态时，等待官方账户或订阅池额度恢复（含重置卡触发恢复及临界繁忙释放），恢复后自动发送固定续跑提示并按独立失败计数防止连续报错死循环。0.3.30 修复 `0.177.3` Signal Graph 作用域节点缺少 `.get()` 导致 `local` `requestClient` 未绑定问题。
 - 文件选择接受任意文本扩展名，只填入 textarea；“导入”负责最终解析和保存。失败保留原文，成功清空并返回账户页。
+- 0.3.45（renderer v20 + api-providers v26）新增本机账户别名（`/accounts/rename`），按席位 `recordId` 持久化在 `.codex-plus/account-aliases.json`，不改动 `auth.json`，删除账户时同步清理别名。账户列表在名称旁提供 SVG 铅笔原地重命名（Enter 保存、Esc 仅退出编辑不关闭弹窗、留空恢复真名），展示格式为 `别名 (真名)`，第二行保留邮箱与套餐；订阅 API 与账号路由管理同步显示别名。
+- 0.3.45 同时在左下角原生「用量」圆环浮层（`aria-label="用量" / "Usage"` 对应的 Radix `[role="menu"]`）顶部注入原生分段切换「当前 / 全部 · N」（通过 `localStorage` 记住上次标签，默认「全部」），使用 CSS 切换原生节点可见性而不移出 React 子节点；「全部」视图以紧凑三列（账户 / 5 小时 / 每周）与 2.5px 进度条展示全部本地账户额度，复用内存缓存与 3 并发刷新，悬停单行在底部固定高度详情条显示完整 `别名 (真名)` 与 UTC+8 重置时间，底部保留「管理账户」与委托原生点击的「管理用量」。
 
 2026-10-23 隔离原生登录页审查：正式 0.3.3 与运行中 renderer v9 均已含未登录入口，但新页面 h1 为“登录 ChatGPT”、按钮为“继续登录”，旧规则匹配不到。v11 已在同一隔离官方页面显示唯一入口，并监听 React 原地更新的文字与 aria-label；无关聊天文字变化不触发菜单扫描。新源码未注入当前生产实例。订阅账户轮换见 [account-pool.md](account-pool.md)，不通过手动切换事务完成。
 
