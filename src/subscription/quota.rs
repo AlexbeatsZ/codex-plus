@@ -868,8 +868,16 @@ impl SubscriptionApi {
         let now = unix_now() as i64;
         let temp_updated = self.sync_policy_ledger(
             &self.quota.temporary,
-            &current.account_order,
-            &previous.account_order,
+            &current
+                .account_temporary
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
+            &previous
+                .account_temporary
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>(),
             &previous.account_temporary,
             &current.account_temporary,
             now,
@@ -1087,7 +1095,9 @@ impl SubscriptionApi {
         let Ok(mut config) = SubscriptionConfig::load(&self.paths) else {
             return;
         };
-        if !config.account_order.iter().any(|entry| entry == id) {
+        if !config.account_order.iter().any(|entry| entry == id)
+            && !config.account_temporary.contains_key(id)
+        {
             return;
         }
         if let Some(temp) = config
@@ -1430,6 +1440,9 @@ impl SubscriptionApi {
                 let dest = match temp.fallback.as_ref().unwrap_or(&FallbackTarget::Leave) {
                     FallbackTarget::Leave => "达标移出额度池".to_string(),
                     FallbackTarget::Auto => "达标转入自动分配池".to_string(),
+                    FallbackTarget::Position { index } => {
+                        format!("达标回到第 {} 位", index.saturating_add(1))
+                    }
                     FallbackTarget::Priority => "达标转入优先顺序位".to_string(),
                     FallbackTarget::Group { group_id } => {
                         let name = config

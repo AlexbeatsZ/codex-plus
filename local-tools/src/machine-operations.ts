@@ -111,7 +111,7 @@ export class MachineOperations {
 
   async readImage(machine: MachineId, workspace: string, path: string) {
     if (machine === localMachineId()) return this.local.readImage(workspace, path);
-    return this.remoteCall<{ path: string; mimeType: string; size: number; data: string }>(machine, "read_image", { workspace, path }, 35_000, 16_000_000);
+    return this.remoteCall<{ path: string; mimeType: string; size: number; data: string }>(machine, "read_image", { workspace, path }, 35_000, 40_000_000);
   }
 
   async applyPatch(machine: MachineId, workspace: string, patch: string) {

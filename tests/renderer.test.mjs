@@ -1075,28 +1075,24 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
   await flush(4);
   assert.match(modal.querySelector(`[data-group-id="${newGroupId}"]`).textContent, /备用组/);
 
-  // Expand account "c", assign to "自动", then move into "备用组"
+  // Expand account "c", then drag it from the unassigned section into "备用组".
   modal.querySelector('[data-cp-row-toggle="c"]').click();
   await flush(4);
   assert.ok(modal.querySelector('[data-cp-acc-detail="c"]'));
-  modal.querySelector('[data-pool-mode="auto"][data-pool-mode-account="c"]').click();
-  await flush(4);
-  const groupSelectC = modal.querySelector('[data-pool-group-select="c"]');
-  groupSelectC.value = newGroupId;
-  groupSelectC.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  const dragC = modal.querySelector('[data-drag-account="c"]');
+  const dropGroup = modal.querySelector(`[data-group-id="${newGroupId}"] .cp-group-head`);
+  dragC.dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+  dropGroup.dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
   await flush(4);
   assert.equal(modal.querySelector(`[data-group-id="${newGroupId}"] [data-record-id="c"]`) != null, true);
 
-  // Expand account "a", enable temporary rule with 5h remaining <= 25% + fallback to "备用组", set reserve 15%
+  // Temporary mode remembers the current position. Its condition returns the account there.
   modal.querySelector('[data-cp-row-toggle="a"]').click();
   await flush(4);
   const tempSwitchA = modal.querySelector('[data-pool-temp-switch="a"]');
   tempSwitchA.checked = true;
   tempSwitchA.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
   await flush(4);
-  const fbSelectA = modal.querySelector('[data-pool-fallback="a"]');
-  fbSelectA.value = `group:${newGroupId}`;
-  fbSelectA.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
   const shortRemA = modal.querySelector('[data-pool-temp="shortRemainingPercent"][data-pool-temp-account="a"]');
   shortRemA.value = "25";
   shortRemA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -1104,9 +1100,11 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
   reserveA.value = "15";
   reserveA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 
-  // Move "auto" group above slot 0 (Account a) via Shift+Up
-  const autoUp = modal.querySelector('[data-group-id="auto"] [data-pool-slot-up]');
-  autoUp.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  // Move "auto" group above slot 0 (Account a) by dragging its handle
+  const autoHead = modal.querySelector('[data-group-id="auto"] [data-drag-slot]');
+  const firstInsert = modal.querySelector('[data-insert="0"]');
+  autoHead.dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+  firstInsert.dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
   await flush(4);
 
   modal.querySelector(".cp-account-close").click();
@@ -1124,7 +1122,7 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
   assert.deepEqual(last.poolSlots[2].members, ["c"]);
   assert.equal(last.accountReserves.a.shortTermPercent, 15);
   assert.equal(last.accountTemporary.a.shortRemainingPercent, 25);
-  assert.deepEqual(last.accountTemporary.a.fallback, { kind: "group", groupId: newGroupId });
+  assert.deepEqual(last.accountTemporary.a.fallback, { kind: "position", index: 0 });
   dom.window.close();
 });
 
