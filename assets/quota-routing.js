@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const core = window.__codexPlusCore;
-  const VERSION = 3;
+  const VERSION = 4;
   if (window.__codexPlusQuotaRouting?.version === VERSION) return;
   window.__codexPlusQuotaRouting?.destroy?.();
 
@@ -24,9 +24,33 @@
     return !stopped && typeof model === "string" && window.__codexPlusModelRouting?.state?.byRoute?.has(model) === true;
   }
 
+  function hasLoadedFactory(require, id) {
+    if (!id || typeof require !== "function") return false;
+    if (require.c && typeof require.c === "object") {
+      if (Object.hasOwn(require.c, id)) return require.c[id]?.error === undefined;
+      return !!(require.m && Object.hasOwn(require.m, id) && typeof require.m[id] === "function");
+    }
+    return true;
+  }
+
   function safeRequire(require, id) {
-    if (!id) return null;
-    try { return require(id); } catch { return null; }
+    if (!hasLoadedFactory(require, id)) return null;
+    const cache = require.c && typeof require.c === "object" ? require.c : null;
+    const beforeKeys = cache && !Object.hasOwn(cache, id) ? new Set(Object.keys(cache)) : null;
+    try {
+      return require(id);
+    } catch {
+      // Never leave a probe-triggered error entry cached in Rspack/Webpack require.c,
+      // otherwise a subsequent lazy route import of the same module crashes AppRoutes.
+      if (cache && beforeKeys) {
+        for (const key of Object.keys(cache)) {
+          if (!beforeKeys.has(key) && cache[key]?.error !== undefined) {
+            try { delete cache[key]; } catch {}
+          }
+        }
+      }
+      return null;
+    }
   }
 
   function matchesPredicates(source, predicates) {
@@ -35,9 +59,10 @@
 
   function findModuleWithExport(require, preferredIds, predicates, pick) {
     const modules = require?.m;
+    const cache = require?.c && typeof require.c === "object" ? require.c : null;
     const tried = new Set();
     const tryId = (id, checkPredicates) => {
-      if (!id || tried.has(id)) return null;
+      if (!id || tried.has(id) || !hasLoadedFactory(require, id)) return null;
       tried.add(id);
       if (checkPredicates && modules && Object.hasOwn(modules, id)) {
         if (!matchesPredicates(String(modules[id] || ""), predicates)) return null;
@@ -52,9 +77,18 @@
       if (hit) return hit;
     }
     if (modules && typeof modules === "object" && predicates.length > 0) {
+      const candidates = [];
       for (const [id, factory] of Object.entries(modules)) {
-        if (tried.has(id)) continue;
+        if (tried.has(id) || typeof factory !== "function") continue;
         if (!matchesPredicates(String(factory || ""), predicates)) continue;
+        candidates.push(id);
+      }
+      // Prefer modules already initialized in require.c to avoid eagerly executing
+      // unrelated lazy factories before their async chunks are ready.
+      if (cache) {
+        candidates.sort((a, b) => Number(Object.hasOwn(cache, b)) - Number(Object.hasOwn(cache, a)));
+      }
+      for (const id of candidates) {
         const hit = tryId(id, false);
         if (hit) return hit;
       }
