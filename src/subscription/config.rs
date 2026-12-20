@@ -25,6 +25,9 @@ pub enum FallbackTarget {
         group_id: String,
     },
     Priority,
+    Position {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,6 +124,13 @@ impl AccountTemporary {
             || self.until_reset.is_some()
     }
 
+    pub fn can_return(&self) -> bool {
+        matches!(
+            self.fallback,
+            Some(FallbackTarget::Group { .. } | FallbackTarget::Position { .. })
+        )
+    }
+
     pub fn needs_usage(&self) -> bool {
         self.short_remaining_percent.is_some()
             || self.weekly_remaining_percent.is_some()
@@ -194,10 +204,13 @@ impl SubscriptionConfig {
                     members.retain(|m| m != id);
                 }
             }
-            self.sync_from_slots();
-        } else {
+        }
+        // sync_from_slots preserves legacy lists for an empty table.
+        if self.pool_slots.is_empty() {
             self.account_order.retain(|item| item != id);
             self.account_priority.retain(|item| item != id);
+        } else {
+            self.sync_from_slots();
         }
     }
 
@@ -288,6 +301,19 @@ impl SubscriptionConfig {
                 self.sync_from_slots();
                 (false, format!("已转入小组「{group_name}」"))
             }
+            FallbackTarget::Position { index } => {
+                self.pool_slots = self.effective_slots();
+                self.remove_from_slots(id);
+                let at = (*index).min(self.pool_slots.len());
+                self.pool_slots.insert(
+                    at,
+                    PoolSlot::Account {
+                        record_id: id.to_owned(),
+                    },
+                );
+                self.sync_from_slots();
+                (false, format!("已回到第 {} 位", at + 1))
+            }
             FallbackTarget::Priority => {
                 if !self.pool_slots.is_empty() {
                     self.remove_from_slots(id);
@@ -330,6 +356,7 @@ impl SubscriptionConfig {
             .filter(|(id, temp)| {
                 config.account_priority.contains(*id)
                     && !config.account_priority_exit.contains_key(*id)
+                    && temp.fallback.is_none()
                     && temp.weekly_remaining_percent.is_some()
             })
             .map(|(id, _)| id.clone())
@@ -463,7 +490,13 @@ impl SubscriptionConfig {
             {
                 bail!("条件流转指定的目标小组不存在");
             }
-            if self.account_order.contains(id) && !temp.enabled() {
+            if matches!(
+                temp.fallback,
+                Some(FallbackTarget::Position { index: 100.. })
+            ) {
+                bail!("临时归位顺序超出范围");
+            }
+            if !temp.enabled() {
                 bail!("临时加入的账户请至少设置一项 5h 或周使用额度，或设置临时使用时间");
             }
         }
@@ -487,7 +520,9 @@ impl SubscriptionConfig {
                 bail!("账户池模型 ID 无效或重复");
             }
         }
-        if self.enabled && (self.account_order.is_empty() || !self.models.iter().any(|m| m.visible))
+        if self.enabled
+            && ((self.account_order.is_empty() && self.account_temporary.is_empty())
+                || !self.models.iter().any(|m| m.visible))
         {
             bail!("启用账户池前请选择至少一个账户并读取模型");
         }

@@ -1374,3 +1374,68 @@ async fn slow_usage_does_not_hide_ready_account_for_auto_continue() {
         .expect("ready account should win without waiting for the stalled read")
     );
 }
+
+#[tokio::test]
+async fn temporary_return_keeps_original_position_across_group_and_unassigned_moves() {
+    use config::{FallbackTarget, PoolSlot};
+    let mut f = fixture().await;
+    let [a, b] = [f.ids[0].clone(), f.ids[1].clone()];
+    let group = |members| PoolSlot::Group {
+        id: "g".into(),
+        name: "组".into(),
+        members,
+    };
+    let slot = |id: &String| PoolSlot::Account {
+        record_id: id.clone(),
+    };
+    f.config.pool_slots = vec![slot(&a), group(vec![b.clone()])];
+    f.config.account_temporary.insert(
+        a.clone(),
+        AccountTemporary {
+            duration_minutes: Some(60),
+            weekly_remaining_percent: Some(5),
+            fallback: Some(FallbackTarget::Position { index: 1 }),
+            ..Default::default()
+        },
+    );
+    f.router.save(f.config.clone()).unwrap();
+    let load = || SubscriptionConfig::load(&f.router.paths).unwrap();
+    assert!(load().account_temporary.contains_key(&a));
+    let expiry = || f.router.quota.temporary.lock().unwrap()[&a].expires_at;
+    let original = expiry();
+    let mut current = load();
+    current.pool_slots = vec![group(vec![a.clone(), b.clone()])];
+    f.router.save(current).unwrap();
+    let mut current = load();
+    current.remove_from_slots(&a);
+    f.router.save(current).unwrap();
+    assert_eq!(expiry(), original);
+    assert!(!load().account_order.contains(&a));
+    f.router
+        .quota
+        .temporary
+        .lock()
+        .unwrap()
+        .get_mut(&a)
+        .unwrap()
+        .expires_at = Some(unix_now() as i64 - 1);
+    let returned = f.router.scheduled_config().unwrap();
+    assert_eq!(returned.pool_slots, vec![group(vec![b]), slot(&a)]);
+    assert!(returned.account_temporary.is_empty());
+    assert_eq!(returned, load());
+}
+
+#[test]
+fn temporary_leave_removes_the_last_slot_and_clears_legacy_order() {
+    use config::{FallbackTarget, PoolSlot};
+    let mut config = SubscriptionConfig {
+        pool_slots: vec![PoolSlot::Account {
+            record_id: "a".into(),
+        }],
+        ..Default::default()
+    };
+    config.sync_from_slots();
+    config.move_account_to_fallback("a", &FallbackTarget::Leave);
+    assert!(config.effective_slots().is_empty());
+    assert!(config.account_priority.is_empty());
+}

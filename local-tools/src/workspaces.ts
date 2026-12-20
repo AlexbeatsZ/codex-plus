@@ -95,8 +95,10 @@ export class WorkspaceRegistry {
 
   private lexicalPath(workspace: Workspace, relativePath: string): string {
     if (relativePath.includes("\0")) throw new Error("Paths cannot contain NUL characters.");
-    if (path.isAbsolute(relativePath)) throw new Error("Use a workspace-relative path, not an absolute path.");
-    const candidate = path.resolve(workspace.root, relativePath);
+    let candidate = path.isAbsolute(relativePath)
+      ? path.normalize(relativePath)
+      : path.resolve(workspace.root, relativePath);
+    if (path.isAbsolute(relativePath) && existsSync(candidate)) candidate = realpathSync.native(candidate);
     if (!isInside(workspace.root, candidate)) throw new Error(`Path escapes workspace: ${relativePath}`);
     return candidate;
   }
