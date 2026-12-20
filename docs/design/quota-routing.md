@@ -15,9 +15,11 @@ Mac 26.1103.60933 与 Windows 26.1103.4239.0 使用相同 scoped-state 合同，
 
 ## 实现边界
 
-`assets/quota-routing.js`（v4）从页面已加载的 Rspack 入口取得原生 `__webpack_require__`，按源码特征动态发现 quota/Reserve/ComposerScope/conversation/location/pending/config 模块与导出（不再硬编码易变的 4 位 Rspack 模块 ID）。探测时严格先核对 `require.c` / `require.m` 已加载工厂函数，禁止对尚未加载的异步模块 ID（如 `Eklu`）调用 `require(id)`，并在探测工厂异常时清理新写入的 `require.c[id].error`，避免污染 Rspack 模块缓存导致后续 `AppRoutes` 懒加载触发「ChatGPT 遇到了问题」错误边界；源码扫描优先尝试已在 `require.c` 初始化的模块。对明确的原生模块合同、ComposerScope 与 descriptor 能力共同校验；不能匹配时保持原生行为。它不修改安装包或原始 usage 数据。
+`assets/quota-routing.js`（v5）从页面已加载的 Rspack 入口取得原生 `__webpack_require__`，按源码特征动态发现 quota/Reserve/ComposerScope/conversation/location/pending/config 模块与导出（不再硬编码易变的 4 位 Rspack 模块 ID）。探测时严格先核对 `require.c` / `require.m` 已加载工厂函数，禁止对尚未加载的异步模块 ID（如 `Eklu`）调用 `require(id)`，并在探测工厂异常时清理新写入的 `require.c[id].error`，避免污染 Rspack 模块缓存导致后续 `AppRoutes` 懒加载触发「ChatGPT 遇到了问题」错误边界；源码扫描优先尝试已在 `require.c` 初始化的模块。对明确的原生模块合同、ComposerScope 与 descriptor 能力共同校验；不能匹配时保持原生行为。它不修改安装包或原始 usage 数据。
 
 0.3.28 起同时适配新版官方桌面端的自研 **Signal Graph**（`root.graph.signal$` / `root.graph.derived$` 与 family 的内部符号 `maitai.resolveFamilyMemberInternal`）和旧版 **Jotai**（`root.store` + `atom`），并兼容新版将 webview 拆至 `webview.asar` 的打包布局。在每次原生 resolve 中，只有调用链包含 ComposerScope 时，才返回该 composer 独立的响应式投影；个人资料、用量显示与其他调用链继续读取原始信号/atom。投影仍订阅原始额度状态，并由原生图/store 追踪模型状态。同时提供只读 `isLoginQuotaBlocked()` 供 `assets/auto-continue.js` 查询真实登录额度阻断状态。
+
+桌面端 0.179 的输入框读取按主机缓存的发送限制（`a6kU.o`）。该值在输入框作用域外计算，因此只处理单独的额度信号无法恢复发送。v5 通过 `Eklu.m` 跟踪正在写入的模型，写入完成后读取当前会话的 `Biv6.dX`。仅当本地输入框选中了目录中有效的托管模型时，才从该输入框的限制列表中移除登录账号的 `usage-limit` 和 `reserve-limit`。其他限制、其他会话、全局状态与远程主机均保留原值。切回官方模型或移除渠道后，输入框重新使用原生判断。
 
 模型来源按原生语义读取：
 1. 当前会话/默认配置的待应用模型选择；
