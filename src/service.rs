@@ -42,6 +42,7 @@ impl BridgeService {
             ),
             "/automation/status" => self.automation_status(payload).await,
             "/accounts/import" => self.import(payload).await,
+            "/accounts/rename" => self.rename(payload).await,
             "/accounts/delete" => self.delete(payload).await,
             "/accounts/switch" => self.switch(payload).await,
             "/accounts/web-login" => self.web_login().await,
@@ -262,6 +263,27 @@ impl BridgeService {
         .await
         .context("账户删除任务失败")??;
         Ok(json!({"status": "ok", "recordId": record_id}))
+    }
+
+    async fn rename(&self, payload: Value) -> anyhow::Result<Value> {
+        let record_id = required_record_id(&payload)?;
+        let alias = payload.get("alias").and_then(Value::as_str).map(str::trim);
+        if let Some(alias) = alias
+            && (alias.chars().count() > 80 || alias.chars().any(char::is_control))
+        {
+            anyhow::bail!("账户别名无效");
+        }
+        let paths = self.paths.as_ref().clone();
+        let rename_id = record_id.clone();
+        let rename_alias = alias.map(str::to_string);
+        let account = tokio::task::spawn_blocking(move || {
+            AccountVault::new(paths)
+                .rename_account(&rename_id, rename_alias.as_deref())
+                .map_err(anyhow::Error::from)
+        })
+        .await
+        .context("账户别名保存任务失败")??;
+        Ok(json!({"status": "ok", "recordId": record_id, "account": account}))
     }
 
     async fn web_login(&self) -> anyhow::Result<Value> {

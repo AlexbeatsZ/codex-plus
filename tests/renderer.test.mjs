@@ -676,6 +676,168 @@ test("renders account buttons before independent usage requests finish", async (
   await flush();
 });
 
+test("renames an account inline with pencil button, preserves email, and Escape cancels without closing modal", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts: [
+        { recordId: "one", accountId: "workspace", name: "Alex Chen", email: "alex@example.com", plan: "Plus", active: true },
+        { recordId: "two", accountId: "workspace", name: "Xia", email: "xia@example.com", plan: "Business", active: false, alias: "研究池" },
+      ],
+    };
+    if (path === "/accounts/usage") return {
+      status: "ok",
+      usage: { rate_limit: {
+        primary_window: { used_percent: payload.recordId === "one" ? 20 : 40, limit_window_seconds: 18000 },
+        secondary_window: { used_percent: payload.recordId === "one" ? 10 : 30, limit_window_seconds: 604800 },
+      } },
+    };
+    if (path === "/accounts/rename") return { status: "ok", account: { alias: payload.alias || null } };
+    throw new Error(`unexpected ${path}`);
+  });
+  await flush();
+  dom.window.document.querySelector("[data-codex-plus-account-item]").click();
+  await flush(8);
+  assert.equal(dom.window.document.querySelector(".cp-account-overview"), null);
+  assert.match(dom.window.document.querySelector('[data-record-id="two"] .cp-account-name-line').textContent, /研究池/);
+  assert.match(dom.window.document.querySelector('[data-record-id="two"] .cp-account-name-line').textContent, /\(Xia\)/);
+  // Secondary line keeps email rather than duplicating real name.
+  assert.match(dom.window.document.querySelector('[data-record-id="two"] .cp-account-meta').textContent, /xia@example\.com/);
+  assert.doesNotMatch(dom.window.document.querySelector('[data-record-id="two"] .cp-account-meta').textContent, /\bXia\b/);
+
+  // Pencil icon is SVG, and Escape cancels rename without closing the modal.
+  const pencil = dom.window.document.querySelector('[data-record-id="one"] [data-cp-rename-start]');
+  assert.ok(pencil.querySelector("svg"));
+  pencil.click();
+  await flush();
+  let input = dom.window.document.querySelector('[data-cp-rename-input="one"]');
+  assert.ok(input);
+  input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await flush();
+  assert.ok(dom.window.document.getElementById("codex-plus-account-modal"));
+  assert.equal(dom.window.document.querySelector('[data-cp-rename-input="one"]'), null);
+
+  // Reopen rename, type alias, save, and verify display + email preservation.
+  dom.window.document.querySelector('[data-record-id="one"] [data-cp-rename-start]').click();
+  await flush();
+  input = dom.window.document.querySelector('[data-cp-rename-input="one"]');
+  input.value = "工作主号";
+  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  dom.window.document.querySelector('[data-cp-rename-save="one"]').click();
+  await flush();
+  assert.equal(calls.at(-1).path, "/accounts/rename");
+  assert.equal(calls.at(-1).payload.recordId, "one");
+  assert.equal(calls.at(-1).payload.alias, "工作主号");
+  assert.match(dom.window.document.querySelector('[data-record-id="one"] .cp-account-name-line').textContent, /工作主号/);
+  assert.match(dom.window.document.querySelector('[data-record-id="one"] .cp-account-name-line').textContent, /\(Alex Chen\)/);
+  assert.match(dom.window.document.querySelector('[data-record-id="one"] .cp-account-meta').textContent, /alex@example\.com/);
+
+  // Clearing alias restores real name.
+  dom.window.document.querySelector('[data-record-id="one"] [data-cp-rename-start]').click();
+  await flush();
+  input = dom.window.document.querySelector('[data-cp-rename-input="one"]');
+  input.value = "   ";
+  input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  dom.window.document.querySelector('[data-cp-rename-save="one"]').click();
+  await flush();
+  assert.equal(calls.at(-1).payload.alias, "");
+  assert.doesNotMatch(dom.window.document.querySelector('[data-record-id="one"] .cp-account-name-line').textContent, /工作主号/);
+  assert.match(dom.window.document.querySelector('[data-record-id="one"] .cp-account-name-line').textContent, /Alex Chen/);
+  dom.window.close();
+});
+
+test("enhances bottom-left native usage popover with segmented all-account quotas and remembers selected tab", async () => {
+  const calls = [];
+  let manageUsageClicks = 0;
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts: [
+        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true },
+        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false },
+      ],
+    };
+    if (path === "/accounts/usage") return {
+      status: "ok",
+      usage: { rate_limit: {
+        primary_window: { used_percent: payload.recordId === "one" ? 37 : 100, limit_window_seconds: 18000, reset_at: 1800000000 },
+        secondary_window: { used_percent: payload.recordId === "one" ? 8 : 24, limit_window_seconds: 604800, reset_at: 1800400000 },
+      } },
+    };
+    throw new Error(`unexpected ${path}`);
+  });
+  await flush();
+
+  const trigger = dom.window.document.createElement("button");
+  trigger.id = "radix-usage-trigger";
+  trigger.setAttribute("aria-label", "用量");
+  trigger.setAttribute("aria-haspopup", "menu");
+  trigger.setAttribute("aria-expanded", "true");
+  trigger.setAttribute("aria-controls", "radix-usage-menu");
+  dom.window.document.body.appendChild(trigger);
+
+  function mountNativePopover() {
+    const menu = dom.window.document.createElement("div");
+    menu.id = "radix-usage-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-labelledby", "radix-usage-trigger");
+    menu.innerHTML = `
+      <div class="native-source">额度来源：你的 Plus 套餐</div>
+      <div class="native-row">5 小时用量上限 剩余 63%</div>
+      <div class="native-row">每周限额 剩余 92%</div>
+      <div role="menuitem" class="native-manage">管理用量</div>
+    `;
+    menu.querySelector(".native-manage").addEventListener("click", () => { manageUsageClicks += 1; });
+    dom.window.document.body.appendChild(menu);
+    return menu;
+  }
+
+  const menu = mountNativePopover();
+  await flush(10);
+
+  // Defaults to "all" tab, preserves native nodes untouched in DOM, shows both accounts & averages.
+  assert.equal(menu.getAttribute("data-cp-usage-tab"), "all");
+  assert.ok(menu.querySelector(".native-source"));
+  const allText = menu.querySelector("[data-cp-usage-popover-all]").textContent;
+  assert.match(allText, /工作主号/);
+  assert.match(allText, /研究池/);
+  assert.match(allText, /63%/);
+  assert.match(allText, /92%/);
+  assert.match(allText, /0%/);
+  assert.match(allText, /76%/);
+  assert.match(allText, /1\/2 可用/);
+
+  // Hovering a row updates the detail strip with full alias (realName) and reset times.
+  const rowTwo = menu.querySelector('[data-cp-pop-row="two"]');
+  rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+
+  // Clicking "管理用量" delegates to the native menuitem.
+  menu.querySelector("[data-cp-pop-manage-usage]").click();
+  assert.equal(manageUsageClicks, 1);
+
+  // Switching to "当前" updates tab state and persists across popover close/reopen.
+  menu.querySelector('[data-cp-pop-tab="current"]').click();
+  assert.equal(menu.getAttribute("data-cp-usage-tab"), "current");
+  menu.remove();
+  await flush();
+
+  const menu2 = mountNativePopover();
+  await flush(6);
+  assert.equal(menu2.getAttribute("data-cp-usage-tab"), "current");
+
+  // Switching back to "all" and clicking "管理账户" opens the account management modal.
+  menu2.querySelector('[data-cp-pop-tab="all"]').click();
+  await flush();
+  menu2.querySelector("[data-cp-pop-open-accounts]").click();
+  await flush(6);
+  assert.ok(dom.window.document.getElementById("codex-plus-account-modal"));
+  dom.window.close();
+});
+
 test("file selection only fills the textarea and import requires the second button", async () => {
   const calls = [];
   const auth = JSON.stringify({ auth_mode: "chatgpt", tokens: { account_id: "a" } });
