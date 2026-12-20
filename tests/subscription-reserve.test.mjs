@@ -29,6 +29,32 @@ async function setup(config = {}, quotaStates = [], usages = {}) {
   return { dom, saves, input, set };
 }
 
+test("API overview follows manual priority after moving and removing accounts without changing pool order", async () => {
+  const config = { accountOrder: ["c", "a", "d", "e"], accountPriority: ["a", "d", "e"] };
+  const { dom, saves } = await setup(config);
+  const { document } = dom.window;
+  const cards = () => Array.from(document.querySelectorAll(".cp-api-sub-card"), card => [
+    card.querySelector("[data-sub-usage-account]").dataset.subUsageAccount,
+    card.querySelector(".cp-sub-badge").textContent,
+  ]);
+  try {
+    document.querySelector('[data-sub-up="e"]').click();
+    document.querySelector('[data-sub-priority-toggle="a"]').click();
+    await dom.window.__codexPlusApi.flushSaves();
+    assert.deepEqual(saves.at(-1).accountOrder, config.accountOrder);
+    assert.deepEqual(saves.at(-1).accountPriority, ["e", "d"]);
+    // Return the saved order with stale, nonparticipating and duplicate IDs on reload.
+    config.accountPriority = ["missing", "b", "e", "e", "d"];
+    const before = saves.length;
+    document.querySelector("[data-sub-back]").click();
+    await flush();
+    assert.deepEqual(cards().map(([id]) => id), ["e", "d", "c", "a", "b"]);
+    assert.deepEqual(cards().slice(0, 2), [["e", "优先 #1"], ["d", "优先 #2"]]);
+    assert.equal(cards().at(-1)[1], "未加入池");
+    assert.equal(saves.length, before);
+  } finally { dom.window.close(); }
+});
+
 test("Shift-click moves only the selected priority account to either edge and saves the order", async () => {
   const accountOrder = ["a", "b", "c", "d", "e"];
   const { dom, saves } = await setup({ accountOrder, accountPriority: ["a", "b", "c", "d"] });
@@ -174,8 +200,7 @@ test("API overview and subscription config display account quota in UTC+8 and su
     dom.window.__codexPlusApi.open(); await flush();
     const overview = dom.window.document.querySelector("[data-api-sub-overview]");
     assert.ok(overview);
-    assert.match(overview.querySelector('[data-sub-usage-account="a"]').textContent, /ChatGPT 与 Codex 共享额度/);
-    assert.match(overview.querySelector('[data-sub-usage-account="b"]').textContent, /未显示 ChatGPT 共享额度/);
+    assert.doesNotMatch(overview.textContent, /共享/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 40%/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 80%/);
     assert.match(overview.textContent, /11月19日 18:31/);

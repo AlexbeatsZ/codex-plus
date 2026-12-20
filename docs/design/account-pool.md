@@ -7,7 +7,13 @@
 不另建凭据管理。模型别名、可见性与普通 API 共用编辑器和重新发现规则。
 未勾选和后续新导入的账户都不自动参与。手动切换、导入、网页登录入口保持原有职责。
 
-账户卡片与账户列表共用[共享额度展示规则](account-switch-lifecycle.md#ui-与额度)。展示字段与 5 小时、每周实际剩余量独立，不修改保留阈值、路由、顺序或绑定。不能按模型标识推测 ChatGPT Instant 的计量待遇。
+“API 接入”的订阅账户用量概览先按手动优先顺序列出参与中的优先账户，从“优先 #1”连续编号。其余参与账户沿用原池内顺序，未参与账户排在最后。概览只调整显示，不改写账户顺序或会话绑定。
+
+0.3.49 起，账户池调度泛化为「调度顺序表（`poolSlots`）+ 自动小组 + 统一条件流转」：
+- `poolSlots` 是有序列表，每项可为单个账户（`kind: "account"`，严格按顺序位使用）或自动小组（`kind: "group"`，含 `id`/`name`/`members`，组内按周剩余百分比 ÷ 距重置天数自动分配；整组不可用再顺延到下一槽位）；空 `poolSlots` 时自动由既有 `accountPriority` + 剩余 `accountOrder` 投影，向下兼容旧配置。
+- 调度顺序比较：`forcePriority` 关闭时保持 `(!affinity, slotIndex, -weeklyScore)`；开启时按 `(slotIndex, !affinity, -weeklyScore)`，即高顺位槽位恢复后覆盖低顺位会话绑定，同小组内仍保持会话亲和。
+- 统一临时/条件流转规则（`AccountTemporary`）新增 5h 剩余阈值 `shortRemainingPercent`（0–100）与自定义回退目标 `fallback`（`leave` / `auto` / `priority` / `{ kind: "group", groupId }`）；可自由组合 5h（本次用量/剩余阈值）、周额度（本次用量/剩余阈值）与时间（分钟/下次 5h 或周重置），达标后立即转入目标位置（目标仍属池内时当次请求即按新顺位继续调度，目标为 `leave` 则移出额度池）。
+- 前端不再展示“共享状态未知 / ChatGPT 与 Codex 共享额度”等共享字样。复用代码前须重新审查本目录的设计假设。
 
 配置在 `.codex-plus/subscription.json`，只保存启用、recordId 顺序、模型设置、逐账户保留额度及可选 HTTP 代理；
 失效凭据版本在 `.codex-plus/subscription-rejected.json`，不含 token。真实凭据仍只有账户 vault 一份。

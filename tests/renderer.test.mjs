@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 31);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 32);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -949,7 +949,7 @@ test("batch file selection queues multiple auth.json files, validates upfront, a
   dom.window.close();
 });
 
-test("account management modal unifies rename, switch, reset cards, and aggregated Codex pool on a single page", async () => {
+test("account management modal unifies pencil rename, schedule groups, fallback rules, and compact single-line rows", async () => {
   const saves = [];
   const renames = [];
   const dom = setup(async (path, payload) => {
@@ -967,6 +967,7 @@ test("account management modal unifies rename, switch, reset cards, and aggregat
           forcePriority: false,
           accountOrder: ["a", "b"],
           accountPriority: ["a"],
+          poolSlots: [],
           accountPriorityExit: {},
           accountTemporary: {},
           accountReserves: {},
@@ -1005,23 +1006,24 @@ test("account management modal unifies rename, switch, reset cards, and aggregat
 
   const modal = dom.window.document.getElementById("codex-plus-account-modal");
   assert.ok(modal);
-  // Single page: NO two-tab switcher at all
+  // Single page: NO two-tab switcher and NO shared-usage text
   assert.equal(modal.querySelector(".cp-account-tabs"), null);
   assert.equal(modal.querySelector("[data-cp-account-tab]"), null);
+  assert.doesNotMatch(modal.textContent, /共享/);
   assert.equal(dom.window.document.getElementById("codex-plus-api-modal"), null);
 
-  // Top pool bar + 3 groups (额外优先池 / 自动分配池 / 未参与聚合) + rename + switch/delete all coexist on one page
+  // Legacy config materializes as ordered schedule: [Account(a), Group("auto", [b])] + unassigned [c]
   assert.ok(modal.querySelector("[data-pool-enabled]").checked);
   assert.match(modal.querySelector("[data-pool-next]").textContent, /主号 \(Alex\)/);
-  assert.match(modal.querySelector("[data-pool-next]").textContent, /额外优先池/);
-  assert.equal(modal.querySelector('[data-pool-group="priority"] [data-record-id="a"]') != null, true);
-  assert.equal(modal.querySelector('[data-pool-group="auto"] [data-record-id="b"]') != null, true);
-  assert.equal(modal.querySelector('[data-pool-group="other"] [data-record-id="c"]') != null, true);
-  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-rename-start="c"]'));
-  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-switch="c"]'));
-  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-delete="c"]'));
+  assert.equal(modal.querySelector('[data-pool-slot="0"] [data-record-id="a"]') != null, true);
+  assert.equal(modal.querySelector('[data-pool-slot="1"][data-group-id="auto"] [data-record-id="b"]') != null, true);
+  assert.equal(modal.querySelector('[data-pool-drop-unassigned] [data-record-id="c"]') != null, true);
+  // Collapsed rows show compact 5h/周 meters and SVG pencil rename directly on the line
+  assert.match(modal.querySelector('[data-cp-meter-slot="a"]').textContent, /80%/);
+  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-rename-start="c"] svg'));
+  assert.equal(modal.querySelector('[data-cp-acc-detail="c"]'), null);
 
-  // Inline rename on the same page updates both the row and pool display
+  // Pencil inline rename works directly without expanding
   modal.querySelector('[data-cp-rename-start="c"]').click();
   await flush();
   const renameInput = modal.querySelector('[data-cp-rename-input="c"]');
@@ -1033,28 +1035,50 @@ test("account management modal unifies rename, switch, reset cards, and aggregat
   assert.equal(renames[0].alias, "备用号");
   assert.match(modal.querySelector('[data-record-id="c"] .cp-account-name-line').textContent, /备用号/);
 
-  // Check account "c" into pool, then promote "b" to priority and move "b" above "a" with Shift+Up
-  const checkC = modal.querySelector('[data-pool-account="c"]');
-  checkC.checked = true;
-  checkC.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  // Create a new custom automatic group & rename it to "备用组"
+  modal.querySelector("[data-pool-new-group]").click();
   await flush(4);
-  assert.equal(modal.querySelector('[data-pool-group="auto"] [data-record-id="c"]') != null, true);
-
-  modal.querySelector('[data-pool-priority-toggle="b"]').click();
+  const groupInput = modal.querySelector("[data-pool-group-rename-input]");
+  assert.ok(groupInput);
+  const newGroupId = groupInput.dataset.poolGroupRenameInput;
+  groupInput.value = "备用组";
+  groupInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  modal.querySelector(`[data-pool-group-rename-save="${newGroupId}"]`).click();
   await flush(4);
-  assert.equal(modal.querySelector('[data-pool-group="priority"] [data-record-id="b"]') != null, true);
+  assert.match(modal.querySelector(`[data-group-id="${newGroupId}"]`).textContent, /备用组/);
 
-  const upB = modal.querySelector('[data-pool-up="b"]');
-  upB.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  // Expand account "c", assign to "自动", then move into "备用组"
+  modal.querySelector('[data-cp-row-toggle="c"]').click();
   await flush(4);
+  assert.ok(modal.querySelector('[data-cp-acc-detail="c"]'));
+  modal.querySelector('[data-pool-mode="auto"][data-pool-mode-account="c"]').click();
+  await flush(4);
+  const groupSelectC = modal.querySelector('[data-pool-group-select="c"]');
+  groupSelectC.value = newGroupId;
+  groupSelectC.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush(4);
+  assert.equal(modal.querySelector(`[data-group-id="${newGroupId}"] [data-record-id="c"]`) != null, true);
 
-  // Set reserve on "a", open temporary join on "c" with 5h preset, then close modal -> flushes autosave!
+  // Expand account "a", enable temporary rule with 5h remaining <= 25% + fallback to "备用组", set reserve 15%
+  modal.querySelector('[data-cp-row-toggle="a"]').click();
+  await flush(4);
+  const tempSwitchA = modal.querySelector('[data-pool-temp-switch="a"]');
+  tempSwitchA.checked = true;
+  tempSwitchA.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush(4);
+  const fbSelectA = modal.querySelector('[data-pool-fallback="a"]');
+  fbSelectA.value = `group:${newGroupId}`;
+  fbSelectA.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  const shortRemA = modal.querySelector('[data-pool-temp="shortRemainingPercent"][data-pool-temp-account="a"]');
+  shortRemA.value = "25";
+  shortRemA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
   const reserveA = modal.querySelector('[data-pool-reserve="shortTermPercent"][data-pool-reserve-account="a"]');
   reserveA.value = "15";
   reserveA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-  modal.querySelector('[data-pool-temp-toggle="c"]').click();
-  await flush(4);
-  modal.querySelector('[data-pool-temp-preset="short"][data-pool-temp-account="c"]').click();
+
+  // Move "auto" group above slot 0 (Account a) via Shift+Up
+  const autoUp = modal.querySelector('[data-group-id="auto"] [data-pool-slot-up]');
+  autoUp.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true }));
   await flush(4);
 
   modal.querySelector(".cp-account-close").click();
@@ -1062,10 +1086,17 @@ test("account management modal unifies rename, switch, reset cards, and aggregat
   await flush(6);
   assert.ok(saves.length >= 1);
   const last = saves.at(-1);
-  assert.deepEqual(last.accountOrder, ["a", "b", "c"]);
-  assert.deepEqual(last.accountPriority, ["b", "a"]);
+  assert.equal(last.poolSlots.length, 3);
+  assert.equal(last.poolSlots[0].kind, "group");
+  assert.equal(last.poolSlots[0].id, "auto");
+  assert.deepEqual(last.poolSlots[0].members, ["b"]);
+  assert.deepEqual(last.poolSlots[1], { kind: "account", recordId: "a" });
+  assert.equal(last.poolSlots[2].kind, "group");
+  assert.equal(last.poolSlots[2].name, "备用组");
+  assert.deepEqual(last.poolSlots[2].members, ["c"]);
   assert.equal(last.accountReserves.a.shortTermPercent, 15);
-  assert.equal(last.accountTemporary.c.untilReset, "short");
+  assert.equal(last.accountTemporary.a.shortRemainingPercent, 25);
+  assert.deepEqual(last.accountTemporary.a.fallback, { kind: "group", groupId: newGroupId });
   dom.window.close();
 });
 
@@ -1652,4 +1683,39 @@ test("a remote-only binding cannot satisfy a local model probe", async () => {
     assert.equal(probes, 0);
     assert.equal(routing.health().ready, false);
   } finally { dom.window.close(); }
+});
+
+test("model discovery ignores RPC stubs and finds the local client in a parent context", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  const w = dom.window;
+  try {
+    const native = { routeId: "cp-pool-test", displayName: "Codex/GPT Test", nativeProviderId: "openai" };
+    w.codexPlusInvoke = async () => ({ models: [native] });
+    let writes = 0;
+    const stub = new Proxy({}, {
+      get: () => new Proxy(() => {}, { get: () => () => {} }),
+      set() { writes++; throw Error("Can't assign properties on RPC stubs."); }
+    });
+    const client = {
+      hostId: "local", requestPromises: new w.Map(),
+      async enqueueRequest() { return { data: [{ model: native.routeId }] }; },
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+    };
+    const bindings = new w.Map([[{}, new w.Map([["local", { value: { latest: () => ({ requestClient: client }) } }]])]]);
+    const node = { familyBindings: new w.Map(), parent: { familyBindings: bindings } };
+    w.document.getElementById("root").__reactContainer$test = {
+      memoizedProps: { value: stub },
+      dependencies: { firstContext: { memoizedValue: { node } } },
+    };
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(writes, 0);
+    assert.equal(routing.requestClient("local"), client);
+    assert.equal(routing.health().ready, true);
+    assert.equal(routing.pendingModels().length, 0);
+    const menu = routing.patchModelResult({ data: [{ model: "gpt-test" }] });
+    assert.ok(menu.data.some(row => row.model === native.routeId));
+  } finally { w.close(); }
 });
