@@ -76,6 +76,42 @@ test("path-based operations reject lexical workspace escape", async () => {
   }
 });
 
+test("workspace reads accept absolute paths inside the workspace and stream large files by range", async () => {
+  const temporary = await makeAgentTemp("codex-chat-absolute-large-read");
+  try {
+    const largePath = path.join(temporary.directory, "large.txt");
+    const prefix = Buffer.from("first\nsecond\n", "utf8");
+    const padding = Buffer.alloc(5_000_000, 0x78);
+    await writeFile(largePath, Buffer.concat([prefix, padding, Buffer.from("\ntarget\n", "utf8")])) ;
+    const registry = new WorkspaceRegistry([temporary.directory]);
+    const workspace = registry.workspaces[0].id;
+    const operations = new LocalOperations(registry);
+
+    const read = await operations.readText(workspace, largePath, 1, 2);
+    assert.equal(read.text, "first\nsecond");
+    assert.equal(read.truncated, true);
+    assert.ok(read.totalLines >= 3);
+    await assert.rejects(operations.readText(workspace, path.join(path.dirname(temporary.directory), "outside.txt"), 1, 1), /escapes workspace/);
+  } finally {
+    await temporary.cleanup();
+  }
+});
+
+test("workspace image reads accept images larger than the legacy 10 MB limit", async () => {
+  const temporary = await makeAgentTemp("codex-chat-large-image");
+  try {
+    const imagePath = path.join(temporary.directory, "large.png");
+    await writeFile(imagePath, Buffer.alloc(11_000_000, 0xff));
+    const registry = new WorkspaceRegistry([temporary.directory]);
+    const workspace = registry.workspaces[0].id;
+    const image = await new LocalOperations(registry).readImage(workspace, imagePath);
+    assert.equal(image.size, 11_000_000);
+    assert.equal(image.mimeType, "image/png");
+  } finally {
+    await temporary.cleanup();
+  }
+});
+
 test("runProcess timeout is not held open by a descendant that inherited stdio", async () => {
   const temporary = await makeAgentTemp("codex-chat-process-timeout");
   try {

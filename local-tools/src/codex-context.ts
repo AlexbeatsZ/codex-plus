@@ -15,7 +15,7 @@ const MAX_PROJECT_DOC_BYTES = 256 * 1024;
 const DEFAULT_CATALOG_CHARS = 8_000;
 const MAX_SKILL_FILE_BYTES = 1_000_000;
 const MAX_RESOURCE_BYTES = 5_000_000;
-const MAX_IMAGE_BYTES = 10_000_000;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_RESOURCE_INVENTORY = 1_000;
 
 // These bundled plugins rely on Codex-host-only runtime services that this
@@ -258,7 +258,7 @@ export class CodexContextSync {
 
     const mimeType = IMAGE_MIME_TYPES[path.extname(absolutePath).toLowerCase()];
     if (mimeType) {
-      if (fileStat.size > MAX_IMAGE_BYTES) throw new Error("Skill image exceeds the 10 MB limit.");
+      if (fileStat.size > MAX_IMAGE_BYTES) throw new Error("Skill image exceeds the 20 MB limit.");
       return {
         skillId: skill.id,
         path: slashPath(path.relative(skill.root, absolutePath)),

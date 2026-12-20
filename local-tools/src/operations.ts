@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
-import { readFile, readdir, stat } from "node:fs/promises";
+import { createReadStream, existsSync } from "node:fs";
+import { open, readFile, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { runProcess, shellInvocation, type ProcessResult } from "./process.js";
 import { WorkspaceRegistry } from "./workspaces.js";
 
@@ -124,19 +125,53 @@ export class LocalOperations {
     const absolutePath = this.registry.resolveExisting(workspace, relativePath);
     const fileStat = await stat(absolutePath);
     if (!fileStat.isFile()) throw new Error("read_file path must be a file.");
-    if (fileStat.size > 5_000_000) throw new Error("File exceeds the 5 MB text read limit.");
-    const buffer = await readFile(absolutePath);
-    if (buffer.subarray(0, Math.min(buffer.length, 8_192)).includes(0)) throw new Error("File appears to be binary. Use read_image for supported images.");
-    const lines = buffer.toString("utf8").split(/\r?\n/);
-    const startIndex = Math.min(startLine - 1, lines.length);
-    const selected = lines.slice(startIndex, startIndex + lineCount);
+    const probe = await open(absolutePath, "r");
+    try {
+      const first = Buffer.alloc(Math.min(fileStat.size, 8_192));
+      if (first.length > 0) await probe.read(first, 0, first.length, 0);
+      if (first.includes(0)) throw new Error("File appears to be binary. Use read_image for supported images.");
+    } finally {
+      await probe.close();
+    }
+
+    const selected: string[] = [];
+    let totalLines = 0;
+    const stream = createReadStream(absolutePath, { encoding: "utf8" });
+    const reader = createInterface({ input: stream, crlfDelay: Infinity });
+    try {
+      for await (const line of reader) {
+        totalLines += 1;
+        if (totalLines >= startLine && selected.length < lineCount) selected.push(line);
+      }
+    } finally {
+      reader.close();
+      stream.destroy();
+    }
+    if (fileStat.size === 0) {
+      totalLines = 1;
+      if (startLine <= 1 && lineCount > 0) selected.push("");
+    }
+    else {
+      const tail = await open(absolutePath, "r");
+      try {
+        const last = Buffer.alloc(1);
+        await tail.read(last, 0, 1, fileStat.size - 1);
+        if (last[0] === 0x0a) {
+          totalLines += 1;
+          if (startLine + selected.length >= totalLines && selected.length < lineCount) selected.push("");
+        }
+      } finally {
+        await tail.close();
+      }
+    }
+    const startIndex = Math.min(startLine - 1, totalLines);
     return {
       path: this.registry.relative(workspace, absolutePath),
       startLine,
       endLine: startIndex + selected.length,
-      totalLines: lines.length,
+      totalLines,
       text: selected.join("\n"),
-      truncated: startIndex + selected.length < lines.length,
+      truncated: startIndex + selected.length < totalLines,
     };
   }
 
@@ -146,7 +181,7 @@ export class LocalOperations {
     if (!mimeType) throw new Error("Supported image types: PNG, JPEG, GIF, and WebP.");
     const fileStat = await stat(absolutePath);
     if (!fileStat.isFile()) throw new Error("read_image path must be a file.");
-    if (fileStat.size > 10_000_000) throw new Error("Image exceeds the 10 MB limit.");
+    if (fileStat.size > 20 * 1024 * 1024) throw new Error("Image exceeds the 20 MB limit.");
     return {
       path: this.registry.relative(workspace, absolutePath),
       mimeType,
@@ -248,16 +283,27 @@ async function fallbackSearch(
   await walkFiles(cwd, async (absolutePath, relativePath) => {
     if (glob && !matchesGlob(relativePath, glob)) return false;
     const fileStat = await stat(absolutePath);
-    if (fileStat.size > 5_000_000) return false;
-    const buffer = await readFile(absolutePath);
-    if (buffer.subarray(0, Math.min(buffer.length, 8_192)).includes(0)) return false;
-    const lines = buffer.toString("utf8").split(/\r?\n/);
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
+    const probe = await open(absolutePath, "r");
+    try {
+      const first = Buffer.alloc(Math.min(fileStat.size, 8_192));
+      if (first.length > 0) await probe.read(first, 0, first.length, 0);
+      if (first.includes(0)) return false;
+    } finally {
+      await probe.close();
+    }
+    const reader = createInterface({ input: createReadStream(absolutePath, { encoding: "utf8" }), crlfDelay: Infinity });
+    let index = 0;
+    try {
+      for await (const line of reader) {
       const column = fixed ? line.indexOf(query) : (expression?.exec(line)?.index ?? -1);
-      if (column < 0) continue;
-      matches.push({ path: displayPath(absolutePath), line: index + 1, column: column + 1, text: line });
-      if (matches.length >= limit) return true;
+        if (column >= 0) {
+          matches.push({ path: displayPath(absolutePath), line: index + 1, column: column + 1, text: line });
+          if (matches.length >= limit) return true;
+        }
+        index += 1;
+      }
+    } finally {
+      reader.close();
     }
     return false;
   });

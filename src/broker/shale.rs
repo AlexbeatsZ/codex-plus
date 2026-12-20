@@ -134,7 +134,6 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 struct Message {
     role: String,
     content: String,
@@ -179,7 +178,7 @@ fn study_message(message: Message) -> Value {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum Tool {
     Function {
         name: String,
@@ -191,7 +190,7 @@ enum Tool {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum ToolItem {
     FunctionCall {
         call_id: String,
@@ -210,7 +209,7 @@ enum ToolItem {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 enum Summary {
     SummaryText { text: String },
 }
@@ -271,7 +270,6 @@ fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Turn {
     #[serde(default)]
     tools: Vec<Tool>,
