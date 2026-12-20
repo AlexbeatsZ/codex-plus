@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 20;
+  const VERSION = 21;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -61,6 +61,7 @@
     messageType: "",
     draft: "",
     sourceName: "",
+    importFiles: [],
     importing: false,
   };
 
@@ -109,9 +110,20 @@
       .codex-plus-signed-out-account svg { flex:0 0 auto; width:16px; height:16px; opacity:.72; }
       .cp-account-overlay { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.56); }
       .cp-account-dialog { --cp-bg:#1f1f20; --cp-surface:#242425; --cp-surface-hover:#2a2a2c; --cp-border:#38383a; --cp-divider:#303032; --cp-text:#f0f0f1; --cp-muted:#9c9ca3; --cp-button:#29292b; --cp-accent:#339cff; --cp-accent-hover:#2d8fe8; width:min(680px,calc(100vw - 28px)); max-height:min(720px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-text); background:var(--cp-bg); box-shadow:0 24px 64px rgba(0,0,0,.48); color-scheme:dark; font-family:inherit; }
+      .cp-account-dialog[data-wide="true"] { width:min(740px,calc(100vw - 28px)); }
       .cp-account-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:20px 20px 12px; }
+      .cp-account-header-main { min-width:0; flex:1 1 auto; }
+      .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
       .cp-account-title { margin:0; font-size:17px; line-height:24px; font-weight:600; letter-spacing:-.01em; }
       .cp-account-subtitle { margin:2px 0 0; color:var(--cp-muted); font-size:12px; line-height:18px; }
+      .cp-account-tabs { display:inline-grid; grid-template-columns:1fr 1fr; gap:2px; padding:2px; border-radius:8px; background:rgba(255,255,255,.06); }
+      .cp-account-tabs[hidden] { display:none!important; }
+      .cp-account-tab { height:26px; border:0; border-radius:6px; padding:0 12px; background:transparent; color:var(--cp-muted); font:inherit; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap; transition:background-color .12s ease,color .12s ease; }
+      .cp-account-tab:hover { color:var(--cp-text); }
+      .cp-account-tab[data-active="true"] { background:rgba(255,255,255,.13); color:var(--cp-text); box-shadow:0 1px 2px rgba(0,0,0,.16); }
+      .cp-account-tab:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .cp-account-pool-meta { display:flex; flex-wrap:wrap; gap:4px 12px; }
+      .cp-account-pool-meta[hidden] { display:none!important; }
       .cp-account-close { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; }
       .cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-account-close svg { width:16px; height:16px; }
@@ -235,11 +247,29 @@
       .cp-import-label { display:grid; gap:7px; color:var(--cp-text); font-size:12px; }
       .cp-import-textarea { width:100%; min-height:290px; resize:vertical; box-sizing:border-box; border:1px solid var(--cp-border); border-radius:9px; padding:11px; color:var(--cp-text); background:#181819; font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }
       .cp-import-textarea:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
+      .cp-import-batch { display:grid; gap:8px; }
+      .cp-import-batch-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; color:var(--cp-muted); }
+      .cp-import-batch-clear { border:0; padding:0; background:transparent; color:#8cc9ff; font:inherit; cursor:pointer; }
+      .cp-import-batch-clear:hover:not(:disabled) { text-decoration:underline; }
+      .cp-import-batch-list { max-height:290px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-surface); }
+      .cp-import-batch-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:10px; padding:9px 12px; border-bottom:1px solid var(--cp-divider); font-size:12px; }
+      .cp-import-batch-row:last-child { border-bottom:0; }
+      .cp-import-batch-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-text); font-weight:500; }
+      .cp-import-batch-status { color:var(--cp-muted); font-size:11px; white-space:nowrap; }
+      .cp-import-batch-status[data-state="error"] { color:#fca5a5; }
+      .cp-import-batch-status[data-state="ok"] { color:#8cc9ff; }
+      .cp-import-batch-remove { display:grid; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; background:transparent; color:var(--cp-muted); cursor:pointer; font-size:14px; line-height:1; }
+      .cp-import-batch-remove:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-import-batch-remove:disabled { opacity:.4; cursor:default; }
       .cp-import-actions { display:flex; justify-content:space-between; gap:10px; }
       .cp-import-submit-actions { display:flex; gap:10px; }
       .cp-file-input { display:none!important; }
       .cp-account-close:focus-visible,.cp-account-button:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
+      html.light .cp-account-tabs,html[data-theme="light"] .cp-account-tabs { background:rgba(0,0,0,.055); }
+      html.light .cp-account-tab[data-active="true"],html[data-theme="light"] .cp-account-tab[data-active="true"] { background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.1); }
+      html.light .cp-import-batch-status[data-state="error"],html[data-theme="light"] .cp-import-batch-status[data-state="error"] { color:#b91c1c; }
+      html.light .cp-import-batch-status[data-state="ok"],html[data-theme="light"] .cp-import-batch-status[data-state="ok"] { color:#1d4ed8; }
       html.light .cp-account-row[data-active="true"],html[data-theme="light"] .cp-account-row[data-active="true"] { background:rgba(51,156,255,.07); }
       html.light .cp-import-textarea,html[data-theme="light"] .cp-import-textarea { background:#fff; }
       @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-button{width:100%}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%} }
@@ -580,6 +610,7 @@
   }
 
   function closeModal() {
+    if (state.view === "pool") void window.__codexPlusApi?.unmountSubscription?.();
     state.generation += 1;
     const modal = document.getElementById(ROOT_ID);
     modal?.remove();
@@ -599,8 +630,60 @@
     return `<div class="cp-account-status" data-type="${escapeHtml(state.messageType)}" role="status">${escapeHtml(state.message)}</div>`;
   }
 
+  function syncModalHeader() {
+    if (!state.modal) return;
+    const dialog = state.modal.querySelector(".cp-account-dialog");
+    const subtitle = state.modal.querySelector("[data-cp-subtitle]");
+    const tabs = state.modal.querySelector("[data-cp-account-tabs]");
+    const poolMeta = state.modal.querySelector("[data-cp-pool-meta]");
+    const isPool = state.view === "pool";
+    if (dialog) dialog.dataset.wide = String(isPool);
+    if (subtitle) {
+      subtitle.textContent = state.signedOut
+        ? "当前未登录：选择已保存账户，或导入 auth.json 后切换"
+        : isPool
+          ? "聚合多个 ChatGPT 账户额度池，配置优先池、自动分配与保留规则"
+          : "切换 ChatGPT 账户、设置别名并查看额度状态";
+    }
+    if (tabs) {
+      tabs.hidden = state.signedOut || state.view === "import";
+      tabs.querySelectorAll("[data-cp-account-tab]").forEach((btn) => {
+        const active = btn.dataset.cpAccountTab === state.view;
+        btn.dataset.active = String(active);
+        btn.setAttribute("aria-selected", String(active));
+      });
+    }
+    if (poolMeta) {
+      poolMeta.hidden = !isPool;
+      if (!isPool) {
+        const saveEl = poolMeta.querySelector("[data-cp-pool-save-state]");
+        if (saveEl) { saveEl.textContent = ""; saveEl.dataset.kind = "idle"; }
+      }
+    }
+  }
+
+  function renderPool() {
+    const body = state.modal?.querySelector("[data-cp-body]");
+    if (!body) return;
+    syncModalHeader();
+    const api = window.__codexPlusApi;
+    if (typeof api?.mountSubscription !== "function") {
+      body.innerHTML = `${messageMarkup()}<div class="cp-account-empty">聚合 Codex 管理模块尚未就绪，请稍后重试。</div>`;
+      return;
+    }
+    const saveStateEl = state.modal.querySelector("[data-cp-pool-save-state]");
+    const modelStatusEl = state.modal.querySelector("[data-cp-pool-model-status]");
+    api.mountSubscription(body, {
+      saveStateEl,
+      modelStatusEl,
+      onOpenAccounts: () => switchView("accounts"),
+    });
+  }
+
   function renderBody() {
+    syncModalHeader();
     if (state.view === "import") renderImport();
+    else if (state.view === "pool") renderPool();
     else if (state.view === "usage") renderUsageSummary();
     else renderAccounts();
   }
@@ -1408,29 +1491,83 @@
     renderAccounts();
   }
 
+  function parseAuthJsonObject(raw) {
+    try {
+      const value = JSON.parse(raw);
+      return !!value && typeof value === "object" && !Array.isArray(value);
+    } catch {
+      return false;
+    }
+  }
+
   function renderImport() {
     const body = state.modal?.querySelector("[data-cp-body]");
     if (!body) return;
+    const batch = state.importFiles;
+    const isBatch = batch.length > 0;
+    const validCount = batch.filter((item) => item.valid && item.status !== "ok").length;
+    const invalidCount = batch.length - validCount;
+    const importLabel = state.importing
+      ? "导入中…"
+      : isBatch
+        ? `批量导入 (${validCount})`
+        : "导入";
+    const importDisabled = state.importing || (isBatch && validCount === 0);
+    const contentMarkup = isBatch
+      ? `<div class="cp-import-batch" data-cp-batch-list>
+          <div class="cp-import-batch-head">
+            <span>已选择 ${batch.length} 个文件（${validCount} 个可导入${invalidCount ? `，${invalidCount} 个无效` : ""}）</span>
+            <button type="button" class="cp-import-batch-clear" data-cp-batch-clear ${state.importing ? "disabled" : ""}>清空列表</button>
+          </div>
+          <div class="cp-import-batch-list">${batch.map((item, idx) => {
+            const st = item.status === "ok"
+              ? { state: "ok", text: "已导入" }
+              : item.status === "importing"
+                ? { state: "pending", text: "导入中…" }
+                : !item.valid || item.status === "error"
+                  ? { state: "error", text: item.error || "无效的 JSON 对象" }
+                  : { state: "pending", text: "待导入" };
+            return `<div class="cp-import-batch-row" data-cp-batch-row="${idx}"><span class="cp-import-batch-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span><span class="cp-import-batch-status" data-state="${st.state}">${escapeHtml(st.text)}</span><button type="button" class="cp-import-batch-remove" data-cp-batch-remove="${idx}" aria-label="移出 ${escapeHtml(item.name)}" ${state.importing ? "disabled" : ""}>×</button></div>`;
+          }).join("")}</div>
+        </div>`
+      : `<label class="cp-import-label"><span>auth.json 内容${state.sourceName ? ` · ${escapeHtml(state.sourceName)}` : ""}</span><textarea class="cp-import-textarea" data-cp-auth autocomplete="off" spellcheck="false" placeholder="粘贴完整的 auth.json 内容">${escapeHtml(state.draft)}</textarea></label>`;
     body.innerHTML = `${messageMarkup()}<div class="cp-import">
-      <div class="cp-import-heading"><h3 class="cp-import-title">添加账户</h3><p class="cp-import-description">粘贴或选取完整的 auth.json，确认导入后才会保存。</p></div>
-      <label class="cp-import-label"><span>auth.json 内容${state.sourceName ? ` · ${escapeHtml(state.sourceName)}` : ""}</span><textarea class="cp-import-textarea" data-cp-auth autocomplete="off" spellcheck="false" placeholder="粘贴完整的 auth.json 内容">${escapeHtml(state.draft)}</textarea></label>
-      <input type="file" class="cp-file-input" data-cp-file>
-      <div class="cp-import-actions"><button type="button" class="cp-account-button" data-cp-back ${state.importing ? "disabled" : ""}>返回</button><div class="cp-import-submit-actions"><button type="button" class="cp-account-button" data-cp-choose ${state.importing ? "disabled" : ""}>选取文件</button><button type="button" class="cp-account-button" data-primary="true" data-cp-import ${state.importing ? "disabled" : ""}>${state.importing ? "导入中…" : "导入"}</button></div></div>
+      <div class="cp-import-heading"><h3 class="cp-import-title">添加账户</h3><p class="cp-import-description">粘贴完整的 auth.json，或选取单个 / 多个文件批量导入，确认导入后才会保存。</p></div>
+      ${contentMarkup}
+      <input type="file" multiple class="cp-file-input" data-cp-file>
+      <div class="cp-import-actions"><button type="button" class="cp-account-button" data-cp-back ${state.importing ? "disabled" : ""}>返回</button><div class="cp-import-submit-actions"><button type="button" class="cp-account-button" data-cp-choose ${state.importing ? "disabled" : ""}>选取文件</button><button type="button" class="cp-account-button" data-primary="true" data-cp-import ${importDisabled ? "disabled" : ""}>${escapeHtml(importLabel)}</button></div></div>
     </div>`;
     const textarea = body.querySelector("[data-cp-auth]");
-    textarea.addEventListener("input", () => { state.draft = textarea.value; });
+    textarea?.addEventListener("input", () => { state.draft = textarea.value; });
     const input = body.querySelector("[data-cp-file]");
     body.querySelector("[data-cp-back]").addEventListener("click", () => switchView("accounts"));
     body.querySelector("[data-cp-choose]").addEventListener("click", () => input.click());
+    body.querySelector("[data-cp-batch-clear]")?.addEventListener("click", () => {
+      state.importFiles = [];
+      setMessage("");
+      renderImport();
+    });
+    body.querySelectorAll("[data-cp-batch-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.cpBatchRemove);
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.importFiles.length) {
+          state.importFiles.splice(idx, 1);
+          if (!state.importFiles.length) setMessage("");
+          renderImport();
+        }
+      });
+    });
     input.addEventListener("change", () => {
-      const file = input.files?.[0];
+      const files = Array.from(input.files || []);
       input.value = "";
-      if (file) void readFile(file);
+      if (files.length === 1) void readFile(files[0]);
+      else if (files.length > 1) void readFiles(files);
     });
     body.querySelector("[data-cp-import]").addEventListener("click", () => void importAuth());
   }
 
   async function readFile(file) {
+    state.importFiles = [];
     try {
       state.draft = await file.text();
       state.sourceName = file.name || "auth.json";
@@ -1442,13 +1579,39 @@
     state.modal?.querySelector("[data-cp-auth]")?.focus();
   }
 
+  async function readFiles(files) {
+    state.draft = "";
+    state.sourceName = "";
+    const entries = await Promise.all(files.map(async (file, idx) => {
+      const name = file?.name || `auth-${idx + 1}.json`;
+      try {
+        const content = await file.text();
+        const valid = parseAuthJsonObject(content);
+        return { name, content, valid, error: valid ? "" : "不是有效的 JSON 对象", status: "pending" };
+      } catch (error) {
+        return { name, content: "", valid: false, error: error?.message || "无法读取文件", status: "error" };
+      }
+    }));
+    state.importFiles = entries;
+    const validCount = entries.filter((item) => item.valid).length;
+    setMessage(
+      validCount
+        ? `已读取 ${entries.length} 个文件（${validCount} 个可导入），点击“批量导入”后才会保存。`
+        : `已读取 ${entries.length} 个文件，但没有有效的 auth.json 对象。`,
+      validCount ? "success" : "error",
+    );
+    renderImport();
+  }
+
   async function importAuth() {
+    if (state.importing) return;
+    if (state.importFiles.length > 0) {
+      await importBatchFiles();
+      return;
+    }
     const textarea = state.modal?.querySelector("[data-cp-auth]");
     if (textarea) state.draft = textarea.value;
-    try {
-      const value = JSON.parse(state.draft);
-      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    } catch {
+    if (!parseAuthJsonObject(state.draft)) {
       setMessage("请输入有效的 auth.json JSON 对象。", "error");
       renderImport();
       state.modal?.querySelector("[data-cp-auth]")?.focus();
@@ -1472,11 +1635,71 @@
     }
   }
 
+  async function importBatchFiles() {
+    const queue = state.importFiles;
+    const validTargets = queue.filter((item) => item.valid && item.status !== "ok");
+    if (!validTargets.length) {
+      setMessage("没有可导入的有效 auth.json 文件。", "error");
+      renderImport();
+      return;
+    }
+    state.importing = true;
+    setMessage("");
+    renderImport();
+    let succeeded = 0;
+    const remaining = [];
+    for (const item of queue) {
+      if (!item.valid) {
+        remaining.push(item);
+        continue;
+      }
+      if (item.status === "ok") continue;
+      item.status = "importing";
+      renderImport();
+      try {
+        await invoke("/accounts/import", { authContents: item.content });
+        item.status = "ok";
+        item.error = "";
+        succeeded += 1;
+      } catch (error) {
+        item.status = "error";
+        item.error = error?.message || String(error);
+        remaining.push(item);
+      }
+    }
+    state.importing = false;
+    state.importFiles = remaining;
+    if (!remaining.length) {
+      state.view = "accounts";
+      setMessage(
+        state.signedOut
+          ? `已批量导入 ${succeeded} 个账户，点击“切换”即可使用。`
+          : `已批量导入 ${succeeded} 个账户。`,
+        "success",
+      );
+      await loadAccounts();
+    } else {
+      setMessage(
+        succeeded
+          ? `已导入 ${succeeded} 个账户，${remaining.length} 个失败（见下方列表）。`
+          : `批量导入失败（${remaining.length} 个文件未导入），请检查下方列表。`,
+        "error",
+      );
+      renderImport();
+    }
+  }
+
   function switchView(view) {
-    state.view = view === "import" ? "import" : "accounts";
+    const next = view === "import" ? "import" : view === "pool" && !state.signedOut ? "pool" : "accounts";
+    const prev = state.view;
+    if (prev === next && next !== "accounts") return;
+    if (prev === "pool") void window.__codexPlusApi?.unmountSubscription?.();
+    if (next !== "import") state.importFiles = [];
+    state.view = next;
     setMessage("");
     renderBody();
-    if (state.view === "import") state.modal?.querySelector("[data-cp-auth]")?.focus();
+    if (next === "import") state.modal?.querySelector("[data-cp-auth]")?.focus();
+    else if (next === "accounts" && prev !== "accounts") void loadAccounts();
   }
 
   function focusable(root) {
@@ -1489,7 +1712,7 @@
     installStyle();
     state.opener = opener instanceof HTMLElement ? opener : document.activeElement;
     state.signedOut = options?.signedOut === true;
-    state.view = "accounts";
+    state.view = options?.tab === "pool" && !state.signedOut ? "pool" : "accounts";
     state.accounts = [];
     state.loading = false;
     state.switching = "";
@@ -1500,14 +1723,34 @@
     state.webLoginStarting = false;
     state.message = "";
     state.messageType = "";
+    state.importFiles = [];
     state.importing = false;
     const overlay = document.createElement("div");
     overlay.id = ROOT_ID;
     overlay.className = "cp-account-overlay";
     overlay.innerHTML = `<section class="cp-account-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-account-title">
-      <header class="cp-account-header"><div><h2 class="cp-account-title" id="cp-account-title">账户管理</h2><p class="cp-account-subtitle">${state.signedOut ? "当前未登录：选择已保存账户，或导入 auth.json 后切换" : "切换 ChatGPT 账户并查看额度状态"}</p></div><button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button></header>
+      <header class="cp-account-header">
+        <div class="cp-account-header-main">
+          <div class="cp-account-title-row">
+            <h2 class="cp-account-title" id="cp-account-title">账户管理</h2>
+            <div class="cp-account-tabs" role="tablist" aria-label="账户管理视图" data-cp-account-tabs ${state.signedOut ? "hidden" : ""}>
+              <button type="button" class="cp-account-tab" role="tab" data-cp-account-tab="accounts" data-active="${state.view === "accounts"}" aria-selected="${state.view === "accounts"}">账户列表</button>
+              <button type="button" class="cp-account-tab" role="tab" data-cp-account-tab="pool" data-active="${state.view === "pool"}" aria-selected="${state.view === "pool"}">聚合 Codex</button>
+            </div>
+          </div>
+          <p class="cp-account-subtitle" data-cp-subtitle></p>
+          <div class="cp-account-pool-meta" data-cp-pool-meta hidden>
+            <div class="cp-api-save-state" data-cp-pool-save-state role="status" aria-live="polite"></div>
+            <div class="cp-api-save-state" data-cp-pool-model-status role="status"></div>
+          </div>
+        </div>
+        <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
+      </header>
       <div class="cp-account-body" data-cp-body aria-live="polite"></div>
     </section>`;
+    overlay.querySelectorAll("[data-cp-account-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.cpAccountTab));
+    });
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay || event.target.closest(".cp-account-close")) {
         closeModal();
@@ -1530,7 +1773,7 @@
     document.body.appendChild(overlay);
     state.modal = overlay;
     renderBody();
-    void loadAccounts();
+    if (state.view === "accounts") void loadAccounts();
   }
 
   function destroy() {
