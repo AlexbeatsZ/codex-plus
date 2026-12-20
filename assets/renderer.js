@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 22;
+  const VERSION = 23;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -70,8 +70,13 @@
     poolModels: [],
     poolBusy: false,
     poolAdvancedOpen: false,
+    expandedAccounts: new Set(),
     expandedPolicies: new Set(),
     tempDraftAccounts: new Set(),
+    openMenuId: "",
+    editingGroupId: "",
+    groupNameDraft: "",
+    dragPayload: null,
     poolSaveState: { kind: "idle", text: "" },
     poolGeneration: 0,
   };
@@ -120,14 +125,15 @@
       .codex-plus-signed-out-account { display:inline-flex!important; align-items:center!important; justify-content:center!important; gap:8px!important; white-space:nowrap!important; }
       .codex-plus-signed-out-account svg { flex:0 0 auto; width:16px; height:16px; opacity:.72; }
       .cp-account-overlay { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.56); }
-      .cp-account-dialog { --cp-bg:#1f1f20; --cp-surface:#242425; --cp-surface-hover:#2a2a2c; --cp-border:#38383a; --cp-divider:#303032; --cp-text:#f0f0f1; --cp-muted:#9c9ca3; --cp-button:#29292b; --cp-accent:#339cff; --cp-accent-hover:#2d8fe8; width:min(680px,calc(100vw - 28px)); max-height:min(720px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-text); background:var(--cp-bg); box-shadow:0 24px 64px rgba(0,0,0,.48); color-scheme:dark; font-family:inherit; }
+      .cp-account-dialog { --cp-bg:#1f1f20; --cp-surface:#242425; --cp-surface-hover:#2b2b2d; --cp-border:#38383a; --cp-divider:#2f2f31; --cp-text:#f0f0f1; --cp-muted:#9c9ca3; --cp-faint:#6d6d74; --cp-button:#29292b; --cp-accent:#339cff; --cp-accent-hover:#2d8fe8; width:min(680px,calc(100vw - 28px)); max-height:min(760px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-text); background:var(--cp-bg); box-shadow:0 24px 64px rgba(0,0,0,.48); color-scheme:dark; font-family:inherit; }
       .cp-account-dialog[data-wide="true"] { width:min(740px,calc(100vw - 28px)); }
-      .cp-account-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; padding:20px 20px 12px; }
+      .cp-account-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:16px 18px 10px; }
       .cp-account-header-main { min-width:0; flex:1 1 auto; }
-      .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
-      .cp-account-title { margin:0; font-size:17px; line-height:24px; font-weight:600; letter-spacing:-.01em; }
-      .cp-account-subtitle { margin:2px 0 0; color:var(--cp-muted); font-size:12px; line-height:18px; }
-      .cp-account-pool-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+      .cp-account-header-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
+      .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
+      .cp-account-title { margin:0; font-size:16.5px; line-height:24px; font-weight:600; letter-spacing:-.01em; }
+      .cp-account-subtitle { margin:2px 0 0; color:var(--cp-muted); font-size:12px; line-height:17px; }
+      .cp-account-pool-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
       .cp-account-pool-meta:empty { display:none; }
       .cp-pool-save-state { display:inline-flex; align-items:center; gap:5px; color:var(--cp-muted); font-size:11.5px; line-height:18px; }
       .cp-pool-save-state:empty { display:none; }
@@ -136,63 +142,117 @@
       .cp-account-dialog input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:15px; height:15px; margin:0; padding:0; accent-color:var(--cp-accent); cursor:pointer; }
       .cp-account-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       .cp-account-dialog input[type="checkbox"]:disabled { opacity:.45; cursor:not-allowed; }
-      .cp-pool-bar { display:grid; gap:8px; margin-bottom:12px; padding:11px 14px; border:1px solid var(--cp-border); border-left:3px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); }
+      .cp-icon-btn { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; font:inherit; font-size:15px; transition:background-color .12s ease,color .12s ease; }
+      .cp-icon-btn:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-icon-btn:disabled { opacity:.38; cursor:default; }
+      .cp-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
+      .cp-pool-bar { display:grid; gap:8px; margin-bottom:12px; padding:10px 13px; border:1px solid var(--cp-border); border-left:3px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); }
       .cp-pool-bar[data-enabled="true"] { border-left-color:var(--cp-accent); }
       .cp-pool-bar-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
+      .cp-pool-bar-left { display:flex; align-items:center; gap:10px; min-width:0; flex:1 1 260px; }
+      .cp-pool-bar-text { min-width:0; flex:1 1 auto; }
       .cp-pool-bar-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
       .cp-pool-check { display:inline-flex; align-items:center; gap:7px; color:var(--cp-text); font-size:12.5px; cursor:pointer; user-select:none; }
       .cp-pool-master { font-weight:600; font-size:13px; }
-      .cp-pool-next { color:var(--cp-muted); font-size:12px; line-height:1.5; }
+      .cp-pool-next { color:var(--cp-muted); font-size:12px; line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .cp-pool-next strong { color:var(--cp-text); font-weight:600; }
       .cp-pool-advanced { display:grid; gap:8px; margin-top:2px; padding-top:10px; border-top:1px solid var(--cp-divider); }
       .cp-pool-note { margin:0; color:var(--cp-muted); font-size:11.5px; line-height:1.5; }
       .cp-pool-models-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px; color:var(--cp-muted); font-size:12px; }
-      .cp-pool-models { max-height:200px; overflow:auto; border:1px solid var(--cp-border); border-radius:8px; background:var(--cp-bg); }
+      .cp-pool-models { max-height:190px; overflow:auto; border:1px solid var(--cp-border); border-radius:8px; background:var(--cp-bg); }
       .cp-pool-model { display:grid; grid-template-columns:auto minmax(110px,1fr) minmax(120px,1fr); align-items:center; gap:8px; padding:6px 9px; border-bottom:1px solid var(--cp-divider); }
       .cp-pool-model:last-child { border-bottom:0; }
       .cp-pool-model-id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font:11px ui-monospace,SFMono-Regular,Consolas,monospace; }
-      .cp-pool-input { box-sizing:border-box; min-height:28px; border:1px solid var(--cp-border); border-radius:7px; padding:4px 8px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:12px; }
-      .cp-pool-input:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
-      .cp-pool-group { margin-bottom:12px; }
-      .cp-pool-group:last-of-type { margin-bottom:0; }
-      .cp-pool-group-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin:0 2px 6px; font-size:12px; }
-      .cp-pool-group-title { font-weight:600; color:var(--cp-text); }
-      .cp-pool-group-count { margin-left:4px; color:var(--cp-muted); font-weight:400; }
-      .cp-pool-group-hint { color:var(--cp-muted); font-size:11.5px; }
+      .cp-pool-input,.cp-pool-select { box-sizing:border-box; min-height:27px; border:1px solid var(--cp-border); border-radius:7px; padding:3px 7px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:12px; }
+      .cp-pool-select { color-scheme:dark; }
+      .cp-pool-select option { color:var(--cp-text); background:var(--cp-bg); }
+      .cp-pool-input:focus,.cp-pool-select:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
       .cp-btn-compact { min-width:0; height:26px; padding:0 9px; font-size:11.5px; border-radius:7px; }
-      .cp-btn-icon { min-width:28px; height:28px; padding:0 6px; font-size:12px; }
-      .cp-pool-rank { color:var(--cp-muted); font-size:12.5px; font-weight:600; font-variant-numeric:tabular-nums; }
-      .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:1px 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); }
-      .cp-pool-badge[data-kind="auto"] { color:#8cc9ff; background:rgba(51,156,255,.13); }
-      .cp-pool-badge[data-kind="priority"] { color:#7dd3fc; background:rgba(56,189,248,.16); }
-      .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.16); }
+      .cp-btn-icon { min-width:24px; height:24px; padding:0 5px; font-size:11.5px; border-radius:6px; }
+      /* Schedule & Group Cards */
+      .cp-sched-section-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin:12px 2px 6px; font-size:11.5px; color:var(--cp-muted); }
+      .cp-sched-section-head:first-child { margin-top:2px; }
+      .cp-sched-section-title { font-weight:600; font-size:12px; color:var(--cp-text); }
+      .cp-sched-section-count { margin-left:5px; font-weight:400; color:var(--cp-muted); }
+      .cp-sched-stack { display:grid; gap:8px; }
+      .cp-sched-slot { border:1px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); transition:border-color .12s ease,box-shadow .12s ease; }
+      .cp-sched-slot[data-drag-over="true"] { border-color:var(--cp-accent); box-shadow:0 0 0 2px rgba(51,156,255,.18); }
+      .cp-group-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-bottom:1px solid var(--cp-divider); background:rgba(255,255,255,.02); border-radius:10px 10px 0 0; }
+      .cp-group-head-left { display:flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
+      .cp-group-head-right { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
+      .cp-group-title { font-size:12.5px; font-weight:600; color:var(--cp-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-group-hint { color:var(--cp-muted); font-size:11px; white-space:nowrap; }
+      .cp-group-empty { padding:12px 14px; color:var(--cp-faint); font-size:12px; text-align:center; }
+      .cp-grip { cursor:grab; color:var(--cp-faint); font-size:12px; line-height:1; padding:2px; user-select:none; }
+      .cp-grip:active { cursor:grabbing; }
+      .cp-slot-num { display:inline-grid; place-items:center; min-width:18px; height:18px; border-radius:5px; padding:0 4px; background:rgba(255,255,255,.07); color:var(--cp-muted); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; flex:0 0 auto; }
+      /* Compact Single-Line Account Row & Two-Column Expanded Detail */
+      .cp-acc-row { border-bottom:1px solid var(--cp-divider); position:relative; }
+      .cp-acc-row:last-child { border-bottom:0; }
+      .cp-acc-row[data-active="true"] > .cp-acc-line { box-shadow:inset 2px 0 0 var(--cp-accent); }
+      .cp-acc-line { display:grid; grid-template-columns:auto minmax(0,1fr) 144px auto; align-items:center; gap:10px; padding:9px 11px; cursor:pointer; transition:background-color .1s ease; }
+      .cp-acc-line:hover { background:var(--cp-surface-hover); }
+      .cp-acc-lead { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
+      .cp-acc-chev { width:14px; text-align:center; color:var(--cp-faint); font-size:10px; transition:transform .14s ease,color .14s ease; }
+      .cp-acc-row[data-open="true"] .cp-acc-chev { transform:rotate(90deg); color:var(--cp-text); }
+      .cp-acc-meters { display:grid; gap:4px; font-variant-numeric:tabular-nums; }
+      .cp-acc-meter { display:grid; grid-template-columns:20px 1fr 30px; align-items:center; gap:5px; font-size:11px; color:var(--cp-muted); line-height:1.1; }
+      .cp-acc-meter-val { text-align:right; color:var(--cp-text); }
+      .cp-acc-meter-val[data-tone="warn"] { color:#eab308; }
+      .cp-acc-meter-val[data-tone="danger"] { color:#f87171; }
+      .cp-acc-meter-val[data-tone="muted"] { color:var(--cp-faint); }
+      .cp-acc-meter-bar { height:4px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; }
+      .cp-acc-meter-fill { display:block; height:100%; border-radius:inherit; background:rgba(255,255,255,.76); }
+      .cp-acc-meter-fill[data-tone="warn"] { background:#eab308; }
+      .cp-acc-meter-fill[data-tone="danger"] { background:#f87171; }
+      .cp-acc-meter-status { font-size:11px; color:var(--cp-muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-acc-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
+      .cp-acc-btn-ghost { border-color:transparent!important; background:transparent!important; color:var(--cp-muted)!important; cursor:default!important; }
+      .cp-more-wrap { position:relative; }
+      .cp-more-menu { position:absolute; right:0; top:30px; z-index:20; min-width:154px; padding:4px; border:1px solid var(--cp-border); border-radius:9px; background:#28282b; box-shadow:0 12px 30px rgba(0,0,0,.48); }
+      .cp-more-menu button { display:block; width:100%; text-align:left; border:0; border-radius:6px; padding:6px 10px; background:transparent; color:var(--cp-text); font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+      .cp-more-menu button:hover:not(:disabled) { background:rgba(255,255,255,.08); }
+      .cp-more-menu button:disabled { opacity:.38; cursor:not-allowed; }
+      .cp-more-menu button[data-danger="true"] { color:#fca5a5; }
+      .cp-more-menu hr { border:0; border-top:1px solid var(--cp-divider); margin:4px 2px; }
+      .cp-acc-detail { padding:4px 12px 13px 34px; background:rgba(0,0,0,.08); border-top:1px solid var(--cp-divider); }
+      .cp-acc-detail-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px; }
+      .cp-detail-card { border:1px solid var(--cp-divider); border-radius:9px; padding:10px 11px; background:var(--cp-bg); display:grid; gap:7px; align-content:start; min-width:0; }
+      .cp-detail-card-title { margin:0; font-size:11.5px; font-weight:600; color:var(--cp-muted); }
+      .cp-seg { display:inline-grid; grid-template-columns:repeat(3,1fr); gap:2px; padding:2px; border-radius:8px; background:rgba(255,255,255,.06); width:100%; }
+      .cp-seg button { height:26px; border:0; border-radius:6px; padding:0 8px; background:transparent; color:var(--cp-muted); font:inherit; font-size:12px; font-weight:500; cursor:pointer; transition:background-color .12s ease,color .12s ease; }
+      .cp-seg button:hover:not(:disabled) { color:var(--cp-text); }
+      .cp-seg button[data-active="true"] { background:rgba(255,255,255,.14); color:var(--cp-text); }
+      .cp-seg button:disabled { opacity:.45; cursor:not-allowed; }
+      .cp-pool-row-inline { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--cp-text); }
+      .cp-pool-row-inline select { flex:1 1 auto; min-width:0; }
+      .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:0 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); flex:0 0 auto; }
+      .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.15); }
       .cp-pool-routing { color:var(--cp-muted); }
-      .cp-pool-health-list { display:flex; flex-wrap:wrap; gap:3px 10px; margin-top:3px; }
+      .cp-pool-health-list { display:grid; gap:3px; }
       .cp-pool-health { font-size:11px; line-height:1.45; color:var(--cp-muted); }
       .cp-pool-health[data-kind="temporary"] { color:#8cc9ff; }
       .cp-pool-health[data-kind="temporary_completed"] { color:#fcd34d; }
       .cp-pool-health[data-kind="error"] { color:#fca5a5; }
-      .cp-pool-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
-      .cp-pool-chip { height:24px; border:1px solid var(--cp-border); border-radius:6px; padding:0 8px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:11px; font-weight:500; cursor:pointer; transition:background-color .12s ease,color .12s ease,border-color .12s ease; }
-      .cp-pool-chip:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
-      .cp-pool-chip[data-active="true"] { border-color:rgba(51,156,255,.45); color:#8cc9ff; background:rgba(51,156,255,.12); }
-      .cp-pool-chip:disabled { opacity:.45; cursor:not-allowed; }
-      .cp-pool-policy { margin-top:5px; }
-      .cp-pool-policy summary { color:var(--cp-muted); font-size:11px; line-height:22px; cursor:pointer; user-select:none; }
+      .cp-pool-policy { margin-top:2px; }
+      .cp-pool-policy summary { color:var(--cp-muted); font-size:11.5px; line-height:22px; cursor:pointer; user-select:none; }
       .cp-pool-policy summary:hover { color:var(--cp-text); }
       .cp-pool-policy summary:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; border-radius:4px; }
-      .cp-pool-temp { display:flex; flex-wrap:wrap; align-items:center; gap:7px 14px; margin-top:5px; padding:8px 10px; border-radius:8px; border:1px solid rgba(51,156,255,.26); background:rgba(51,156,255,.05); }
-      .cp-pool-temp-row { flex:0 0 100%; display:flex; flex-wrap:wrap; align-items:center; gap:7px 14px; }
-      .cp-pool-temp label,.cp-pool-reserve label { display:inline-flex; align-items:center; gap:5px; color:var(--cp-text); font-size:11.5px; }
-      .cp-pool-temp input,.cp-pool-reserve input { width:72px; }
+      .cp-pool-temp-box { display:grid; gap:7px; padding:8px 9px; border-radius:8px; border:1px solid rgba(51,156,255,.26); background:rgba(51,156,255,.05); }
+      .cp-pool-cond-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 8px; }
+      .cp-pool-cond-grid label,.cp-pool-reserve label { display:flex; align-items:center; justify-content:space-between; gap:5px; color:var(--cp-muted); font-size:11px; white-space:nowrap; }
+      .cp-pool-cond-grid input,.cp-pool-reserve input { width:58px; min-height:25px; padding:2px 6px; font-size:11.5px; }
       .cp-pool-presets { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
-      .cp-pool-preset { height:24px; border:1px solid var(--cp-border); border-radius:999px; padding:0 9px; background:var(--cp-button); color:var(--cp-text); font:inherit; font-size:11px; cursor:pointer; }
+      .cp-pool-preset { height:23px; border:1px solid var(--cp-border); border-radius:999px; padding:0 8px; background:var(--cp-button); color:var(--cp-text); font:inherit; font-size:11px; cursor:pointer; }
       .cp-pool-preset:hover:not(:disabled) { background:var(--cp-surface-hover); }
-      .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.2); color:#fff; }
+      .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.22); color:#fff; }
       .cp-pool-preset:disabled { opacity:.45; cursor:not-allowed; }
-      .cp-pool-temp-hint { flex:0 0 100%; color:#8cc9ff; font-size:11px; line-height:1.45; }
-      .cp-pool-reserve { display:flex; flex-wrap:wrap; gap:7px 14px; padding-top:5px; }
-      .cp-pool-reserve label { color:var(--cp-muted); }
+      .cp-pool-temp-hint { color:#8cc9ff; font-size:11px; line-height:1.45; }
+      .cp-pool-reserve { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; padding-top:5px; }
+      .cp-account-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 18px; border-top:1px solid var(--cp-divider); background:var(--cp-bg); flex:0 0 auto; }
+      .cp-account-footer[hidden] { display:none!important; }
+      .cp-account-footer-hint { color:var(--cp-muted); font-size:11.5px; }
+      .cp-account-footer-actions { display:flex; gap:8px; }
       .cp-account-close { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; }
       .cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-account-close svg { width:16px; height:16px; }
@@ -214,9 +274,9 @@
       .cp-account-row[data-has-pool="true"] .cp-account-row-sub { padding-left:22px; }
       .cp-account-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; }
       .cp-account-inline-real { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font-size:12.5px; font-weight:400; }
-      .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.55; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
-      .cp-account-row:hover .cp-account-pencil,.cp-account-pencil:hover,.cp-account-pencil:focus-visible { opacity:1; }
-      .cp-account-pencil:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.45; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
+      .cp-account-row:hover .cp-account-pencil,.cp-acc-line:hover .cp-account-pencil,.cp-group-head:hover .cp-account-pencil,.cp-account-pencil:hover,.cp-account-pencil:focus-visible { opacity:1; }
+      .cp-account-pencil:hover { color:var(--cp-text); background:rgba(255,255,255,.08); }
       .cp-account-rename { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
       .cp-account-rename-input { min-width:0; width:min(220px,45vw); height:28px; border:1px solid var(--cp-accent); border-radius:7px; padding:0 8px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:13px; outline:0; }
       .cp-account-rename-actions { display:flex; gap:5px; }
@@ -337,13 +397,24 @@
       .cp-import-submit-actions { display:flex; gap:10px; }
       .cp-file-input { display:none!important; }
       .cp-account-close:focus-visible,.cp-account-button:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
-      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
+      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-faint:#8e8e93; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
+      html.light .cp-pool-select,html[data-theme="light"] .cp-pool-select { color-scheme:light; }
+      html.light .cp-more-menu,html[data-theme="light"] .cp-more-menu { background:#fff; box-shadow:0 12px 30px rgba(0,0,0,.16); }
+      html.light .cp-more-menu button:hover:not(:disabled),html[data-theme="light"] .cp-more-menu button:hover:not(:disabled) { background:rgba(0,0,0,.05); }
+      html.light .cp-more-menu button[data-danger="true"],html[data-theme="light"] .cp-more-menu button[data-danger="true"] { color:#b91c1c; }
+      html.light .cp-seg,html[data-theme="light"] .cp-seg { background:rgba(0,0,0,.055); }
+      html.light .cp-seg button[data-active="true"],html[data-theme="light"] .cp-seg button[data-active="true"] { background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.1); }
+      html.light .cp-acc-detail,html[data-theme="light"] .cp-acc-detail { background:rgba(0,0,0,.02); }
+      html.light .cp-acc-meter-bar,html[data-theme="light"] .cp-acc-meter-bar { background:rgba(0,0,0,.09); }
+      html.light .cp-acc-meter-fill,html[data-theme="light"] .cp-acc-meter-fill { background:rgba(28,28,30,.72); }
+      html.light .cp-acc-meter-val[data-tone="warn"],html[data-theme="light"] .cp-acc-meter-val[data-tone="warn"] { color:#ca8a04; }
+      html.light .cp-acc-meter-val[data-tone="danger"],html[data-theme="light"] .cp-acc-meter-val[data-tone="danger"] { color:#dc2626; }
+      html.light .cp-acc-meter-fill[data-tone="warn"],html[data-theme="light"] .cp-acc-meter-fill[data-tone="warn"] { background:#ca8a04; }
+      html.light .cp-acc-meter-fill[data-tone="danger"],html[data-theme="light"] .cp-acc-meter-fill[data-tone="danger"] { background:#dc2626; }
+      html.light .cp-slot-num,html[data-theme="light"] .cp-slot-num { background:rgba(0,0,0,.06); }
       html.light .cp-pool-save-state[data-kind="error"],html[data-theme="light"] .cp-pool-save-state[data-kind="error"] { color:#b91c1c; }
       html.light .cp-pool-badge,html[data-theme="light"] .cp-pool-badge { background:rgba(0,0,0,.06); }
-      html.light .cp-pool-badge[data-kind="auto"],html[data-theme="light"] .cp-pool-badge[data-kind="auto"] { color:#1d4ed8; background:rgba(59,130,246,.12); }
-      html.light .cp-pool-badge[data-kind="priority"],html[data-theme="light"] .cp-pool-badge[data-kind="priority"] { color:#0369a1; background:rgba(14,165,233,.14); }
       html.light .cp-pool-badge[data-kind="temporary"],html[data-theme="light"] .cp-pool-badge[data-kind="temporary"] { color:#b45309; background:rgba(245,158,11,.16); }
-      html.light .cp-pool-chip[data-active="true"],html[data-theme="light"] .cp-pool-chip[data-active="true"] { color:#1d4ed8; background:rgba(59,130,246,.1); border-color:rgba(59,130,246,.35); }
       html.light .cp-pool-preset[data-active="true"],html[data-theme="light"] .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.15); color:#1d4ed8; }
       html.light .cp-pool-health[data-kind="temporary"],html[data-theme="light"] .cp-pool-health[data-kind="temporary"],html.light .cp-pool-temp-hint,html[data-theme="light"] .cp-pool-temp-hint { color:#1d4ed8; }
       html.light .cp-pool-health[data-kind="temporary_completed"],html[data-theme="light"] .cp-pool-health[data-kind="temporary_completed"] { color:#b45309; }
@@ -352,7 +423,7 @@
       html.light .cp-import-batch-status[data-state="ok"],html[data-theme="light"] .cp-import-batch-status[data-state="ok"] { color:#1d4ed8; }
       html.light .cp-account-row[data-active="true"],html[data-theme="light"] .cp-account-row[data-active="true"] { background:rgba(51,156,255,.07); }
       html.light .cp-import-textarea,html[data-theme="light"] .cp-import-textarea { background:#fff; }
-      @media (max-width:560px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-account-row[data-has-pool="true"] .cp-account-row-sub{padding-left:0}.cp-account-button{width:100%}.cp-account-row-actions .cp-btn-icon{width:auto}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions{flex-direction:column}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%}.cp-pool-model{grid-template-columns:auto 1fr}.cp-pool-model-id{grid-column:2} }
+      @media (max-width:600px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-acc-line{grid-template-columns:auto minmax(0,1fr) auto}.cp-acc-meters{grid-column:2/4;margin-top:4px}.cp-acc-detail{padding-left:12px}.cp-acc-detail-grid,.cp-pool-cond-grid,.cp-pool-reserve{grid-template-columns:1fr}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions,.cp-account-footer{flex-direction:column;align-items:stretch}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%}.cp-pool-model{grid-template-columns:auto 1fr}.cp-pool-model-id{grid-column:2} }
     `;
     document.head.appendChild(style);
   }
@@ -766,6 +837,8 @@
     const dialog = state.modal.querySelector(".cp-account-dialog");
     const subtitle = state.modal.querySelector("[data-cp-subtitle]");
     const saveEl = state.modal.querySelector("[data-cp-pool-save-state]");
+    const refreshBtn = state.modal.querySelector("[data-pool-refresh-all]");
+    const footer = state.modal.querySelector("[data-cp-footer]");
     const hasPool = !state.signedOut && state.pool != null && state.view === "accounts";
     if (dialog) dialog.dataset.wide = String(hasPool);
     if (subtitle) {
@@ -774,7 +847,7 @@
         : state.view === "import"
           ? "粘贴 auth.json 或一次选取多个文件批量导入"
           : hasPool
-            ? "切换账户、设置别名、管理额度重置卡与聚合 Codex 额度池"
+            ? "点击账户行展开详情 · 顺序表内按顺位调度，自动小组内按周评分分配"
             : "切换 ChatGPT 账户、设置别名并查看额度状态";
     }
     if (saveEl) {
@@ -784,6 +857,24 @@
       } else {
         saveEl.dataset.kind = state.poolSaveState.kind;
         saveEl.textContent = state.poolSaveState.text;
+      }
+    }
+    if (refreshBtn) {
+      refreshBtn.hidden = !hasPool;
+      const loading = poolAnyUsageLoading();
+      refreshBtn.disabled = state.poolBusy || loading || !state.accounts.length;
+      refreshBtn.dataset.spinning = String(loading);
+    }
+    if (footer) {
+      footer.hidden = !hasPool;
+      if (!hasPool) {
+        if (footer.innerHTML) footer.innerHTML = "";
+      } else {
+        const busy = state.switching || state.deleting || state.webLoginStarting;
+        const joined = (state.pool?.accountOrder || []).length;
+        footer.innerHTML = `<span class="cp-account-footer-hint" data-cp-footer-hint>参与聚合 ${joined} / 共 ${state.accounts.length} 个账户</span><div class="cp-account-footer-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button></div>`;
+        footer.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
+        footer.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
       }
     }
     updatePoolModelStatus();
@@ -1116,7 +1207,8 @@
   }
 
   function hasTemporaryCondition(temp) {
-    return temp?.weeklyRemainingPercent != null
+    return temp?.shortRemainingPercent != null
+      || temp?.weeklyRemainingPercent != null
       || temp?.shortTermPercent != null
       || temp?.longTermPercent != null
       || temp?.durationMinutes != null
@@ -1129,21 +1221,230 @@
       && Object.prototype.hasOwnProperty.call(config?.accountTemporary || {}, id);
   }
 
+  function syncLegacyFromSlots(config) {
+    const order = [];
+    const priority = [];
+    const seen = new Set();
+    for (const slot of config.poolSlots || []) {
+      if (slot.kind === "account" && slot.recordId) {
+        const id = String(slot.recordId);
+        if (!seen.has(id)) {
+          seen.add(id);
+          order.push(id);
+          priority.push(id);
+        }
+      } else if (slot.kind === "group") {
+        const nextMembers = [];
+        for (const m of slot.members || []) {
+          const id = String(m);
+          if (!seen.has(id)) {
+            seen.add(id);
+            nextMembers.push(id);
+            order.push(id);
+          }
+        }
+        slot.members = nextMembers;
+      }
+    }
+    config.accountOrder = order;
+    config.accountPriority = priority;
+  }
+
   function normalizePoolConfig(config, accounts = []) {
     const validIds = new Set((accounts || []).map((account) => String(account.recordId)));
     const filterMap = (map) => Object.fromEntries(Object.entries(map || {}).filter(([id]) => validIds.has(id)));
-    return {
+    const rawOrder = Array.isArray(config?.accountOrder) ? config.accountOrder.map(String).filter((id) => validIds.has(id)) : [];
+    const rawPriority = Array.isArray(config?.accountPriority) ? config.accountPriority.map(String).filter((id) => rawOrder.includes(id)) : [];
+    const slots = [];
+    const seenAccounts = new Set();
+    const seenGroups = new Set();
+    if (Array.isArray(config?.poolSlots) && config.poolSlots.length > 0) {
+      for (const raw of config.poolSlots) {
+        if (raw?.kind === "account") {
+          const id = String(raw.recordId || "");
+          if (validIds.has(id) && !seenAccounts.has(id)) {
+            seenAccounts.add(id);
+            slots.push({ kind: "account", recordId: id });
+          }
+        } else if (raw?.kind === "group") {
+          const gid = String(raw.id || "").trim();
+          const name = String(raw.name || "").trim() || "自动分配组";
+          if (!gid || seenGroups.has(gid)) continue;
+          seenGroups.add(gid);
+          const members = [];
+          for (const m of Array.isArray(raw.members) ? raw.members : []) {
+            const id = String(m);
+            if (validIds.has(id) && !seenAccounts.has(id)) {
+              seenAccounts.add(id);
+              members.push(id);
+            }
+          }
+          slots.push({ kind: "group", id: gid, name, members });
+        }
+      }
+    } else {
+      for (const id of rawPriority) {
+        if (!seenAccounts.has(id)) {
+          seenAccounts.add(id);
+          slots.push({ kind: "account", recordId: id });
+        }
+      }
+      const autoMembers = rawOrder.filter((id) => !seenAccounts.has(id));
+      if (autoMembers.length > 0) {
+        autoMembers.forEach((id) => seenAccounts.add(id));
+        slots.push({ kind: "group", id: "auto", name: "自动分配组", members: autoMembers });
+      }
+    }
+    const accountTemporary = filterMap(config?.accountTemporary);
+    const accountPriorityExit = filterMap(config?.accountPriorityExit);
+    // Seamlessly surface legacy priority-exit rules inside the unified temporary switch.
+    for (const [id, exit] of Object.entries(accountPriorityExit)) {
+      if (!accountTemporary[id] && hasTemporaryCondition(exit)) {
+        accountTemporary[id] = { ...cloneJson(exit), fallback: { kind: "auto" } };
+        delete accountPriorityExit[id];
+      }
+    }
+    const normalized = {
       enabled: config?.enabled === true,
       autoActivate: config?.autoActivate === true,
-      accountOrder: Array.isArray(config?.accountOrder) ? config.accountOrder.slice() : [],
-      accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : [],
-      accountPriorityExit: filterMap(config?.accountPriorityExit),
+      accountOrder: [],
+      accountPriority: [],
+      poolSlots: slots,
+      accountPriorityExit,
       forcePriority: config?.forcePriority === true,
       models: (config?.models || []).map((model) => ({ ...model })),
       proxyUrl: String(config?.proxyUrl || ""),
       accountReserves: filterMap(config?.accountReserves),
-      accountTemporary: filterMap(config?.accountTemporary),
+      accountTemporary,
     };
+    syncLegacyFromSlots(normalized);
+    return normalized;
+  }
+
+  function poolGroups(config) {
+    return (config?.poolSlots || []).filter((slot) => slot.kind === "group");
+  }
+
+  function findAccountSlot(config, recordId) {
+    const id = String(recordId || "");
+    const slots = config?.poolSlots || [];
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i];
+      if (slot.kind === "account" && slot.recordId === id) {
+        return { slotIndex: i, kind: "account", slot, groupId: null, groupName: null };
+      }
+      if (slot.kind === "group" && slot.members.includes(id)) {
+        return { slotIndex: i, kind: "group", slot, groupId: slot.id, groupName: slot.name };
+      }
+    }
+    return null;
+  }
+
+  function removeAccountFromSlots(config, recordId) {
+    const id = String(recordId || "");
+    config.poolSlots = (config.poolSlots || []).filter((slot) => !(slot.kind === "account" && slot.recordId === id));
+    for (const slot of config.poolSlots) {
+      if (slot.kind === "group") slot.members = slot.members.filter((m) => m !== id);
+    }
+    syncLegacyFromSlots(config);
+  }
+
+  function setAccountPoolMode(config, recordId, mode, targetGroupId = null) {
+    const id = String(recordId || "");
+    removeAccountFromSlots(config, id);
+    if (mode === "none") {
+      delete config.accountTemporary[id];
+      delete (config.accountPriorityExit ||= {})[id];
+      state.tempDraftAccounts.delete(id);
+      syncLegacyFromSlots(config);
+      return;
+    }
+    if (mode === "priority") {
+      let insertAt = 0;
+      while (insertAt < config.poolSlots.length && config.poolSlots[insertAt].kind === "account") insertAt += 1;
+      config.poolSlots.splice(insertAt, 0, { kind: "account", recordId: id });
+      state.tempDraftAccounts.delete(id);
+      syncLegacyFromSlots(config);
+      return;
+    }
+    // mode === "auto" (into specified group, or "auto" group, or last group, or create default "自动分配组")
+    let group = targetGroupId ? poolGroups(config).find((g) => g.id === targetGroupId) : null;
+    if (!group) group = poolGroups(config).find((g) => g.id === "auto") || poolGroups(config).at(-1) || null;
+    if (!group) {
+      group = { kind: "group", id: "auto", name: "自动分配组", members: [] };
+      config.poolSlots.push(group);
+    }
+    group.members.push(id);
+    state.tempDraftAccounts.delete(id);
+    syncLegacyFromSlots(config);
+  }
+
+  function createPoolGroup(config) {
+    const existingIds = new Set(poolGroups(config).map((g) => g.id));
+    const existingNames = new Set(poolGroups(config).map((g) => g.name));
+    let id = `group-${Date.now().toString(36)}`;
+    let suffix = 2;
+    while (existingIds.has(id)) { id = `group-${Date.now().toString(36)}-${suffix}`; suffix += 1; }
+    let n = poolGroups(config).length + 1;
+    let name = `自动小组 ${n}`;
+    while (existingNames.has(name)) { n += 1; name = `自动小组 ${n}`; }
+    config.poolSlots.push({ kind: "group", id, name, members: [] });
+    syncLegacyFromSlots(config);
+    return id;
+  }
+
+  function deletePoolGroup(config, groupId) {
+    const group = poolGroups(config).find((g) => g.id === groupId);
+    if (!group) return;
+    for (const m of group.members) {
+      delete config.accountTemporary[m];
+      delete (config.accountPriorityExit ||= {})[m];
+      state.tempDraftAccounts.delete(m);
+    }
+    config.poolSlots = config.poolSlots.filter((s) => !(s.kind === "group" && s.id === groupId));
+    for (const temp of Object.values(config.accountTemporary || {})) {
+      if (temp?.fallback?.kind === "group" && temp.fallback.groupId === groupId) {
+        temp.fallback = { kind: "leave" };
+      }
+    }
+    syncLegacyFromSlots(config);
+  }
+
+  function movePoolSlot(config, fromIndex, toIndex) {
+    const slots = config.poolSlots || [];
+    if (fromIndex < 0 || fromIndex >= slots.length || toIndex < 0 || toIndex >= slots.length || fromIndex === toIndex) return false;
+    const [moved] = slots.splice(fromIndex, 1);
+    slots.splice(toIndex, 0, moved);
+    syncLegacyFromSlots(config);
+    return true;
+  }
+
+  function fallbackValue(fallback) {
+    if (!fallback || fallback.kind === "leave") return "leave";
+    if (fallback.kind === "auto") return "auto";
+    if (fallback.kind === "priority") return "priority";
+    if (fallback.kind === "group" && fallback.groupId) return `group:${fallback.groupId}`;
+    return "leave";
+  }
+
+  function parseFallbackValue(value) {
+    if (!value || value === "leave") return { kind: "leave" };
+    if (value === "auto") return { kind: "auto" };
+    if (value === "priority") return { kind: "priority" };
+    if (value.startsWith("group:")) return { kind: "group", groupId: value.slice(6) };
+    return { kind: "leave" };
+  }
+
+  function fallbackLabel(config, fallback, compact = false) {
+    if (!fallback || fallback.kind === "leave") return compact ? "移出池" : "移出聚合池（不参与）";
+    if (fallback.kind === "auto") return compact ? "自动池" : "自动分配池";
+    if (fallback.kind === "priority") return compact ? "优先位" : "优先顺序位";
+    if (fallback.kind === "group" && fallback.groupId) {
+      const group = poolGroups(config).find((g) => g.id === fallback.groupId);
+      const name = group ? group.name : fallback.groupId;
+      return compact ? name : `小组「${name}」`;
+    }
+    return compact ? "移出池" : "移出聚合池（不参与）";
   }
 
   function extractPoolStates(snapshot) {
@@ -1186,49 +1487,38 @@
       });
   }
 
-  function priorityExitHintText(id, exit) {
+  function temporaryHintText(id, temp, config = state.pool) {
     const parts = [];
-    if (exit?.weeklyRemainingPercent != null) parts.push(`周剩余 ≤ ${exit.weeklyRemainingPercent}% 后恢复自动分配`);
-    if (exit?.durationMinutes != null && Number.isFinite(Number(exit.durationMinutes))) {
-      parts.push(`限时 ${Number(exit.durationMinutes)} min 后恢复自动`);
-    }
-    if (exit?.untilReset === "long") {
-      const resetAt = currentResetAt(id, "long");
-      parts.push(resetAt ? `周额度刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动` : "周额度刷新后恢复自动");
-    } else if (exit?.untilReset === "short") {
-      const resetAt = currentResetAt(id, "short");
-      parts.push(resetAt ? `5h 刷新（${core.formatUtc8Reset(resetAt)}）后恢复自动` : "5h 刷新后恢复自动");
-    }
-    return parts.join(" · ");
-  }
-
-  function temporaryHintText(id, temp) {
-    const parts = [];
-    const shortLimit = temp?.shortTermPercent;
-    const longLimit = temp?.longTermPercent;
-    if (shortLimit != null && Number.isFinite(Number(shortLimit))) {
+    if (temp?.shortTermPercent != null && Number.isFinite(Number(temp.shortTermPercent))) {
       const rem = currentRemaining(id, "short");
       parts.push(rem != null
-        ? `5h 剩余 ≤ ${Math.max(0, rem - Number(shortLimit)).toFixed(0)}% 移出池`
-        : `5h 使用 ${shortLimit}% 后移出池`);
+        ? `5h 剩余 ≤ ${Math.max(0, rem - Number(temp.shortTermPercent)).toFixed(0)}%`
+        : `5h 用 ≥ ${temp.shortTermPercent}%`);
     }
-    if (longLimit != null && Number.isFinite(Number(longLimit))) {
+    if (temp?.shortRemainingPercent != null && Number.isFinite(Number(temp.shortRemainingPercent))) {
+      parts.push(`5h 剩余 ≤ ${temp.shortRemainingPercent}%`);
+    }
+    if (temp?.longTermPercent != null && Number.isFinite(Number(temp.longTermPercent))) {
       const rem = currentRemaining(id, "long");
       parts.push(rem != null
-        ? `周剩余 ≤ ${Math.max(0, rem - Number(longLimit)).toFixed(0)}% 移出池`
-        : `周使用 ${longLimit}% 后移出池`);
+        ? `周剩余 ≤ ${Math.max(0, rem - Number(temp.longTermPercent)).toFixed(0)}%`
+        : `周用 ≥ ${temp.longTermPercent}%`);
+    }
+    if (temp?.weeklyRemainingPercent != null && Number.isFinite(Number(temp.weeklyRemainingPercent))) {
+      parts.push(`周剩余 ≤ ${temp.weeklyRemainingPercent}%`);
     }
     if (temp?.durationMinutes != null && Number.isFinite(Number(temp.durationMinutes))) {
-      parts.push(`限时 ${Number(temp.durationMinutes)} min 移出池`);
+      parts.push(`限时 ${Number(temp.durationMinutes)} min`);
     }
     if (temp?.untilReset === "short") {
       const resetAt = currentResetAt(id, "short");
-      parts.push(resetAt ? `直到下次 5h 刷新（${core.formatUtc8Reset(resetAt)}）移出池` : "直到下次 5h 刷新移出池");
+      parts.push(resetAt ? `下次 5h 重置（${core.formatUtc8Reset(resetAt)}）` : "下次 5h 重置");
     } else if (temp?.untilReset === "long") {
       const resetAt = currentResetAt(id, "long");
-      parts.push(resetAt ? `直到下次周刷新（${core.formatUtc8Reset(resetAt)}）移出池` : "直到下次周刷新移出池");
+      parts.push(resetAt ? `下次周重置（${core.formatUtc8Reset(resetAt)}）` : "下次周重置");
     }
-    return parts.join(" · ");
+    if (!parts.length) return "";
+    return `${parts.join(" · ")} → ${fallbackLabel(config, temp?.fallback, false)}`;
   }
 
   function poolRoutingInfo(id) {
@@ -1259,23 +1549,40 @@
     });
     const ready = !blocked && known && !exhausted && !reserved;
     const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽" : reserved ? "已达保留额度" : "可用";
-    return { ready, score, text: `${reason}${score != null ? ` · 周评分 ${score.toFixed(1)}%/天` : " · 周评分待确认"}` };
+    return { ready, score, text: `${reason}${score != null ? ` ${score.toFixed(1)}%/天` : ""}` };
   }
 
   function poolNextHtml() {
     const config = state.pool;
     if (!config) return "";
-    if (!config.enabled) return "聚合 Codex 已停用（勾选上方开关即可启用多账户聚合调度）";
+    if (!config.enabled) return "已停用 · 打开左侧开关即可启用多账户聚合调度";
     const existing = new Set(state.accounts.map((a) => String(a?.recordId || "")));
-    const priority = (config.accountPriority || []).filter((id) => existing.has(id));
-    const automatic = (config.accountOrder || [])
-      .filter((id) => existing.has(id) && !priority.includes(id))
-      .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
-    const next = [...priority, ...automatic].find((id) => poolRoutingInfo(id).ready);
-    if (!next) return "新会话路由目标：等待可用账户与额度确认";
-    const account = state.accounts.find((a) => String(a?.recordId || "") === next);
-    const label = account ? accountDisplay(account).fullName : next;
-    return `新会话预计使用 <strong>${escapeHtml(label)}</strong> · 来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`;
+    let winner = null;
+    let source = "";
+    const slots = config.poolSlots || [];
+    for (let i = 0; i < slots.length; i += 1) {
+      const slot = slots[i];
+      if (slot.kind === "account" && existing.has(slot.recordId)) {
+        if (poolRoutingInfo(slot.recordId).ready) {
+          winner = slot.recordId;
+          source = `顺序位 #${i + 1}`;
+          break;
+        }
+      } else if (slot.kind === "group") {
+        const readyMembers = (slot.members || [])
+          .filter((id) => existing.has(id) && poolRoutingInfo(id).ready)
+          .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+        if (readyMembers.length) {
+          winner = readyMembers[0];
+          source = `小组「${slot.name}」`;
+          break;
+        }
+      }
+    }
+    if (!winner) return "新会话目标：等待可用账户与额度确认";
+    const account = state.accounts.find((a) => String(a?.recordId || "") === winner);
+    const label = account ? accountDisplay(account).fullName : winner;
+    return `新会话将使用 <strong>${escapeHtml(label)}</strong> · ${escapeHtml(source)}`;
   }
 
   function poolAnyUsageLoading() {
@@ -1283,7 +1590,7 @@
   }
 
   function isEditingInModal() {
-    if (state.editing) return true;
+    if (state.editing || state.editingGroupId) return true;
     const body = state.modal?.querySelector("[data-cp-body]");
     const active = document.activeElement;
     return !!(active && body?.contains(active) && active.matches("input:not([type=checkbox]), textarea, select"));
@@ -1309,19 +1616,52 @@
         if (state.tempDraftAccounts.has(id)) heldDrafts.add(id);
       }
     }
-    const accountOrder = config.accountOrder.filter((id) => !heldDrafts.has(id));
-    const accountPriority = (config.accountPriority || []).filter((id) => accountOrder.includes(id));
+    const poolSlots = [];
+    const accountOrder = [];
+    const accountPriority = [];
+    const seen = new Set();
+    for (const slot of config.poolSlots || []) {
+      if (slot.kind === "account") {
+        if (!heldDrafts.has(slot.recordId) && !seen.has(slot.recordId)) {
+          seen.add(slot.recordId);
+          poolSlots.push({ kind: "account", recordId: slot.recordId });
+          accountOrder.push(slot.recordId);
+          accountPriority.push(slot.recordId);
+        }
+      } else if (slot.kind === "group") {
+        const members = [];
+        for (const m of slot.members || []) {
+          if (!heldDrafts.has(m) && !seen.has(m)) {
+            seen.add(m);
+            members.push(m);
+            accountOrder.push(m);
+          }
+        }
+        poolSlots.push({ kind: "group", id: slot.id, name: slot.name, members });
+      }
+    }
+    const validGroupIds = new Set(poolSlots.filter((s) => s.kind === "group").map((s) => s.id));
     const accountPriorityExit = cloneJson(Object.fromEntries(
       Object.entries(config.accountPriorityExit || {}).filter(([id, exit]) => accountPriority.includes(id) && hasTemporaryCondition(exit)),
     ));
-    const accountTemporary = cloneJson(Object.fromEntries(
-      Object.entries(config.accountTemporary || {}).filter(([id, temp]) => accountOrder.includes(id) && hasTemporaryCondition(temp)),
-    ));
+    const accountTemporary = {};
+    for (const [id, temp] of Object.entries(config.accountTemporary || {})) {
+      if (!accountOrder.includes(id) || !hasTemporaryCondition(temp)) continue;
+      const copy = cloneJson(temp);
+      if (copy.fallback?.kind === "group" && !validGroupIds.has(copy.fallback.groupId)) {
+        copy.fallback = { kind: "leave" };
+      }
+      accountTemporary[id] = copy;
+    }
     return {
       payload: {
-        ...config,
+        enabled: config.enabled === true,
+        autoActivate: config.autoActivate === true,
+        forcePriority: config.forcePriority === true,
+        proxyUrl: String(config.proxyUrl || ""),
         accountOrder,
         accountPriority,
+        poolSlots,
         accountPriorityExit,
         accountTemporary,
         accountReserves: cloneJson(config.accountReserves || {}),
@@ -1337,7 +1677,7 @@
     const body = state.modal?.querySelector("[data-cp-body]");
     if (body && state.view === "accounts") {
       syncPoolModels(body);
-      for (const input of body.querySelectorAll("[data-pool-reserve], [data-pool-temp], [data-pool-priority-exit]")) {
+      for (const input of body.querySelectorAll("[data-pool-reserve], [data-pool-temp]")) {
         if (!input.checkValidity()) {
           setPoolSaveState("error", `未保存：${input.getAttribute("aria-label") || "数值"}须为有效的整数范围`);
           return;
@@ -1361,7 +1701,7 @@
       }
       const previousStates = JSON.stringify(state.poolStates);
       state.poolStates = extractPoolStates(result);
-      setPoolSaveState("saved", pending ? "已自动保存；临时加入账户需设置退出条件后生效" : "");
+      setPoolSaveState("saved", pending ? "已自动保存；请为临时规则设置至少一项条件" : "");
       if (state.modal && state.view === "accounts" && !isEditingInModal()
         && (configChanged || previousStates !== JSON.stringify(state.poolStates))) {
         renderAccounts();
@@ -1376,16 +1716,13 @@
     if (!state.pool || state.poolBusy) return;
     const body = state.modal?.querySelector("[data-cp-body]");
     syncPoolModels(body);
-    const config = state.pool;
+    const { payload } = poolPayload(state.pool);
     const generation = state.poolGeneration;
     state.poolBusy = true;
     setMessage("");
     renderAccounts();
     try {
-      const result = await invoke("/api-providers/subscription/discover", {
-        ...config,
-        models: state.poolModels.map((m) => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
-      });
+      const result = await invoke("/api-providers/subscription/discover", payload);
       if (generation !== state.poolGeneration) return;
       state.poolModels = (result?.models || []).map((m) => ({ ...m }));
       setMessage(`已读取 ${state.poolModels.length} 个聚合模型。`, "success");
@@ -1404,63 +1741,73 @@
   function poolReserveEditor(id, reserve, disabled) {
     const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
       .filter(([key]) => reserve?.[key] != null)
-      .map(([key, name]) => `${name} ${reserve[key]}%`)
+      .map(([key, name]) => `${name} ≥ ${reserve[key]}%`)
       .join(" · ");
-    const fields = [["shortTermPercent", "短期保留"], ["longTermPercent", "长期保留（如每周）"]]
-      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限制" aria-label="${label}百分比" data-pool-reserve="${key}" data-pool-reserve-account="${escapeHtml(id)}" value="${escapeHtml(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`)
+    const fields = [["shortTermPercent", "5h 保留 %"], ["longTermPercent", "周保留 %"]]
+      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="${label}" data-pool-reserve="${key}" data-pool-reserve-account="${escapeHtml(id)}" value="${escapeHtml(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}></label>`)
       .join("");
     return `<details class="cp-pool-policy" data-pool-policy="reserve:${escapeHtml(id)}" ${state.expandedPolicies.has(`reserve:${id}`) ? "open" : ""}><summary data-pool-reserve-summary="${escapeHtml(id)}">保留额度 · ${escapeHtml(summary || "不限制")}</summary><div class="cp-pool-reserve">${fields}</div></details>`;
   }
 
-  function poolPriorityExitEditor(id, exit, disabled) {
-    const percentInput = `<label>周剩余达到<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="优先池周剩余退出阈值" data-pool-priority-exit="weeklyRemainingPercent" data-pool-priority-account="${escapeHtml(id)}" value="${escapeHtml(exit?.weeklyRemainingPercent ?? "")}" ${disabled ? "disabled" : ""}>% 后恢复自动</label>`;
-    const durationInput = `<label>有效时间<input class="cp-pool-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="优先池有效时间（分钟）" data-pool-priority-exit="durationMinutes" data-pool-priority-account="${escapeHtml(id)}" value="${escapeHtml(exit?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
-    const presetButtons = [["long", "周额度重置后恢复自动"]]
-      .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-priority-preset="${preset}" data-pool-priority-account="${escapeHtml(id)}" data-active="${exit?.untilReset === preset}" aria-pressed="${exit?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
-      .join("");
-    const hint = priorityExitHintText(id, exit);
-    return `<details class="cp-pool-policy" data-pool-policy="priority-exit:${escapeHtml(id)}" ${state.expandedPolicies.has(`priority-exit:${id}`) ? "open" : ""}><summary data-pool-priority-summary="${escapeHtml(id)}">优先退出条件 · ${escapeHtml(hint || "手动移除前保持优先")}</summary><div class="cp-pool-temp"><div class="cp-pool-temp-row">${percentInput}</div><div class="cp-pool-temp-row">${durationInput}<div class="cp-pool-presets">${presetButtons}</div></div><div class="cp-pool-temp-hint" data-pool-priority-hint="${escapeHtml(id)}">${escapeHtml(hint || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。")}</div></div></details>`;
-  }
-
-  function poolTemporaryEditor(id, temp, disabled) {
-    const percentInputs = [["shortTermPercent", "5h 本次使用"], ["longTermPercent", "周本次使用"]]
-      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="1" max="100" step="1" placeholder="留空不限" aria-label="临时加入${label}百分比" data-pool-temp="${key}" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`)
-      .join("");
-    const durationInput = `<label>有效时间<input class="cp-pool-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="临时使用时间（分钟）" data-pool-temp="durationMinutes" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
-    const presetButtons = [["short", "直到下一次 5h 刷新"], ["long", "直到下一次周刷新"]]
+  function poolTemporaryEditor(id, temp, config, disabled) {
+    const groups = poolGroups(config);
+    const fbVal = fallbackValue(temp?.fallback);
+    const fallbackOptions = [
+      `<option value="leave" ${fbVal === "leave" ? "selected" : ""}>不参与（移出聚合池）</option>`,
+      `<option value="auto" ${fbVal === "auto" ? "selected" : ""}>自动分配池</option>`,
+      `<option value="priority" ${fbVal === "priority" ? "selected" : ""}>优先顺序位</option>`,
+      ...groups.map((g) => `<option value="group:${escapeHtml(g.id)}" ${fbVal === `group:${g.id}` ? "selected" : ""}>小组：${escapeHtml(g.name)}</option>`),
+    ].join("");
+    const fields = [
+      ["shortTermPercent", "5h 用 ≥%", 1, 100],
+      ["shortRemainingPercent", "5h 剩 ≤%", 0, 100],
+      ["longTermPercent", "周用 ≥%", 1, 100],
+      ["weeklyRemainingPercent", "周剩 ≤%", 0, 100],
+      ["durationMinutes", "时长 min", 1, 43200],
+    ].map(([key, label, min, max]) => `<label>${label}<input class="cp-pool-input" type="number" min="${min}" max="${max}" step="1" placeholder="不限" aria-label="临时规则 ${label}" data-pool-temp="${key}" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}></label>`).join("");
+    const presets = [["short", "下次 5h 重置"], ["long", "下次周重置"]]
       .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-temp-preset="${preset}" data-pool-temp-account="${escapeHtml(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
       .join("");
-    const hint = temporaryHintText(id, temp);
-    return `<details class="cp-pool-policy" data-pool-policy="temp:${escapeHtml(id)}" ${state.expandedPolicies.has(`temp:${id}`) ? "open" : ""}><summary data-pool-temp-summary="${escapeHtml(id)}">临时加入条件（达标移出池） · ${escapeHtml(hint || "请至少设置一项条件")}</summary><div class="cp-pool-temp"><div class="cp-pool-temp-row">${percentInputs}</div><div class="cp-pool-temp-row">${durationInput}<div class="cp-pool-presets">${presetButtons}</div></div><div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。")}</div></div></details>`;
+    const hint = temporaryHintText(id, temp, config);
+    return `<div class="cp-pool-temp-box" data-pool-temp-box="${escapeHtml(id)}">
+      <label class="cp-pool-row-inline"><span>回退到</span><select class="cp-pool-select" data-pool-fallback="${escapeHtml(id)}" aria-label="达标后回退目标" ${disabled ? "disabled" : ""}>${fallbackOptions}</select></label>
+      <div class="cp-pool-cond-grid">${fields}</div>
+      <div class="cp-pool-presets">${presets}</div>
+      <div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "至少设置一项 5h / 周额度 / 时间条件，任一先到即执行回退。")}</div>
+    </div>`;
   }
 
   function poolBarMarkup() {
     const config = state.pool;
     if (!config || state.signedOut) return "";
     const busy = state.poolBusy;
-    const usageLoading = poolAnyUsageLoading();
     const order = config.accountOrder || [];
     const modelsMarkup = state.poolModels.length
       ? `<div class="cp-pool-models">${state.poolModels.map((m, i) => `<div class="cp-pool-model"><input type="checkbox" data-pool-model-visible="${i}" ${m.visible ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-pool-model-id" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</span><input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" aria-label="模型显示名称" ${busy ? "disabled" : ""}></div>`).join("")}</div>`
-      : '<p class="cp-pool-note">暂无聚合模型；勾选参与账户后点击“读取模型”。</p>';
+      : '<p class="cp-pool-note">暂无聚合模型；将账户加入顺序表后点击“读取模型”。</p>';
     const advanced = state.poolAdvancedOpen
       ? `<div class="cp-pool-advanced" data-pool-advanced>
-          <label class="cp-pool-check"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span>强制优先（覆盖已有会话的账户绑定）</span></label>
-          <label class="cp-pool-check"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span>自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</span></label>
-          <p class="cp-pool-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配按周剩余额度 ÷ 距重置天数排序。</p>
+          <label class="cp-pool-check"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span>强制按顺位优先（高顺位恢复时覆盖已有会话绑定）</span></label>
+          <label class="cp-pool-check"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span>自动启动空闲账户的 5h 和每周计时（含已加入自动小组的当前账户，会发送极短消息）</span></label>
+          <p class="cp-pool-note">默认已有会话沿用原账户；新会话按顺序表从上到下选号，小组内按周剩余额度 ÷ 距重置天数自动分配。</p>
           <div class="cp-pool-models-head"><span>模型与显示名称</span><button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button></div>
           ${modelsMarkup}
         </div>`
       : "";
     return `<section class="cp-pool-bar" data-pool-bar data-enabled="${config.enabled}">
       <div class="cp-pool-bar-top">
-        <label class="cp-pool-check cp-pool-master"><input type="checkbox" data-pool-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}><span>启用聚合 Codex</span></label>
+        <div class="cp-pool-bar-left">
+          <input type="checkbox" data-pool-enabled aria-label="启用聚合 Codex" ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}>
+          <div class="cp-pool-bar-text">
+            <div class="cp-pool-master">聚合 Codex</div>
+            <div class="cp-pool-next" data-pool-next>${poolNextHtml()}</div>
+          </div>
+        </div>
         <div class="cp-pool-bar-actions">
-          <button type="button" class="cp-account-button cp-btn-compact" data-pool-refresh-all ${busy || usageLoading || !state.accounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新全部额度"}</button>
-          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}">高级与模型 ${state.poolAdvancedOpen ? "▾" : "▸"}</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-new-group ${busy ? "disabled" : ""}>+ 新建小组</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}">模型与高级 ${state.poolAdvancedOpen ? "▾" : "▸"}</button>
         </div>
       </div>
-      <div class="cp-pool-next" data-pool-next>${poolNextHtml()}</div>
       ${advanced}
     </section>`;
   }
@@ -1475,13 +1822,7 @@
         if (el.dataset.poolRouting === id) el.textContent = poolRoutingInfo(id).text;
       });
       const tempHint = body.querySelector(`[data-pool-temp-hint="${id}"]`);
-      if (tempHint) tempHint.textContent = temporaryHintText(id, config.accountTemporary?.[id]) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
-      const tempSummary = body.querySelector(`[data-pool-temp-summary="${id}"]`);
-      if (tempSummary) tempSummary.textContent = `临时加入条件（达标移出池） · ${temporaryHintText(id, config.accountTemporary?.[id]) || "请至少设置一项条件"}`;
-      const prioHint = body.querySelector(`[data-pool-priority-hint="${id}"]`);
-      if (prioHint) prioHint.textContent = priorityExitHintText(id, config.accountPriorityExit?.[id]) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
-      const prioSummary = body.querySelector(`[data-pool-priority-summary="${id}"]`);
-      if (prioSummary) prioSummary.textContent = `优先退出条件 · ${priorityExitHintText(id, config.accountPriorityExit?.[id]) || "手动移除前保持优先"}`;
+      if (tempHint) tempHint.textContent = temporaryHintText(id, config.accountTemporary?.[id], config) || "至少设置一项 5h / 周额度 / 时间条件，任一先到即执行回退。";
     } else {
       body.querySelectorAll("[data-pool-routing]").forEach((el) => {
         el.textContent = poolRoutingInfo(el.dataset.poolRouting).text;
@@ -1489,30 +1830,54 @@
     }
     const nextSlot = body.querySelector("[data-pool-next]");
     if (nextSlot) nextSlot.innerHTML = poolNextHtml();
-    const refreshBtn = body.querySelector("[data-pool-refresh-all]");
+    const refreshBtn = state.modal?.querySelector("[data-pool-refresh-all]");
     if (refreshBtn) {
       const loading = poolAnyUsageLoading();
       refreshBtn.disabled = state.poolBusy || loading || !state.accounts.length;
-      refreshBtn.textContent = loading ? "刷新中…" : "刷新全部额度";
+      refreshBtn.dataset.spinning = String(loading);
     }
+  }
+
+  function compactMetersMarkup(entry) {
+    const loading = !entry || (entry.status === "loading" && !entry.usage);
+    const errored = entry?.status === "error" && !entry?.usage;
+    if (loading) return '<div class="cp-acc-meter-status">额度读取中…</div>';
+    if (errored) return `<div class="cp-acc-meter-status">${escapeHtml(entry.message || "额度暂不可用")}</div>`;
+    if (!entry?.usage) return '<div class="cp-acc-meter-status">额度未知</div>';
+    const pair = accountWindowPair(entry.usage);
+    const row = (label, win) => {
+      const rem = win?.remaining;
+      const tone = quotaTone(rem);
+      const val = rem != null ? `${rem.toFixed(0)}%` : "—";
+      const width = rem != null ? rem : 0;
+      return `<div class="cp-acc-meter"><span>${label}</span><span class="cp-acc-meter-bar"><span class="cp-acc-meter-fill" data-tone="${tone}" style="width:${width}%"></span></span><span class="cp-acc-meter-val" data-tone="${tone}">${val}</span></div>`;
+    };
+    return `${row("5h", pair.short)}${row("周", pair.long)}`;
   }
 
   function syncUsageSlot(recordId) {
     const body = state.modal?.querySelector("[data-cp-body]");
     if (!body || state.view !== "accounts") return;
     const id = String(recordId || "");
-    const slot = body.querySelector(`[data-cp-usage-slot="${id}"]`);
     const account = state.accounts.find((a) => String(a?.recordId || "") === id);
-    if (!slot || !account) {
+    if (!account) {
       if (!isEditingInModal()) renderAccounts();
       return;
     }
     const usageState = state.usage.get(id);
-    slot.innerHTML = `${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}`;
-    slot.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
-      button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
-    });
-    bindResetActions(slot);
+    const meterSlot = body.querySelector(`[data-cp-meter-slot="${id}"]`);
+    if (meterSlot) meterSlot.innerHTML = compactMetersMarkup(usageState);
+    const slot = body.querySelector(`[data-cp-usage-slot="${id}"]`);
+    if (slot) {
+      slot.innerHTML = `${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}`;
+      slot.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
+        button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
+      });
+      bindResetActions(slot);
+    } else if (!meterSlot && !isEditingInModal()) {
+      renderAccounts();
+      return;
+    }
     syncPoolDynamicDom(id);
   }
 
@@ -1542,54 +1907,86 @@
     }
     const hasPool = !state.signedOut && state.pool != null;
     const config = state.pool;
+    const busy = state.switching || state.deleting || state.webLoginStarting;
+    if (!hasPool) {
+      const listMarkup = state.accounts.length
+        ? `<div class="cp-account-list">${state.accounts.map((account) => legacyAccountMarkup(account)).join("")}</div>`
+        : '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
+      const webLogin = state.signedOut ? "" : `<button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button>`;
+      body.innerHTML = `${messageMarkup()}${listMarkup}<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button>${webLogin}</div>`;
+      body.scrollTop = prevScroll;
+      bindCommonAccountActions(body);
+      body.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
+      body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
+      focusActiveInlineInput(body);
+      return;
+    }
+    const byId = new Map(state.accounts.map((a) => [String(a?.recordId || ""), a]));
+    const slots = config.poolSlots || [];
+    const inPoolIds = new Set(config.accountOrder || []);
+    const otherIds = state.accounts.map((a) => String(a?.recordId || "")).filter((id) => !inPoolIds.has(id));
     let listMarkup = "";
     if (!state.accounts.length) {
       listMarkup = '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
-    } else if (!hasPool) {
-      listMarkup = `<div class="cp-account-list">${state.accounts.map((account) => accountMarkup(account, null)).join("")}</div>`;
     } else {
-      const byId = new Map(state.accounts.map((a) => [String(a?.recordId || ""), a]));
-      const order = config.accountOrder || [];
-      const priority = (config.accountPriority || []).filter((id) => byId.has(id));
-      const autoIds = order
-        .filter((id) => byId.has(id) && !priority.includes(id))
-        .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
-      const otherIds = state.accounts
-        .map((a) => String(a?.recordId || ""))
-        .filter((id) => !order.includes(id));
-      const poolCtx = { config, order, priority };
-      const group = (title, ids, hint, key) => (
-        ids.length
-          ? `<section class="cp-pool-group" data-pool-group="${key}"><div class="cp-pool-group-head"><span class="cp-pool-group-title">${title}<span class="cp-pool-group-count">${ids.length}</span></span><span class="cp-pool-group-hint">${hint}</span></div><div class="cp-account-list">${ids.map((id) => accountMarkup(byId.get(id), poolCtx)).join("")}</div></section>`
-          : ""
-      );
-      listMarkup = [
-        group("额外优先池", priority, "按手动顺序优先使用", "priority"),
-        group("自动分配池", autoIds, "按周额度评分排序", "auto"),
-        group("未参与聚合", otherIds, "勾选左侧复选框加入自动分配", "other"),
-      ].join("");
+      const slotsMarkup = slots.length
+        ? `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序表<span class="cp-sched-section-count">${slots.length} 项</span></span><span>小组内按周评分自动分配 · 小组外按顺序顺延 · 可拖拽排序</span></div>
+           <div class="cp-sched-stack" data-pool-schedule>${slots.map((slot, idx) => (
+             slot.kind === "account"
+               ? standaloneSlotMarkup(byId.get(slot.recordId), idx, slots.length, config)
+               : groupSlotMarkup(slot, idx, slots.length, byId, config)
+           )).join("")}</div>`
+        : `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序表</span><span>暂无参与账户，展开下方账户选择“自动”或“优先”即可加入</span></div>`;
+      const otherMarkup = otherIds.length
+        ? `<div class="cp-sched-section-head"><span class="cp-sched-section-title">未参与聚合<span class="cp-sched-section-count">${otherIds.length}</span></span><span>展开选择位置，或拖入上方顺序表 / 小组</span></div>
+           <div class="cp-account-list" data-pool-drop-unassigned>${otherIds.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex: -1, slotTotal: slots.length, groupId: null, config })).join("")}</div>`
+        : "";
+      listMarkup = `${slotsMarkup}${otherMarkup}`;
     }
-    const busy = state.switching || state.deleting || state.webLoginStarting;
-    // 未登录时原生登录页已在背后，无需再重启到登录页。
-    const webLogin = state.signedOut ? "" : `<button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button>`;
-    body.innerHTML = `${messageMarkup()}${hasPool ? poolBarMarkup() : ""}${listMarkup}<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button>${webLogin}</div>`;
+    body.innerHTML = `${messageMarkup()}${poolBarMarkup()}${listMarkup}`;
     body.scrollTop = prevScroll;
+    bindCommonAccountActions(body);
+    bindPoolActions(body);
+    focusActiveInlineInput(body);
+  }
+
+  function focusActiveInlineInput(body) {
+    const input = body.querySelector("[data-cp-rename-input], [data-pool-group-rename-input]");
+    if (input) {
+      input.focus();
+      input.select?.();
+    }
+  }
+
+  function bindCommonAccountActions(body) {
     body.querySelectorAll("[data-cp-switch]").forEach((button) => {
-      button.addEventListener("click", () => void switchAccount(button.dataset.cpSwitch, button));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void switchAccount(button.dataset.cpSwitch, button);
+      });
     });
     body.querySelectorAll("[data-cp-delete]").forEach((button) => {
-      button.addEventListener("click", () => void deleteAccount(button.dataset.cpDelete));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.openMenuId = "";
+        void deleteAccount(button.dataset.cpDelete);
+      });
     });
     body.querySelectorAll("[data-cp-rename-start]").forEach((button) => {
-      button.addEventListener("click", () => beginRename(button.dataset.cpRenameStart));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.openMenuId = "";
+        beginRename(button.dataset.cpRenameStart);
+      });
     });
     body.querySelectorAll("[data-cp-rename-cancel]").forEach((button) => {
-      button.addEventListener("click", () => cancelRename());
+      button.addEventListener("click", (event) => { event.stopPropagation(); cancelRename(); });
     });
     body.querySelectorAll("[data-cp-rename-save]").forEach((button) => {
-      button.addEventListener("click", () => void saveRename(button.dataset.cpRenameSave));
+      button.addEventListener("click", (event) => { event.stopPropagation(); void saveRename(button.dataset.cpRenameSave); });
     });
     body.querySelectorAll("[data-cp-rename-input]").forEach((input) => {
+      input.addEventListener("click", (event) => event.stopPropagation());
       input.addEventListener("input", () => { state.aliasDraft = input.value; });
       input.addEventListener("keydown", (event) => {
         if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); void saveRename(input.dataset.cpRenameInput); }
@@ -1597,17 +1994,27 @@
       });
     });
     body.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
-      button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.openMenuId = "";
+        void loadUsage(button.dataset.cpUsageRetry);
+      });
     });
     bindResetActions(body);
-    if (hasPool) bindPoolActions(body);
-    body.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
-    body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
-    const renameInput = body.querySelector("[data-cp-rename-input]");
-    if (renameInput) {
-      renameInput.focus();
-      renameInput.select?.();
+  }
+
+  function commitGroupRename(groupId) {
+    const config = state.pool;
+    if (!config) return;
+    const group = poolGroups(config).find((g) => g.id === groupId);
+    const trimmed = String(state.groupNameDraft || "").trim();
+    if (group && trimmed && trimmed.length <= 40) {
+      group.name = trimmed;
+      poolAutosave.schedule(0);
     }
+    state.editingGroupId = "";
+    state.groupNameDraft = "";
+    renderAccounts();
   }
 
   function bindPoolActions(body) {
@@ -1621,7 +2028,15 @@
       syncPoolDynamicDom();
       saveSoon();
     });
-    body.querySelector("[data-pool-refresh-all]")?.addEventListener("click", () => refreshAllUsage());
+    body.querySelector("[data-pool-new-group]")?.addEventListener("click", () => {
+      syncPoolModels(body);
+      const id = createPoolGroup(config);
+      const group = poolGroups(config).find((g) => g.id === id);
+      state.editingGroupId = id;
+      state.groupNameDraft = group?.name || "";
+      renderAccounts();
+      saveSoon();
+    });
     body.querySelector("[data-pool-advanced-toggle]")?.addEventListener("click", () => {
       syncPoolModels(body);
       state.poolAdvancedOpen = !state.poolAdvancedOpen;
@@ -1642,135 +2057,171 @@
         saveSoon(input.type === "checkbox" ? 0 : POOL_TYPING_DELAY);
       });
     });
-    body.querySelectorAll("[data-pool-policy]").forEach((details) => {
-      details.addEventListener("toggle", () => {
-        if (details.open) state.expandedPolicies.add(details.dataset.poolPolicy);
-        else state.expandedPolicies.delete(details.dataset.poolPolicy);
+    // Row expand / collapse
+    body.querySelectorAll("[data-cp-row-toggle]").forEach((line) => {
+      line.addEventListener("click", (event) => {
+        if (event.target.closest("button,input,select,a,.cp-more-wrap,.cp-account-rename")) return;
+        const id = line.dataset.cpRowToggle;
+        if (state.expandedAccounts.has(id)) state.expandedAccounts.delete(id);
+        else state.expandedAccounts.add(id);
+        state.openMenuId = "";
+        renderAccounts();
       });
     });
-    body.querySelectorAll("[data-pool-account]").forEach((input) => {
+    // Overflow ⋯ menu toggle
+    body.querySelectorAll("[data-cp-more-toggle]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const id = btn.dataset.cpMoreToggle;
+        state.openMenuId = state.openMenuId === id ? "" : id;
+        renderAccounts();
+      });
+    });
+    // Group rename & delete
+    body.querySelectorAll("[data-pool-group-rename-start]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const gid = btn.dataset.poolGroupRenameStart;
+        const group = poolGroups(config).find((g) => g.id === gid);
+        if (!group) return;
+        state.editingGroupId = gid;
+        state.groupNameDraft = group.name;
+        renderAccounts();
+      });
+    });
+    body.querySelectorAll("[data-pool-group-rename-save]").forEach((btn) => {
+      btn.addEventListener("click", (event) => { event.stopPropagation(); commitGroupRename(btn.dataset.poolGroupRenameSave); });
+    });
+    body.querySelectorAll("[data-pool-group-rename-cancel]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.editingGroupId = "";
+        state.groupNameDraft = "";
+        renderAccounts();
+      });
+    });
+    body.querySelectorAll("[data-pool-group-rename-input]").forEach((input) => {
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("input", () => { state.groupNameDraft = input.value; });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); commitGroupRename(input.dataset.poolGroupRenameInput); }
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); state.editingGroupId = ""; state.groupNameDraft = ""; renderAccounts(); }
+      });
+    });
+    body.querySelectorAll("[data-pool-group-delete]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const gid = btn.dataset.poolGroupDelete;
+        deletePoolGroup(config, gid);
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    // Slot reorder buttons (Shift = top / bottom)
+    const moveSlotBy = (slotIdx, delta, toEdge) => {
+      const len = (config.poolSlots || []).length;
+      const target = toEdge ? (delta < 0 ? 0 : len - 1) : slotIdx + delta;
+      if (!movePoolSlot(config, slotIdx, target)) return;
+      state.openMenuId = "";
+      renderAccounts();
+      saveSoon();
+    };
+    body.querySelectorAll("[data-pool-slot-up]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moveSlotBy(Number(btn.dataset.poolSlotUp), -1, event.shiftKey);
+      });
+    });
+    body.querySelectorAll("[data-pool-slot-down]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moveSlotBy(Number(btn.dataset.poolSlotDown), 1, event.shiftKey);
+      });
+    });
+    body.querySelectorAll("[data-pool-slot-top]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        moveSlotBy(Number(btn.dataset.poolSlotTop), -1, true);
+      });
+    });
+    // Segmented mode selector [不参与 | 自动 | 优先]
+    body.querySelectorAll("[data-pool-mode]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        syncPoolModels(body);
+        const id = btn.dataset.poolModeAccount;
+        const mode = btn.dataset.poolMode;
+        setAccountPoolMode(config, id, mode);
+        state.openMenuId = "";
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    // Group selector inside account detail
+    body.querySelectorAll("[data-pool-group-select]").forEach((select) => {
+      select.addEventListener("change", () => {
+        syncPoolModels(body);
+        const id = select.dataset.poolGroupSelect;
+        const gid = select.value;
+        if (gid) setAccountPoolMode(config, id, "auto", gid);
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    // Unified temporary / conditional transition toggle
+    body.querySelectorAll("[data-pool-temp-switch]").forEach((input) => {
       input.addEventListener("change", () => {
         syncPoolModels(body);
-        const id = input.dataset.poolAccount;
-        config.accountOrder = (config.accountOrder || []).filter((item) => item !== id);
-        if (input.checked) {
-          config.accountOrder.push(id);
-          state.tempDraftAccounts.delete(id);
-        } else {
+        const id = input.dataset.poolTempSwitch;
+        if (!input.checked) {
           delete config.accountTemporary[id];
-          delete (config.accountPriorityExit ||= {})[id];
-          config.accountPriority = (config.accountPriority || []).filter((item) => item !== id);
-          state.tempDraftAccounts.delete(id);
-        }
-        renderAccounts();
-        saveSoon();
-      });
-    });
-    body.querySelectorAll("[data-pool-priority-toggle]").forEach((button) => {
-      button.addEventListener("click", () => {
-        syncPoolModels(body);
-        const id = button.dataset.poolPriorityToggle;
-        if ((config.accountPriority || []).includes(id)) {
-          config.accountPriority = config.accountPriority.filter((item) => item !== id);
-          delete (config.accountPriorityExit ||= {})[id];
-        } else {
-          if (!(config.accountOrder || []).includes(id)) config.accountOrder.push(id);
-          config.accountPriority.push(id);
-        }
-        renderAccounts();
-        saveSoon();
-      });
-    });
-    body.querySelectorAll("[data-pool-temp-toggle]").forEach((button) => {
-      button.addEventListener("click", () => {
-        syncPoolModels(body);
-        const id = button.dataset.poolTempToggle;
-        if (isPoolTemporary(config, id)) {
-          delete config.accountTemporary[id];
-          state.expandedPolicies.delete(`temp:${id}`);
           if (state.tempDraftAccounts.delete(id)) {
-            config.accountOrder = config.accountOrder.filter((item) => item !== id);
-            config.accountPriority = config.accountPriority.filter((item) => item !== id);
-            delete (config.accountPriorityExit ||= {})[id];
+            removeAccountFromSlots(config, id);
           }
           renderAccounts();
           saveSoon();
         } else {
-          if (!(config.accountOrder || []).includes(id)) {
-            config.accountOrder.push(id);
+          if (!config.accountOrder.includes(id)) {
+            setAccountPoolMode(config, id, "auto");
             state.tempDraftAccounts.add(id);
           }
-          config.accountTemporary[id] = { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null };
-          state.expandedPolicies.add(`temp:${id}`);
+          config.accountTemporary[id] = {
+            shortTermPercent: null,
+            shortRemainingPercent: null,
+            longTermPercent: null,
+            weeklyRemainingPercent: null,
+            durationMinutes: null,
+            untilReset: null,
+            fallback: { kind: "leave" },
+          };
+          state.expandedAccounts.add(id);
           renderAccounts();
           saveSoon();
           state.modal?.querySelector(`[data-pool-temp="shortTermPercent"][data-pool-temp-account="${id}"]`)?.focus();
         }
       });
     });
-    const movePriority = (id, delta, toEdge) => {
-      const priorities = config.accountPriority || [];
-      const index = priorities.indexOf(id);
-      const target = toEdge ? (delta < 0 ? 0 : priorities.length - 1) : index + delta;
-      if (index < 0 || target === index || target < 0 || target >= priorities.length) return;
-      syncPoolModels(body);
-      priorities.splice(index, 1);
-      priorities.splice(target, 0, id);
-      renderAccounts();
-      saveSoon();
-      const focusUp = target === priorities.length - 1 || (target > 0 && delta < 0);
-      state.modal?.querySelector(`[${focusUp ? "data-pool-up" : "data-pool-down"}="${id}"]`)?.focus();
-    };
-    body.querySelectorAll("[data-pool-up]").forEach((btn) => {
-      btn.addEventListener("click", (event) => movePriority(btn.dataset.poolUp, -1, event.shiftKey));
-    });
-    body.querySelectorAll("[data-pool-down]").forEach((btn) => {
-      btn.addEventListener("click", (event) => movePriority(btn.dataset.poolDown, 1, event.shiftKey));
-    });
-    body.querySelectorAll("[data-pool-reserve]").forEach((input) => {
-      input.addEventListener("input", () => {
-        const id = input.dataset.poolReserveAccount;
-        const reserve = ((config.accountReserves ||= {})[id] ||= {});
-        const value = input.value.trim();
-        reserve[input.dataset.poolReserve] = value === "" ? null : Number(value);
-        const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
-          .filter(([key]) => reserve?.[key] != null)
-          .map(([key, name]) => `${name} ${reserve[key]}%`)
-          .join(" · ");
-        const summaryEl = body.querySelector(`[data-pool-reserve-summary="${id}"]`);
-        if (summaryEl) summaryEl.textContent = `保留额度 · ${summary || "不限制"}`;
+    // Fallback destination selector
+    body.querySelectorAll("[data-pool-fallback]").forEach((select) => {
+      select.addEventListener("change", () => {
+        const id = select.dataset.poolFallback;
+        const temp = ((config.accountTemporary ||= {})[id] ||= {});
+        temp.fallback = parseFallbackValue(select.value);
         syncPoolDynamicDom(id);
-        saveSoon(POOL_TYPING_DELAY);
+        saveSoon();
       });
     });
-    const syncTemporaryButtons = (id) => {
-      const temp = config.accountTemporary?.[id];
-      body.querySelectorAll(`[data-pool-temp-preset][data-pool-temp-account="${id}"]`).forEach((btn) => {
-        const active = temp?.untilReset === btn.dataset.poolTempPreset;
-        btn.dataset.active = String(active);
-        btn.setAttribute("aria-pressed", String(active));
-      });
-      syncPoolDynamicDom(id);
-    };
-    const syncPriorityButtons = (id) => {
-      const exit = config.accountPriorityExit?.[id];
-      body.querySelectorAll(`[data-pool-priority-preset][data-pool-priority-account="${id}"]`).forEach((btn) => {
-        const active = exit?.untilReset === btn.dataset.poolPriorityPreset;
-        btn.dataset.active = String(active);
-        btn.setAttribute("aria-pressed", String(active));
-      });
-      syncPoolDynamicDom(id);
-    };
+    // Temporary conditions (5h / week / duration / reset presets)
     body.querySelectorAll("[data-pool-temp]").forEach((input) => {
       input.addEventListener("input", () => {
         const id = input.dataset.poolTempAccount;
-        const temp = ((config.accountTemporary ||= {})[id] ||= {});
+        const temp = ((config.accountTemporary ||= {})[id] ||= { fallback: { kind: "leave" } });
         const key = input.dataset.poolTemp;
         const value = input.value.trim();
         temp[key] = value === "" ? null : Number(value);
         if (key === "durationMinutes" && value !== "") temp.untilReset = null;
         if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
-        syncTemporaryButtons(id);
+        syncPoolDynamicDom(id);
         saveSoon(POOL_TYPING_DELAY);
       });
     });
@@ -1778,7 +2229,7 @@
       button.addEventListener("click", () => {
         const id = button.dataset.poolTempAccount;
         const preset = button.dataset.poolTempPreset;
-        const temp = ((config.accountTemporary ||= {})[id] ||= { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null });
+        const temp = ((config.accountTemporary ||= {})[id] ||= { fallback: { kind: "leave" } });
         if (temp.untilReset === preset) {
           temp.untilReset = null;
         } else {
@@ -1788,91 +2239,255 @@
           if (durationInput) durationInput.value = "";
         }
         if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
-        syncTemporaryButtons(id);
+        body.querySelectorAll(`[data-pool-temp-preset][data-pool-temp-account="${id}"]`).forEach((btn) => {
+          const active = temp.untilReset === btn.dataset.poolTempPreset;
+          btn.dataset.active = String(active);
+          btn.setAttribute("aria-pressed", String(active));
+        });
+        syncPoolDynamicDom(id);
         saveSoon();
       });
     });
-    body.querySelectorAll("[data-pool-priority-exit]").forEach((input) => {
+    // Reserve inputs & details persistence
+    body.querySelectorAll("[data-pool-policy]").forEach((details) => {
+      details.addEventListener("toggle", () => {
+        if (details.open) state.expandedPolicies.add(details.dataset.poolPolicy);
+        else state.expandedPolicies.delete(details.dataset.poolPolicy);
+      });
+    });
+    body.querySelectorAll("[data-pool-reserve]").forEach((input) => {
       input.addEventListener("input", () => {
-        const id = input.dataset.poolPriorityAccount;
-        const exit = ((config.accountPriorityExit ||= {})[id] ||= {});
-        const key = input.dataset.poolPriorityExit;
+        const id = input.dataset.poolReserveAccount;
+        const reserve = ((config.accountReserves ||= {})[id] ||= {});
         const value = input.value.trim();
-        exit[key] = value === "" ? null : Number(value);
-        if (key === "durationMinutes" && value !== "") exit.untilReset = null;
-        syncPriorityButtons(id);
+        reserve[input.dataset.poolReserve] = value === "" ? null : Number(value);
+        const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
+          .filter(([key]) => reserve?.[key] != null)
+          .map(([key, name]) => `${name} ≥ ${reserve[key]}%`)
+          .join(" · ");
+        const summaryEl = body.querySelector(`[data-pool-reserve-summary="${id}"]`);
+        if (summaryEl) summaryEl.textContent = `保留额度 · ${summary || "不限制"}`;
+        syncPoolDynamicDom(id);
         saveSoon(POOL_TYPING_DELAY);
       });
     });
-    body.querySelectorAll("[data-pool-priority-preset]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const id = button.dataset.poolPriorityAccount;
-        const preset = button.dataset.poolPriorityPreset;
-        const exit = ((config.accountPriorityExit ||= {})[id] ||= { weeklyRemainingPercent: null, durationMinutes: null, untilReset: null });
-        if (exit.untilReset === preset) {
-          exit.untilReset = null;
-        } else {
-          exit.untilReset = preset;
-          exit.durationMinutes = null;
-          const durationInput = body.querySelector(`[data-pool-priority-exit="durationMinutes"][data-pool-priority-account="${id}"]`);
-          if (durationInput) durationInput.value = "";
-        }
-        syncPriorityButtons(id);
-        saveSoon();
+    // HTML5 Drag & Drop for schedule slots and accounts
+    body.querySelectorAll("[data-drag-slot]").forEach((el) => {
+      el.addEventListener("dragstart", (event) => {
+        if (event.target.closest("[data-drag-account]") && event.target.closest("[data-drag-account]") !== el) return;
+        state.dragPayload = { type: "slot", index: Number(el.dataset.dragSlot) };
+        try { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", `slot:${el.dataset.dragSlot}`); } catch {}
       });
+      el.addEventListener("dragover", (event) => {
+        if (!state.dragPayload) return;
+        event.preventDefault();
+        el.dataset.dragOver = "true";
+      });
+      el.addEventListener("dragleave", () => { delete el.dataset.dragOver; });
+      el.addEventListener("drop", (event) => {
+        event.preventDefault();
+        delete el.dataset.dragOver;
+        const payload = state.dragPayload;
+        state.dragPayload = null;
+        if (!payload) return;
+        const targetIdx = Number(el.dataset.dragSlot);
+        const targetGroupId = el.dataset.groupId || null;
+        if (payload.type === "slot") {
+          if (movePoolSlot(config, payload.index, targetIdx)) { renderAccounts(); saveSoon(); }
+        } else if (payload.type === "account") {
+          if (targetGroupId) {
+            setAccountPoolMode(config, payload.recordId, "auto", targetGroupId);
+          } else {
+            removeAccountFromSlots(config, payload.recordId);
+            const insertAt = Math.max(0, Math.min(targetIdx, config.poolSlots.length));
+            config.poolSlots.splice(insertAt, 0, { kind: "account", recordId: payload.recordId });
+            syncLegacyFromSlots(config);
+          }
+          renderAccounts();
+          saveSoon();
+        }
+      });
+      el.addEventListener("dragend", () => { state.dragPayload = null; });
     });
+    body.querySelectorAll("[data-drag-account]").forEach((el) => {
+      el.addEventListener("dragstart", (event) => {
+        event.stopPropagation();
+        state.dragPayload = { type: "account", recordId: el.dataset.dragAccount };
+        try { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", `account:${el.dataset.dragAccount}`); } catch {}
+      });
+      el.addEventListener("dragend", () => { state.dragPayload = null; });
+    });
+    const unassignedDrop = body.querySelector("[data-pool-drop-unassigned]");
+    if (unassignedDrop) {
+      unassignedDrop.addEventListener("dragover", (event) => {
+        if (state.dragPayload?.type === "account") event.preventDefault();
+      });
+      unassignedDrop.addEventListener("drop", (event) => {
+        event.preventDefault();
+        const payload = state.dragPayload;
+        state.dragPayload = null;
+        if (payload?.type === "account") {
+          setAccountPoolMode(config, payload.recordId, "none");
+          renderAccounts();
+          saveSoon();
+        }
+      });
+    }
   }
 
-  function accountMarkup(account, poolCtx = null) {
-    const id = String(account?.recordId || "");
-    const active = account?.active === true;
-    const { realName, alias, displayName, fullName, secondary } = accountDisplay(account);
-    const usageState = state.usage.get(id);
-    const renaming = state.editing === id;
-    const hasPool = !!poolCtx;
-    const poolBusy = state.poolBusy;
-    const inPool = hasPool && poolCtx.order.includes(id);
-    const rank = hasPool ? poolCtx.priority.indexOf(id) : -1;
-    const prioritized = rank >= 0;
-    const tempActive = hasPool && isPoolTemporary(poolCtx.config, id);
-    const poolCheckbox = hasPool
-      ? `<input type="checkbox" data-pool-account="${escapeHtml(id)}" aria-label="允许使用 ${escapeHtml(fullName)} 的额度" ${inPool ? "checked" : ""} ${poolBusy ? "disabled" : ""}>`
-      : "";
-    const poolBadges = hasPool
-      ? `<span class="cp-pool-badge" data-kind="${!inPool ? "none" : prioritized ? "priority" : "auto"}">${!inPool ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-pool-badge" data-kind="temporary">临时</span>' : ""}`
-      : "";
-    const nameMarkup = renaming
-      ? `<div class="cp-account-rename">${poolCheckbox}<input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
-      : `<div class="cp-account-name-line">${poolCheckbox}${prioritized ? `<span class="cp-pool-rank">${rank + 1}.</span>` : ""}<span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}${poolBadges}</div>`;
-    const routingSpan = hasPool ? `<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>` : "";
-    const healthItems = hasPool ? poolHealthItems(id) : [];
-    const healthMarkup = healthItems.length
-      ? `<div class="cp-pool-health-list">${healthItems.map((item) => `<span class="cp-pool-health" data-kind="${escapeHtml(item.kind)}">${escapeHtml(item.text)}</span>`).join("")}</div>`
-      : "";
-    const poolControls = hasPool
-      ? `<div class="cp-pool-controls">
-          <button type="button" class="cp-pool-chip" data-pool-priority-toggle="${escapeHtml(id)}" data-active="${prioritized}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${escapeHtml(fullName)}" ${poolBusy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>
-          <button type="button" class="cp-pool-chip" data-pool-temp-toggle="${escapeHtml(id)}" data-active="${tempActive}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${escapeHtml(fullName)}" ${poolBusy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button>
+  function standaloneSlotMarkup(account, slotIndex, slotTotal, config) {
+    if (!account) return "";
+    return `<div class="cp-sched-slot" data-pool-slot="${slotIndex}" data-drag-slot="${slotIndex}" draggable="true">${poolAccountRowMarkup(account, { slotIndex, slotTotal, groupId: null, config })}</div>`;
+  }
+
+  function groupSlotMarkup(group, slotIndex, slotTotal, byId, config) {
+    const busy = state.poolBusy;
+    const members = (group.members || [])
+      .filter((id) => byId.has(id))
+      .sort((a, b) => (poolRoutingInfo(b).score ?? -1) - (poolRoutingInfo(a).score ?? -1));
+    const editing = state.editingGroupId === group.id;
+    const titleMarkup = editing
+      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" style="height:24px;width:150px" data-pool-group-rename-input="${escapeHtml(group.id)}" value="${escapeHtml(state.groupNameDraft)}" maxlength="40" aria-label="小组名称"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-pool-group-rename-save="${escapeHtml(group.id)}">保存</button><button type="button" class="cp-account-button cp-btn-compact" data-pool-group-rename-cancel>取消</button></span></div>`
+      : `<span class="cp-group-title">${escapeHtml(group.name)}</span><button type="button" class="cp-account-pencil" data-pool-group-rename-start="${escapeHtml(group.id)}" title="重命名小组" aria-label="重命名小组">${pencilIcon()}</button><span class="cp-group-hint">${members.length} 个 · 按周评分</span>`;
+    const bodyMarkup = members.length
+      ? `<div class="cp-account-list" style="border:0;border-radius:0 0 10px 10px">${members.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex, slotTotal, groupId: group.id, config })).join("")}</div>`
+      : '<div class="cp-group-empty">空小组 · 可拖拽账户到此，或展开账户选择移入此组</div>';
+    return `<section class="cp-sched-slot" data-pool-slot="${slotIndex}" data-drag-slot="${slotIndex}" data-group-id="${escapeHtml(group.id)}" draggable="true">
+      <div class="cp-group-head">
+        <div class="cp-group-head-left">
+          <span class="cp-grip" title="拖动调整顺位" aria-hidden="true">⋮⋮</span>
+          <span class="cp-slot-num">${slotIndex + 1}</span>
+          ${titleMarkup}
         </div>
-        ${tempActive ? poolTemporaryEditor(id, poolCtx.config.accountTemporary?.[id], poolBusy) : ""}
-        ${prioritized ? poolPriorityExitEditor(id, poolCtx.config.accountPriorityExit?.[id], poolBusy) : ""}
-        ${poolReserveEditor(id, poolCtx.config.accountReserves?.[id], poolBusy || !inPool)}`
-      : "";
-    const priorityArrows = prioritized
-      ? `<button type="button" class="cp-account-button cp-btn-icon" data-pool-up="${escapeHtml(id)}" title="上移一位，按住 Shift 点击置顶" aria-label="上移账户 ${escapeHtml(fullName)}" ${poolBusy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-account-button cp-btn-icon" data-pool-down="${escapeHtml(id)}" title="下移一位，按住 Shift 点击置底" aria-label="下移账户 ${escapeHtml(fullName)}" ${poolBusy || rank === poolCtx.priority.length - 1 ? "disabled" : ""}>↓</button>`
-      : "";
-    const actionBusy = state.switching || state.deleting || state.webLoginStarting;
-    return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}" data-has-pool="${hasPool}" data-prioritized="${prioritized}">
-      <div class="cp-account-main">
-        ${nameMarkup}
-        <div class="cp-account-row-sub">
-          <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}${routingSpan}</div>
-          ${healthMarkup}
-          <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
-          ${poolControls}
+        <div class="cp-group-head-right">
+          <button type="button" class="cp-account-button cp-btn-icon" data-pool-slot-up="${slotIndex}" title="上移，按住 Shift 置顶" aria-label="上移小组" ${busy || slotIndex <= 0 ? "disabled" : ""}>↑</button>
+          <button type="button" class="cp-account-button cp-btn-icon" data-pool-slot-down="${slotIndex}" title="下移，按住 Shift 置底" aria-label="下移小组" ${busy || slotIndex >= slotTotal - 1 ? "disabled" : ""}>↓</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-group-delete="${escapeHtml(group.id)}" title="解散小组（成员移回未参与）" ${busy ? "disabled" : ""}>解散</button>
         </div>
       </div>
-      <div class="cp-account-row-actions">${priorityArrows}<button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
+      ${bodyMarkup}
+    </section>`;
+  }
+
+  function poolAccountRowMarkup(account, ctx) {
+    const id = String(account?.recordId || "");
+    const active = account?.active === true;
+    const { config, slotIndex, slotTotal, groupId } = ctx;
+    const { realName, alias, displayName, secondary } = accountDisplay(account);
+    const usageState = state.usage.get(id);
+    const renaming = state.editing === id;
+    const open = state.expandedAccounts.has(id);
+    const menuOpen = state.openMenuId === id;
+    const inPool = slotIndex >= 0;
+    const isStandalone = inPool && !groupId;
+    const mode = !inPool ? "none" : isStandalone ? "priority" : "auto";
+    const tempActive = isPoolTemporary(config, id);
+    const temp = config.accountTemporary?.[id];
+    const poolBusy = state.poolBusy;
+    const actionBusy = state.switching || state.deleting || state.webLoginStarting;
+    const groups = poolGroups(config);
+
+    const leadSlot = isStandalone
+      ? `<span class="cp-grip" title="拖动调整顺位" aria-hidden="true">⋮⋮</span><span class="cp-slot-num">${slotIndex + 1}</span>`
+      : "";
+    const tempBadge = tempActive
+      ? `<span class="cp-pool-badge" data-kind="temporary" title="${escapeHtml(temporaryHintText(id, temp, config) || "待设置条件")}">临时→${escapeHtml(fallbackLabel(config, temp?.fallback, true))}</span>`
+      : "";
+    const nameMarkup = renaming
+      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
+      : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}${tempBadge}</div>`;
+    const routingSpan = `<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>`;
+    const primaryBtn = active
+      ? `<button type="button" class="cp-account-button cp-btn-compact cp-acc-btn-ghost" data-cp-switch="${escapeHtml(id)}" disabled>使用中</button>`
+      : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
+
+    const moveMenuItems = isStandalone
+      ? `<hr>
+         <button type="button" data-pool-slot-up="${slotIndex}" ${poolBusy || slotIndex <= 0 ? "disabled" : ""}>上移（Shift 置顶）</button>
+         <button type="button" data-pool-slot-down="${slotIndex}" ${poolBusy || slotIndex >= slotTotal - 1 ? "disabled" : ""}>下移（Shift 置底）</button>
+         <button type="button" data-pool-slot-top="${slotIndex}" ${poolBusy || slotIndex <= 0 ? "disabled" : ""}>移到最前</button>`
+      : "";
+    const quickJoinItems = !inPool
+      ? `<hr><button type="button" data-pool-mode="auto" data-pool-mode-account="${escapeHtml(id)}" ${poolBusy ? "disabled" : ""}>加入自动分配组</button><button type="button" data-pool-mode="priority" data-pool-mode-account="${escapeHtml(id)}" ${poolBusy ? "disabled" : ""}>加入优先顺序位</button>`
+      : `<hr><button type="button" data-pool-mode="none" data-pool-mode-account="${escapeHtml(id)}" ${poolBusy ? "disabled" : ""}>移出聚合池</button>`;
+    const menuHtml = menuOpen
+      ? `<div class="cp-more-menu" role="menu">
+          <button type="button" data-cp-usage-retry="${escapeHtml(id)}">刷新额度</button>
+          ${moveMenuItems}
+          ${quickJoinItems}
+          <hr>
+          <button type="button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${active ? "删除（当前不可删）" : state.deleting === id ? "删除中…" : "删除账户"}</button>
+        </div>`
+      : "";
+
+    let detailMarkup = "";
+    if (open) {
+      const healthItems = poolHealthItems(id);
+      const healthHtml = healthItems.length
+        ? `<div class="cp-pool-health-list">${healthItems.map((item) => `<span class="cp-pool-health" data-kind="${escapeHtml(item.kind)}">${escapeHtml(item.text)}</span>`).join("")}</div>`
+        : "";
+      const groupPicker = mode === "auto" && groups.length > 0
+        ? `<label class="cp-pool-row-inline"><span>所属小组</span><select class="cp-pool-select" data-pool-group-select="${escapeHtml(id)}" aria-label="所属自动小组" ${poolBusy ? "disabled" : ""}>${groups.map((g) => `<option value="${escapeHtml(g.id)}" ${g.id === groupId ? "selected" : ""}>${escapeHtml(g.name)}</option>`).join("")}</select></label>`
+        : "";
+      detailMarkup = `<div class="cp-acc-detail" data-cp-acc-detail="${escapeHtml(id)}">
+        <div class="cp-acc-detail-grid">
+          <div class="cp-detail-card">
+            <h4 class="cp-detail-card-title">额度与重置卡</h4>
+            <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
+            ${healthHtml}
+          </div>
+          <div class="cp-detail-card">
+            <h4 class="cp-detail-card-title">聚合池分配</h4>
+            <div class="cp-seg" role="group" aria-label="账户聚合位置">
+              <button type="button" data-pool-mode="none" data-pool-mode-account="${escapeHtml(id)}" data-active="${mode === "none"}" ${poolBusy ? "disabled" : ""}>不参与</button>
+              <button type="button" data-pool-mode="auto" data-pool-mode-account="${escapeHtml(id)}" data-active="${mode === "auto"}" ${poolBusy ? "disabled" : ""}>自动</button>
+              <button type="button" data-pool-mode="priority" data-pool-mode-account="${escapeHtml(id)}" data-active="${mode === "priority"}" ${poolBusy ? "disabled" : ""}>优先</button>
+            </div>
+            ${groupPicker}
+            <label class="cp-pool-check" style="margin-top:2px"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span>临时加入 / 达标后回退</span></label>
+            ${tempActive ? poolTemporaryEditor(id, temp, config, poolBusy) : ""}
+            ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool)}
+          </div>
+        </div>
+      </div>`;
+    }
+    return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}" ${!isStandalone ? `data-drag-account="${escapeHtml(id)}" draggable="true"` : ""}>
+      <div class="cp-acc-line" data-cp-row-toggle="${escapeHtml(id)}">
+        <div class="cp-acc-lead"><span class="cp-acc-chev" aria-hidden="true">▶</span>${leadSlot}</div>
+        <div class="cp-account-main">
+          ${nameMarkup}
+          <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}${routingSpan}</div>
+        </div>
+        <div class="cp-acc-meters" data-cp-meter-slot="${escapeHtml(id)}">${compactMetersMarkup(usageState)}</div>
+        <div class="cp-acc-actions">
+          ${primaryBtn}
+          <div class="cp-more-wrap">
+            <button type="button" class="cp-icon-btn" data-cp-more-toggle="${escapeHtml(id)}" aria-label="更多操作" aria-expanded="${menuOpen}">⋯</button>
+            ${menuHtml}
+          </div>
+        </div>
+      </div>
+      ${detailMarkup}
+    </div>`;
+  }
+
+  function legacyAccountMarkup(account) {
+    const id = String(account?.recordId || "");
+    const active = account?.active === true;
+    const { realName, alias, displayName, secondary } = accountDisplay(account);
+    const usageState = state.usage.get(id);
+    const renaming = state.editing === id;
+    const nameMarkup = renaming
+      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
+      : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>`;
+    const actionBusy = state.switching || state.deleting || state.webLoginStarting;
+    return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
+      <div class="cp-account-main">
+        ${nameMarkup}
+        <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
+        <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
+      </div>
+      <div class="cp-account-row-actions"><button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
     </div>`;
   }
 
@@ -1948,7 +2563,7 @@
   function extrasMarkup(entry, account) {
     if (!entry?.usage) return "";
     const recordId = String(account.recordId || "");
-    const parts = [`<span>${escapeHtml(core.usageScopeLabel(entry.usage, account))}</span>`];
+    const parts = [];
     const balance = creditsText(entry.usage.credits);
     if (balance) parts.push(`<span>余额 <strong>${escapeHtml(balance)}</strong> credits</span>`);
     const resets = resetCount(entry.usage);
@@ -1961,7 +2576,8 @@
         ? `<button type="button" class="cp-reset-toggle" data-cp-reset-toggle="${escapeHtml(recordId)}" aria-expanded="${panel?.open === true}">${escapeHtml(label)}${panel?.open ? " ▾" : " ▸"}</button>${badge}`
         : `<span>${escapeHtml(label)}</span>${badge}`);
     }
-    return `<div class="cp-account-extras">${parts.join("")}</div>${panel?.open ? resetPanelMarkup(recordId, panel) : ""}`;
+    if (!parts.length && !panel?.open) return "";
+    return `${parts.length ? `<div class="cp-account-extras">${parts.join("")}</div>` : ""}${panel?.open ? resetPanelMarkup(recordId, panel) : ""}`;
   }
 
   function resetPanelMarkup(recordId, panel) {
@@ -2299,12 +2915,12 @@
       state.accounts = state.accounts.filter((value) => String(value?.recordId || "") !== recordId);
       state.usage.delete(recordId);
       if (state.pool) {
-        state.pool.accountOrder = state.pool.accountOrder.filter((id) => id !== recordId);
-        state.pool.accountPriority = state.pool.accountPriority.filter((id) => id !== recordId);
+        removeAccountFromSlots(state.pool, recordId);
         delete state.pool.accountReserves[recordId];
         delete state.pool.accountTemporary[recordId];
         delete state.pool.accountPriorityExit[recordId];
         state.tempDraftAccounts.delete(recordId);
+        state.expandedAccounts.delete(recordId);
       }
       setMessage("已删除保存的账户。", "success");
     } catch (error) {
@@ -2571,6 +3187,11 @@
     state.poolModels = [];
     state.poolBusy = false;
     state.poolAdvancedOpen = false;
+    state.expandedAccounts.clear();
+    state.openMenuId = "";
+    state.editingGroupId = "";
+    state.groupNameDraft = "";
+    state.dragPayload = null;
     state.tempDraftAccounts.clear();
     state.poolSaveState = { kind: "idle", text: "" };
     const overlay = document.createElement("div");
@@ -2588,18 +3209,33 @@
           </div>
           <p class="cp-account-subtitle" data-cp-subtitle></p>
         </div>
-        <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
+        <div class="cp-account-header-actions">
+          <button type="button" class="cp-icon-btn" data-pool-refresh-all hidden title="刷新全部账户额度" aria-label="刷新全部账户额度">${refreshIcon()}</button>
+          <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
+        </div>
       </header>
       <div class="cp-account-body" data-cp-body aria-live="polite"></div>
+      <footer class="cp-account-footer" data-cp-footer hidden></footer>
     </section>`;
+    overlay.querySelector("[data-pool-refresh-all]")?.addEventListener("click", () => refreshAllUsage());
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay || event.target.closest(".cp-account-close")) {
         closeModal();
         return;
       }
+      if (state.openMenuId && !event.target.closest(".cp-more-wrap")) {
+        state.openMenuId = "";
+        renderAccounts();
+      }
     });
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
+        if (state.openMenuId) {
+          event.preventDefault();
+          state.openMenuId = "";
+          renderAccounts();
+          return;
+        }
         event.preventDefault();
         closeModal();
         return;

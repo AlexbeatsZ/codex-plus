@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 28;
+  const VERSION = 29;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -369,13 +369,13 @@
 
   function accountExtrasMarkup(usage, recordId) {
     if (!usage) return "";
-    const account = state.subscriptionAccounts.find(row => row.recordId === recordId);
-    const parts = [core.usageScopeLabel(usage, account)];
+    const parts = [];
     const credits = usage.credits;
     if (credits?.unlimited === true) parts.push("余额 不限");
     else if (credits && Number.isFinite(Number(credits.balance))) parts.push(`余额 ${Number(credits.balance).toLocaleString("zh-CN", { maximumFractionDigits: 2 })} credits`);
     const resets = Number(usage.rate_limit_reset_credits?.available_count);
     if (Number.isFinite(resets)) parts.push(`重置卡 ${resets} 张`);
+    if (!parts.length) return "";
     return `<div class="cp-sub-usage-status" data-sub-usage-extras><span>${esc(parts.join(" · "))}</span></div>`;
   }
 

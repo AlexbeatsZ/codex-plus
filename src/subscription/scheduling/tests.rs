@@ -384,6 +384,122 @@ async fn priority_exit_demotes_to_auto_while_preserving_orthogonal_temporary_joi
     assert!(!end.account_temporary.contains_key(&c));
 }
 
+#[tokio::test]
+async fn pool_slots_schedule_sequential_accounts_and_multiple_auto_groups() {
+    use config::PoolSlot;
+
+    let mut f = fixture().await;
+    let (a, b, c) = (f.ids[0].clone(), f.ids[1].clone(), f.ids[2].clone());
+    // Ordered schedule: [Group("tier1", [b, c]), Account(a)]
+    // Inside tier1, weekly score ranks c (90%/2d = 45%/d) ahead of b (60%/4d = 15%/d).
+    // Only when both b and c are unavailable does scheduling advance to slot 1 (Account(a)).
+    f.config.pool_slots = vec![
+        PoolSlot::Group {
+            id: "tier1".into(),
+            name: "主力组".into(),
+            members: vec![b.clone(), c.clone()],
+        },
+        PoolSlot::Account {
+            record_id: a.clone(),
+        },
+    ];
+    f.api.save(f.config.clone()).unwrap();
+    let saved = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert_eq!(saved.account_order, vec![b.clone(), c.clone(), a.clone()]);
+    assert_eq!(saved.account_priority, vec![a.clone()]);
+
+    f.api.quota.record(&a, Some(usage(10., 10., 1))); // huge score (90%/d), but slot 1!
+    f.api.quota.record(&b, Some(usage(10., 40., 4))); // 60%/4d = 15%/d, slot 0
+    f.api.quota.record(&c, Some(usage(10., 10., 2))); // 90%/2d = 45%/d, slot 0
+    assert_eq!(send(&f, "group-s1").await.1, c);
+
+    // Exhaust c's 5h window -> falls back to b inside tier1 (still ahead of slot 1 Account(a))
+    f.api.quota.record(&c, Some(usage(100., 10., 2)));
+    assert_eq!(send(&f, "group-s2").await.1, b);
+
+    // Exhaust b's 5h window -> entire tier1 unavailable -> advances to slot 1 Account(a)
+    f.api.quota.record(&b, Some(usage(100., 40., 4)));
+    assert_eq!(send(&f, "group-s3").await.1, a);
+
+    // When tier1 recovers:
+    // - without force_priority, existing session "group-s3" keeps affinity on a
+    // - with force_priority, higher slot (tier1 -> c) overrides lower-slot affinity on a!
+    f.api.quota.record(&c, Some(usage(10., 10., 2)));
+    assert_eq!(send(&f, "group-s3").await.1, a);
+
+    let mut forced = SubscriptionConfig::load(&f.api.paths).unwrap();
+    forced.force_priority = true;
+    f.api.save(forced).unwrap();
+    f.api.quota.record(&a, Some(usage(10., 10., 1)));
+    f.api.quota.record(&b, Some(usage(100., 40., 4)));
+    f.api.quota.record(&c, Some(usage(10., 10., 2)));
+    assert_eq!(send(&f, "group-s3").await.1, c);
+}
+
+#[tokio::test]
+async fn conditional_transition_moves_account_to_configured_fallback_group_on_short_remaining() {
+    use config::{FallbackTarget, PoolSlot};
+
+    let mut f = fixture().await;
+    let (a, b, c) = (f.ids[0].clone(), f.ids[1].clone(), f.ids[2].clone());
+    // Schedule: [Account(a), Group("g1", [b]), Group("g2", [c])]
+    // Account a has a temporary rule: when 5h remaining <= 30%, transition into Group("g2").
+    f.config.pool_slots = vec![
+        PoolSlot::Account {
+            record_id: a.clone(),
+        },
+        PoolSlot::Group {
+            id: "g1".into(),
+            name: "日常组".into(),
+            members: vec![b.clone()],
+        },
+        PoolSlot::Group {
+            id: "g2".into(),
+            name: "备用组".into(),
+            members: vec![c.clone()],
+        },
+    ];
+    f.config.account_temporary.insert(
+        a.clone(),
+        AccountTemporary {
+            short_remaining_percent: Some(30),
+            fallback: Some(FallbackTarget::Group {
+                group_id: "g2".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    f.api.save(f.config.clone()).unwrap();
+    f.api.quota.record(&a, Some(usage(50., 20., 5))); // 5h remaining = 50% > 30% -> stays in slot 0
+    f.api.quota.record(&b, Some(usage(20., 20., 5)));
+    f.api.quota.record(&c, Some(usage(20., 20., 5)));
+    assert_eq!(send(&f, "fallback-s1").await.1, a);
+
+    // Now a's 5h used jumps to 75% (remaining 25% <= 30%) -> triggers transition into g2!
+    // In the very same request, a is now in slot 2 (g2), so slot 0 (g1 -> b) wins immediately!
+    f.api.quota.record(&a, Some(usage(75., 20., 5)));
+    assert_eq!(send(&f, "fallback-s2").await.1, b);
+
+    let after = SubscriptionConfig::load(&f.api.paths).unwrap();
+    assert!(!after.account_temporary.contains_key(&a));
+    assert!(after.account_order.contains(&a));
+    assert_eq!(
+        after.pool_slots,
+        vec![
+            PoolSlot::Group {
+                id: "g1".into(),
+                name: "日常组".into(),
+                members: vec![b],
+            },
+            PoolSlot::Group {
+                id: "g2".into(),
+                name: "备用组".into(),
+                members: vec![c, a],
+            },
+        ]
+    );
+}
+
 mod cache_tests {
     use super::*;
     use crate::subscription::cache::{Request, TURN_STATE};

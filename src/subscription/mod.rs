@@ -323,6 +323,9 @@ impl SubscriptionApi {
     }
 
     pub fn save(&self, mut config: SubscriptionConfig) -> anyhow::Result<Value> {
+        if !config.pool_slots.is_empty() {
+            config.sync_from_slots();
+        }
         config
             .account_priority
             .retain(|id| config.account_order.contains(id));

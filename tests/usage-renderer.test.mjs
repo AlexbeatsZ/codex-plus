@@ -17,7 +17,7 @@ function setup(usage) {
   return dom;
 }
 
-test("usage scope follows this account's latest successful response, including missing flags", async () => {
+test("account rows never show shared-usage scope labels for any flag value", async () => {
   const replies = [true, false, undefined, "true"];
   let calls = 0;
   const dom = setup(async () => ({
@@ -26,9 +26,9 @@ test("usage scope follows this account's latest successful response, including m
   try {
     dom.window.__codexPlusAccounts.open();
     const doc = dom.window.document;
-    for (const label of ["ChatGPT 与 Codex 共享额度", "未显示 ChatGPT 共享额度", "共享状态未知", "共享状态未知"]) {
+    for (let i = 0; i < replies.length; i += 1) {
       await flush();
-      assert.equal(doc.querySelector(".cp-account-extras").textContent, label);
+      assert.doesNotMatch(doc.body.textContent, /共享/);
       assert.match(doc.body.textContent, /剩余 75%/);
       if (calls < replies.length) doc.querySelector("[data-cp-usage-retry]").click();
     }

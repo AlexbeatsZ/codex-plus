@@ -200,8 +200,7 @@ test("API overview and subscription config display account quota in UTC+8 and su
     dom.window.__codexPlusApi.open(); await flush();
     const overview = dom.window.document.querySelector("[data-api-sub-overview]");
     assert.ok(overview);
-    assert.match(overview.querySelector('[data-sub-usage-account="a"]').textContent, /ChatGPT 与 Codex 共享额度/);
-    assert.match(overview.querySelector('[data-sub-usage-account="b"]').textContent, /未显示 ChatGPT 共享额度/);
+    assert.doesNotMatch(overview.textContent, /共享/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 40%/);
     assert.match(overview.textContent, /5 小时额度 · 剩余 80%/);
     assert.match(overview.textContent, /11月19日 18:31/);
