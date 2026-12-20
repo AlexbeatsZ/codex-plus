@@ -4,289 +4,256 @@ import test from "node:test";
 import { JSDOM } from "jsdom";
 
 const coreScript = await readFile(new URL("../assets/core.js", import.meta.url), "utf8");
-const script = await readFile(new URL("../assets/api-providers.js", import.meta.url), "utf8");
-const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
+const rendererScript = await readFile(new URL("../assets/renderer.js", import.meta.url), "utf8");
+const apiScript = await readFile(new URL("../assets/api-providers.js", import.meta.url), "utf8");
+const flush = async (times = 6) => { for (let i = 0; i < times; i++) await new Promise(resolve => setTimeout(resolve, 0)); };
 
-async function setup(config = {}, quotaStates = [], usages = {}, schedulingStates = []) {
+async function setupAccounts(config = {}, quotaStates = [], usages = {}, schedulingStates = [], accountStates = []) {
   const saves = [];
+  const baseConfig = {
+    enabled: true,
+    accountPriority: ["a", "b"],
+    accountOrder: ["a", "b"],
+    poolSlots: [],
+    models: [],
+    proxyUrl: "",
+    accountReserves: {},
+    accountTemporary: {},
+    accountPriorityExit: {},
+    ...config,
+  };
+  const accountIds = [...new Set(["a", "b", ...(baseConfig.accountOrder || [])])];
+  const accounts = accountIds.map(recordId => ({ recordId, email: `${recordId}@example.test` }));
   const dom = new JSDOM("<!doctype html><html><head><style>input { appearance:none }</style></head><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
   dom.window.codexPlusInvoke = async (path, payload) => {
-    if (path === "/api-providers/list") return { status: "ok", providers: [{ id: "chatgpt-subscription", kind: "subscription", name: "ChatGPT 订阅", enabled: true, models: [] }] };
-    if (path === "/api-providers/subscription/get") return {
-      status: "ok", config: { enabled: true, accountPriority: ["a", "b"], accountOrder: ["a", "b"], models: [], proxyUrl: "", ...config },
-      accounts: [...new Set(["a", "b", ...(config.accountOrder || [])])].map(recordId => ({ recordId, email: `${recordId}@example.test` })), quotaStates, schedulingStates,
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts,
+      subscription: { config: baseConfig, quotaStates, schedulingStates, accountStates, blockedAccounts: [] },
     };
     if (path === "/accounts/usage") return { status: "ok", usage: usages[payload.recordId] };
-    if (path === "/api-providers/subscription/save") { saves.push(structuredClone(payload)); return { status: "ok", config: payload }; }
+    if (path === "/api-providers/subscription/save") {
+      saves.push(structuredClone(payload));
+      return { status: "ok", config: payload, quotaStates: [], schedulingStates, accountStates: [], blockedAccounts: [] };
+    }
     return { status: "ok", models: [] };
   };
   dom.window.eval(coreScript);
-  dom.window.eval(script);
-  dom.window.__codexPlusApi.open(); await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush();
-  const input = (id, key) => dom.window.document.querySelector(`[data-sub-reserve-account="${id}"][data-sub-reserve="${key}"]`);
-  const set = (id, key, value) => { const node = input(id, key); node.value = value; node.dispatchEvent(new dom.window.Event("input", { bubbles: true })); };
-  return { dom, saves, input, set };
+  dom.window.eval(rendererScript);
+  dom.window.__codexPlusAccounts.open();
+  await flush(10);
+  const doc = dom.window.document;
+  const expand = async (id) => {
+    const row = doc.querySelector(`[data-cp-row-toggle="${id}"]`);
+    if (row && row.getAttribute("aria-expanded") !== "true") {
+      row.click();
+      await flush(4);
+    }
+  };
+  const input = (id, key) => doc.querySelector(`[data-pool-reserve-account="${id}"][data-pool-reserve="${key}"]`);
+  const set = async (id, key, value) => {
+    await expand(id);
+    const node = input(id, key);
+    node.value = value;
+    node.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  };
+  const dragAccountTo = async (id, selector) => {
+    doc.querySelector(`[data-drag-account="${id}"]`).dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+    doc.querySelector(selector).dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
+    await flush(4);
+  };
+  return { dom, saves, expand, input, set, dragAccountTo };
 }
 
-test("API overview follows manual priority after moving and removing accounts without changing pool order", async () => {
-  const config = { accountOrder: ["c", "a", "d", "e"], accountPriority: ["a", "d", "e"] };
-  const { dom, saves } = await setup(config);
-  const { document } = dom.window;
-  const cards = () => Array.from(document.querySelectorAll(".cp-api-sub-card"), card => [
-    card.querySelector("[data-sub-usage-account]").dataset.subUsageAccount,
-    card.querySelector(".cp-sub-badge").textContent,
-  ]);
+test("API overview reflects poolSlots groups and standalone order and routes configuration to Account Management", async () => {
+  const dom = new JSDOM("<!doctype html><html><head></head><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
+  const resetSec = Math.floor(Date.UTC(2026, 10, 19, 10, 31, 0) / 1000);
+  const config = {
+    enabled: true,
+    accountOrder: ["e", "d", "c", "a"],
+    accountPriority: ["e", "d"],
+    poolSlots: [
+      { kind: "account", recordId: "e" },
+      { kind: "account", recordId: "d" },
+      { kind: "group", id: "daily", name: "日常组", members: ["c", "a"] },
+    ],
+    models: [],
+    proxyUrl: "",
+  };
+  const accounts = ["a", "b", "c", "d", "e"].map(recordId => ({ recordId, email: `${recordId}@example.test` }));
+  dom.window.codexPlusInvoke = async (path) => {
+    if (path === "/api-providers/list") return { status: "ok", providers: [{ id: "chatgpt-subscription", kind: "subscription", name: "ChatGPT 订阅", enabled: true, models: [] }] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config, accounts, quotaStates: [], schedulingStates: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts, subscription: { config, quotaStates: [], schedulingStates: [], accountStates: [], blockedAccounts: [] } };
+    if (path === "/accounts/usage") return {
+      status: "ok",
+      usage: {
+        rate_limit: {
+          primary_window: { used_percent: 20, limit_window_seconds: 18000, reset_at: resetSec },
+          secondary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: resetSec + 86400 },
+        },
+      },
+    };
+    return { status: "ok", models: [] };
+  };
   try {
-    document.querySelector('[data-sub-up="e"]').click();
-    document.querySelector('[data-sub-priority-toggle="a"]').click();
-    await dom.window.__codexPlusApi.flushSaves();
-    assert.deepEqual(saves.at(-1).accountOrder, config.accountOrder);
-    assert.deepEqual(saves.at(-1).accountPriority, ["e", "d"]);
-    // Return the saved order with stale, nonparticipating and duplicate IDs on reload.
-    config.accountPriority = ["missing", "b", "e", "e", "d"];
-    const before = saves.length;
-    document.querySelector("[data-sub-back]").click();
-    await flush();
-    assert.deepEqual(cards().map(([id]) => id), ["e", "d", "c", "a", "b"]);
-    assert.deepEqual(cards().slice(0, 2), [["e", "优先 #1"], ["d", "优先 #2"]]);
-    assert.equal(cards().at(-1)[1], "未加入池");
-    assert.equal(saves.length, before);
-  } finally { dom.window.close(); }
-});
+    dom.window.eval(coreScript);
+    dom.window.eval(rendererScript);
+    dom.window.eval(apiScript);
+    dom.window.__codexPlusApi.open();
+    await flush(10);
+    const { document } = dom.window;
+    const overview = document.querySelector("[data-api-sub-overview]");
+    assert.ok(overview);
+    assert.doesNotMatch(overview.textContent, /共享|UTC\+8/);
+    assert.match(overview.textContent, /11月19日 18:31/);
+    const cards = Array.from(document.querySelectorAll(".cp-api-sub-card"), card => [
+      card.querySelector("[data-sub-usage-account]").dataset.subUsageAccount,
+      card.querySelector(".cp-sub-badge").textContent,
+    ]);
+    assert.deepEqual(cards, [
+      ["e", "顺位 #1"],
+      ["d", "顺位 #2"],
+      ["c", "日常组 · #3"],
+      ["a", "日常组 · #3"],
+      ["b", "未参与"],
+    ]);
 
-test("Shift-click moves only the selected priority account to either edge and saves the order", async () => {
-  const accountOrder = ["a", "b", "c", "d", "e"];
-  const { dom, saves } = await setup({ accountOrder, accountPriority: ["a", "b", "c", "d"] });
-  const { document, MouseEvent } = dom.window;
-  const arrow = direction => document.querySelector(`[data-sub-${direction}="c"]`);
-  const ranks = () => Array.from(document.querySelectorAll("[data-sub-up]"), b => b.dataset.subUp);
-  try {
-    assert.match(arrow("up").title, /Shift.*置顶/);
-    arrow("up").dispatchEvent(new MouseEvent("click", { shiftKey: true }));
-    assert.deepEqual(ranks(), ["c", "a", "b", "d"]);
-    assert.ok(arrow("up").disabled);
-    assert.equal(document.activeElement, arrow("down"));
-    await dom.window.__codexPlusApi.flushSaves();
-    assert.deepEqual(saves.at(-1).accountPriority, ranks());
-    assert.match(arrow("down").title, /Shift.*置底/);
-    arrow("down").dispatchEvent(new MouseEvent("click", { shiftKey: true }));
-    assert.deepEqual(ranks(), ["a", "b", "d", "c"]);
-    assert.ok(arrow("down").disabled);
-    assert.equal(document.activeElement, arrow("up"));
-    await dom.window.__codexPlusApi.flushSaves();
-    assert.deepEqual(saves.at(-1).accountPriority, ranks());
-    assert.deepEqual(saves.at(-1).accountOrder, accountOrder);
-    arrow("up").click();
-    assert.deepEqual(ranks(), ["a", "b", "c", "d"]);
-    arrow("down").click();
-    assert.deepEqual(ranks(), ["a", "b", "d", "c"]);
+    // Clicking the subscription edit button closes API modal and opens unified Account Management
+    document.querySelector('[data-api-edit="chatgpt-subscription"]').click();
+    await flush(10);
+    assert.equal(document.getElementById("codex-plus-api-modal"), null);
+    assert.ok(document.getElementById("codex-plus-account-modal"));
   } finally { dom.window.close(); }
 });
 
 test("auto activation defaults off, persists through reorder and saves explicit opt-in", async () => {
-  const { dom, saves } = await setup();
+  const { dom, saves, dragAccountTo } = await setupAccounts();
   try {
-    const checkbox = () => dom.window.document.querySelector("[data-sub-auto-activate]");
-    assert.match(checkbox().closest("label").textContent, /5h 和每周计时.*当前账户.*极短消息/);
-    assert.equal(checkbox().checked, false);
-    checkbox().checked = true;
-    checkbox().dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-    dom.window.document.querySelector('[data-sub-up="b"]').click();
-    assert.equal(checkbox().checked, true);
-    assert.doesNotMatch(dom.window.document.body.textContent, /UTC\+8|HTTP 代理/);
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    const doc = dom.window.document;
+    doc.querySelector("[data-pool-advanced-toggle]").click();
+    await flush(4);
+    const toggle = () => doc.querySelector("[data-pool-auto-activate]");
+    assert.match(toggle().closest("label").textContent, /5h 和每周计时.*当前账户.*极短消息/);
+    assert.equal(toggle().checked, false);
+    toggle().checked = true;
+    toggle().dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await dragAccountTo("b", '[data-insert="0"]');
+    assert.equal(toggle().checked, true);
+    assert.doesNotMatch(doc.body.textContent, /UTC\+8|HTTP 代理/);
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(6);
     assert.equal(saves.at(-1).autoActivate, true);
   } finally { dom.window.close(); }
 });
 
 test("auto activation can be disabled from an enabled configuration", async () => {
-  const { dom, saves } = await setup({ autoActivate: true });
+  const { dom, saves } = await setupAccounts({ autoActivate: true });
   try {
-    const checkbox = dom.window.document.querySelector("[data-sub-auto-activate]");
-    assert.equal(checkbox.checked, true);
-    checkbox.click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    const doc = dom.window.document;
+    doc.querySelector("[data-pool-advanced-toggle]").click();
+    await flush(4);
+    const toggle = doc.querySelector("[data-pool-auto-activate]");
+    assert.equal(toggle.checked, true);
+    toggle.click();
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(6);
     assert.equal(saves.at(-1).autoActivate, false);
   } finally { dom.window.close(); }
 });
 
 test("legacy configs leave reserve inputs blank and each account saves independent thresholds", async () => {
-  const { dom, saves, input, set } = await setup();
+  const { dom, saves, expand, input, set, dragAccountTo } = await setupAccounts();
   try {
+    await expand("a");
     assert.equal(input("a", "shortTermPercent").value, "");
-    set("a", "shortTermPercent", "21"); set("a", "longTermPercent", "30"); set("b", "longTermPercent", "0");
-    dom.window.document.querySelector('[data-sub-up="b"]').click();
+    await set("a", "shortTermPercent", "21");
+    await set("a", "longTermPercent", "30");
+    await set("b", "longTermPercent", "0");
+    await dragAccountTo("b", '[data-insert="0"]');
     assert.equal(input("a", "shortTermPercent").value, "21");
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(6);
+    assert.deepEqual(saves.at(-1).accountOrder, ["b", "a"]);
     assert.deepEqual(saves.at(-1).accountPriority, ["b", "a"]);
     assert.deepEqual(saves.at(-1).accountReserves, { a: { shortTermPercent: 21, longTermPercent: 30 }, b: { longTermPercent: 0 } });
   } finally { dom.window.close(); }
 });
 
-test("clearing a threshold disables it and unchecking an account preserves its settings", async () => {
-  const { dom, saves, input, set } = await setup({ accountReserves: { a: { shortTermPercent: 21, longTermPercent: 35 }, deleted: { longTermPercent: 90 } } });
+test("clearing a threshold disables it and moving an account to unassigned preserves its settings", async () => {
+  const { dom, saves, input, set, dragAccountTo } = await setupAccounts({
+    accountReserves: { a: { shortTermPercent: 21, longTermPercent: 35 }, deleted: { longTermPercent: 90 } },
+  });
   try {
-    set("a", "shortTermPercent", "");
-    dom.window.document.querySelector('[data-sub-account="a"]').click();
+    await set("a", "shortTermPercent", "");
+    await dragAccountTo("a", "[data-pool-drop-unassigned]");
     assert.equal(input("a", "longTermPercent").disabled, true);
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(6);
     assert.deepEqual(saves.at(-1).accountOrder, ["b"]);
     assert.deepEqual(saves.at(-1).accountReserves, { a: { shortTermPercent: null, longTermPercent: 35 } });
   } finally { dom.window.close(); }
 });
 
 test("invalid reserve percentages are blocked before any save and valid edits survive retry", async () => {
-  const { dom, saves, set } = await setup();
+  const { dom, saves, set } = await setupAccounts();
   try {
     for (const value of ["-1", "101", "20.5"]) {
-      set("a", "shortTermPercent", value);
-      await dom.window.__codexPlusApi.flushSaves(); await flush();
+      await set("a", "shortTermPercent", value);
+      await dom.window.__codexPlusAccounts.flushSaves();
+      await flush(4);
       assert.equal(saves.length, 0);
     }
-    set("a", "shortTermPercent", "100");
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
+    await set("a", "shortTermPercent", "100");
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(4);
     assert.equal(saves.at(-1).accountReserves.a.shortTermPercent, 100);
   } finally { dom.window.close(); }
 });
 
 test("reserve status is rendered separately from cooldown timestamps", async () => {
-  const { dom } = await setup({ accountReserves: { a: { longTermPercent: 21 } } }, [{ recordId: "a", status: "reserved", reason: "长期额度剩余 21.0% ≤ 保留 21%" }]);
+  const { dom, expand } = await setupAccounts(
+    { accountReserves: { a: { longTermPercent: 21 } } },
+    [{ recordId: "a", status: "reserved", reason: "长期额度剩余 21.0% ≤ 保留 21%" }],
+  );
   try {
-    const text = dom.window.document.querySelector("[data-api-body]").textContent;
+    await expand("a");
+    const doc = dom.window.document;
+    const text = doc.querySelector("[data-cp-body]").textContent;
     assert.match(text, /长期额度剩余 21.0% ≤ 保留 21%/);
     assert.doesNotMatch(text, /Invalid Date|undefined：/);
-    dom.window.document.querySelector("[data-sub-auto-activate]").click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.doesNotMatch(dom.window.document.querySelector("[data-api-body]").textContent, /长期额度剩余 21.0%/);
+    doc.querySelector("[data-pool-advanced-toggle]").click();
+    await flush(4);
+    doc.querySelector("[data-pool-auto-activate]").click();
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(6);
+    assert.doesNotMatch(doc.querySelector("[data-cp-body]").textContent, /长期额度剩余 21.0%/);
   } finally { dom.window.close(); }
 });
 
-test("API overview and subscription config display account quota in UTC+8 and support temporary join", async () => {
-  const saves = [];
-  const resetSec = Math.floor(Date.UTC(2026, 10, 19, 10, 31, 0) / 1000); // 18:31 UTC+8
-  const dom = new JSDOM("<!doctype html><html><head><style>input { appearance:none }</style></head><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
-  dom.window.codexPlusInvoke = async (path, payload) => {
-    if (path === "/api-providers/list") return { status: "ok", providers: [{ id: "chatgpt-subscription", kind: "subscription", name: "ChatGPT 订阅", enabled: true, models: [] }] };
-    if (path === "/api-providers/subscription/get") return {
-      status: "ok",
-      config: { enabled: true, accountOrder: ["a"], models: [], proxyUrl: "", accountReserves: {}, accountTemporary: {} },
-      accounts: [{ recordId: "a", email: "a@example.test", plan: "plus" }, { recordId: "b", email: "b@example.test", plan: "team" }],
-      quotaStates: [{ recordId: "b", status: "temporary_completed", reason: "临时额度已达标：5h 额度本次已用 30.0% ≥ 设定 30%，已自动移出额度池", temporary: true }],
-      accountStates: [{ recordId: "a", model: "*", reason: "请求频率限制", retryAt: resetSec }],
-    };
-    if (path === "/accounts/usage") {
-      return {
-        status: "ok",
-        usage: {
-          show_unified_usage_in_settings: payload.recordId === "a",
-          rate_limit: {
-            primary_window: { used_percent: payload.recordId === "b" ? 20 : 60, limit_window_seconds: 18000, reset_at: resetSec },
-            secondary_window: { used_percent: 30, limit_window_seconds: 604800, reset_at: resetSec + 86400 },
-          },
-        },
-      };
-    }
-    if (path === "/api-providers/subscription/save") {
-      saves.push(structuredClone(payload));
-      return { status: "ok", config: payload, quotaStates: [] };
-    }
-    return { status: "ok", models: [] };
-  };
+test("every subscription change is saved automatically without a save button and flushes on close", async () => {
+  const { dom, saves, set, dragAccountTo } = await setupAccounts();
   try {
-    dom.window.eval(coreScript);
-    dom.window.eval(script);
-    dom.window.__codexPlusApi.open(); await flush();
-    const overview = dom.window.document.querySelector("[data-api-sub-overview]");
-    assert.ok(overview);
-    assert.doesNotMatch(overview.textContent, /共享/);
-    assert.match(overview.textContent, /5 小时额度 · 剩余 40%/);
-    assert.match(overview.textContent, /5 小时额度 · 剩余 80%/);
-    assert.match(overview.textContent, /11月19日 18:31/);
-    assert.doesNotMatch(overview.textContent, /UTC\+8/);
-    assert.match(overview.textContent, /已自动移出/);
-
-    dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush();
-    const bodyText = dom.window.document.querySelector("[data-api-body]").textContent;
-    assert.match(bodyText, /11月19日 18:31 后重试/);
-    assert.match(bodyText, /临时额度已达标/);
-    assert.doesNotMatch(bodyText, /UTC\+8|HTTP 代理/);
-    assert.equal(dom.window.document.querySelector('[data-sub-proxy]'), null);
-
-    // A priority override is immediately valid without an exit condition.
-    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountPriority, ["b"]);
-    assert.deepEqual(saves.at(-1).accountPriorityExit, {});
-    assert.deepEqual(saves.at(-1).accountTemporary, {});
-    assert.match(dom.window.document.body.textContent, /额外优先池|自动分配池/);
-    assert.match(dom.window.document.querySelector('[data-sub-priority-hint="b"]').textContent, /直到手动移除/);
-
-    const preset = () => dom.window.document.querySelector('[data-sub-priority-preset="long"][data-sub-priority-account="b"]');
-    const duration = () => dom.window.document.querySelector('[data-sub-priority-exit="durationMinutes"][data-sub-priority-account="b"]');
-    const target = dom.window.document.querySelector('[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="b"]');
-    preset().click();
-    assert.equal(preset().getAttribute("aria-pressed"), "true");
-    duration().value = "45";
-    duration().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    assert.equal(preset().getAttribute("aria-pressed"), "false");
-    preset().click();
-    assert.equal(duration().value, "");
-    target.value = "10";
-    target.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    const force = dom.window.document.querySelector('[data-sub-force-priority]');
-    force.click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.equal(saves.at(-1).forcePriority, true);
-    assert.equal(saves.at(-1).accountPriorityExit.b.weeklyRemainingPercent, 10);
-    assert.equal(saves.at(-1).accountPriorityExit.b.untilReset, "long");
-    assert.match(dom.window.document.querySelector('[data-sub-priority-hint="b"]').textContent, /周剩余 ≤ 10% 后恢复自动分配/);
-
-    // Manual removal returns to automatic routing without revoking participation.
-    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountPriority, []);
-    assert.deepEqual(saves.at(-1).accountPriorityExit, {});
-  } finally { dom.window.close(); }
-});
-
-test("every subscription change is saved automatically without a save button", async () => {
-  const { dom, saves, set } = await setup();
-  try {
-    assert.equal(dom.window.document.querySelector("[data-sub-save]"), null);
-    dom.window.document.querySelector('[data-sub-up="b"]').click();
-    await flush();
+    const doc = dom.window.document;
+    assert.equal(doc.querySelector("[data-sub-save]"), null);
+    await dragAccountTo("b", '[data-insert="0"]');
+    await flush(6);
     assert.equal(saves.length, 1);
-    assert.deepEqual(saves[0].accountOrder, ["a", "b"]);
-    assert.deepEqual(saves[0].accountPriority, ["b", "a"]);
-    assert.match(dom.window.document.querySelector("[data-api-save-state]").textContent, /已自动保存/);
-    set("a", "shortTermPercent", "15");
-    await flush();
+    assert.deepEqual(saves[0].accountOrder, ["b", "a"]);
+    assert.match(doc.querySelector("[data-cp-pool-save-state]").textContent, /已自动保存/);
+    await set("a", "shortTermPercent", "15");
+    await flush(2);
     assert.equal(saves.length, 1, "typing is debounced");
-    await dom.window.__codexPlusApi.flushSaves();
+    doc.querySelector(".cp-account-close").click();
+    await flush(6);
     assert.equal(saves.length, 2);
     assert.equal(saves[1].accountReserves.a.shortTermPercent, 15);
-    dom.window.document.querySelector('[data-sub-account="b"]').click();
-    await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a"]);
   } finally { dom.window.close(); }
 });
 
-test("a pending change is saved when the dialog closes", async () => {
-  const { dom, saves, set } = await setup();
-  try {
-    set("b", "longTermPercent", "40");
-    dom.window.document.querySelector(".cp-api-close").click();
-    await flush();
-    assert.equal(saves.at(-1).accountReserves.b.longTermPercent, 40);
-  } finally { dom.window.close(); }
-});
-
-test("external API edits save automatically once required fields are filled", async () => {
+test("external API edits save automatically and delete uses inline confirmation", async () => {
   const saves = [];
+  const deletes = [];
   let providers = [];
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { runScripts: "dangerously", url: "app://-/index.html" });
   dom.window.codexPlusInvoke = async (path, payload) => {
@@ -294,14 +261,19 @@ test("external API edits save automatically once required fields are filled", as
     if (path === "/api-providers/save") {
       saves.push(structuredClone(payload));
       const id = payload.id || "p1";
-      providers = [{ id: "concurrent", name: "Other" }, { id, name: payload.name, baseUrl: payload.baseUrl, protocol: payload.protocol, enabled: payload.enabled, hasApiKey: true, models: [] }];
+      providers = [{ id: "concurrent", name: "Other", baseUrl: "https://other.test/v1", protocol: "responses", enabled: true, models: [] }, { id, name: payload.name, baseUrl: payload.baseUrl, protocol: payload.protocol, enabled: payload.enabled, hasApiKey: true, models: [] }];
       return { status: "ok", providerId: id, providers };
+    }
+    if (path === "/api-providers/delete") {
+      deletes.push(payload.providerId);
+      providers = providers.filter(p => p.id !== payload.providerId);
+      return { status: "ok", providers };
     }
     return { status: "ok", models: [] };
   };
   try {
     dom.window.eval(coreScript);
-    dom.window.eval(script);
+    dom.window.eval(apiScript);
     dom.window.__codexPlusApi.open(); await flush();
     dom.window.document.querySelector("[data-api-new]").click();
     const field = (name) => dom.window.document.querySelector(`[data-api-form] [name="${name}"]`);
@@ -320,101 +292,57 @@ test("external API edits save automatically once required fields are filled", as
     assert.equal(saves[1].id, "p1", "later edits update the created API instead of creating another");
     assert.equal(saves[1].name, "Demo 2");
     assert.equal(dom.window.document.querySelector('[data-api-form] button[type="submit"]'), null);
+
+    // Return to list and test inline delete confirmation
+    dom.window.document.querySelector("[data-api-back]").click();
+    await flush();
+    dom.window.document.querySelector('[data-api-delete="p1"]').click();
+    assert.equal(deletes.length, 0);
+    dom.window.document.querySelector('[data-api-delete-confirm="p1"]').click();
+    await flush();
+    assert.deepEqual(deletes, ["p1"]);
   } finally { dom.window.close(); }
 });
 
-
-test("automatic pool ranks weekly quotas, previews new sessions and keeps exhausted priority accounts", async () => {
+test("automatic group ranks weekly quotas, previews new sessions and keeps exhausted standalone slots", async () => {
   const now = Math.floor(Date.now() / 1000);
   const usage = (short, week, days) => ({ rate_limit: {
     primary_window: { used_percent: short, limit_window_seconds: 18000, reset_at: now + 3600 },
     secondary_window: { used_percent: week, limit_window_seconds: 604800, reset_at: now + days * 86400 },
   } });
-  const { dom, saves } = await setup({ accountPriority: [] }, [], { a: usage(20, 40, 1), b: usage(10, 20, 4) });
+  const { dom, dragAccountTo } = await setupAccounts({ accountPriority: [] }, [], { a: usage(20, 40, 1), b: usage(10, 20, 4) });
   try {
-    const next = () => dom.window.document.querySelector('[data-sub-next]').textContent;
+    const doc = dom.window.document;
+    const next = () => doc.querySelector("[data-pool-next]").textContent;
     assert.match(next(), /a@example.test/);
-    assert.match(next(), /自动分配池/);
-    assert.match(dom.window.document.querySelector('[data-sub-routing="a"]').textContent, /60.0%\/天/);
-    assert.equal(dom.window.document.querySelector('[data-sub-up="a"]'), null);
-    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
+    assert.match(next(), /小组/);
+    assert.match(doc.querySelector('[data-pool-routing="a"]').textContent, /60.0%\/天/);
+    await dragAccountTo("b", '[data-insert="0"]');
     assert.match(next(), /b@example.test/);
-    assert.match(next(), /额外优先池/);
-    const limit = dom.window.document.querySelector('[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="b"]');
-    limit.value = "0";
-    limit.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    await dom.window.__codexPlusApi.flushSaves();
-    assert.equal(saves.at(-1).accountPriorityExit.b.weeklyRemainingPercent, 0);
+    assert.match(next(), /顺序位 #1/);
   } finally { dom.window.close(); }
 
-  const exhausted = await setup({ accountPriority: ["b"] }, [], { a: usage(20, 40, 1), b: usage(100, 20, 4) });
+  const exhausted = await setupAccounts({ accountPriority: ["b"] }, [], { a: usage(20, 40, 1), b: usage(100, 20, 4) });
   try {
-    assert.match(exhausted.dom.window.document.querySelector('[data-sub-next]').textContent, /a@example.test/);
-    assert.match(exhausted.dom.window.document.querySelector('[data-sub-routing="b"]').textContent, /额度耗尽，恢复后继续参与/);
-    assert.ok(exhausted.dom.window.document.querySelector('[data-sub-priority-toggle="b"]').textContent.includes("恢复自动"));
+    assert.match(exhausted.dom.window.document.querySelector("[data-pool-next]").textContent, /a@example.test/);
+    assert.match(exhausted.dom.window.document.querySelector('[data-pool-routing="b"]').textContent, /额度耗尽/);
   } finally { exhausted.dom.window.close(); }
 });
 
-test("temporary join is orthogonal to priority pool (supports both priority and non-priority temporary join)", async () => {
-  const { dom, saves } = await setup({ accountOrder: ["a"], accountPriority: [] });
-  try {
-    // 1. Click 临时加入 on unparticipated account b -> held as draft until a condition is entered.
-    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a"], "unconfigured temporary draft must not enter accountOrder yet");
-    assert.deepEqual(saves.at(-1).accountPriority, [], "temporary join must NOT force account into priority pool");
-    assert.match(dom.window.document.querySelector("[data-api-save-state]").textContent, /设置退出条件后才会生效/);
-
-    // 2. Fill 5h usage target -> saves as NON-PRIORITY temporary join (in accountOrder + accountTemporary, NOT in accountPriority).
-    const shortInput = dom.window.document.querySelector('[data-sub-temp="shortTermPercent"][data-sub-temp-account="b"]');
-    shortInput.value = "35";
-    shortInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountPriority, []);
-    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
-
-    // 3. Also click 加入优先池 -> becomes PRIORITY temporary join (in BOTH accountPriority and accountTemporary).
-    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountPriority, ["b"]);
-    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
-
-    // 4. Click 恢复自动 -> demotes back to NON-PRIORITY temporary join without losing temporary limit.
-    dom.window.document.querySelector('[data-sub-priority-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountPriority, []);
-    assert.equal(saves.at(-1).accountTemporary.b.shortTermPercent, 35);
-
-    // 5. Toggle 5h reset preset -> mutually exclusive with duration.
-    const shortPreset = dom.window.document.querySelector('[data-sub-temp-preset="short"][data-sub-temp-account="b"]');
-    shortPreset.click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.equal(saves.at(-1).accountTemporary.b.untilReset, "short");
-
-    // 6. Click × 取消临时 -> clears temporary join while keeping participation.
-    dom.window.document.querySelector('[data-sub-temp-toggle="b"]').click();
-    await dom.window.__codexPlusApi.flushSaves(); await flush();
-    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-    assert.deepEqual(saves.at(-1).accountTemporary, {});
-  } finally { dom.window.close(); }
-});
-
 test("short reserve excludes a weekly-only account from the next-session preview", async () => {
-  const week = { used_percent: 12, limit_window_seconds: 604800, reset_at: Math.floor(Date.now()/1000) + 86400 };
-  const { dom, set } = await setup({}, [], {
+  const week = { used_percent: 12, limit_window_seconds: 604800, reset_at: Math.floor(Date.now() / 1000) + 86400 };
+  const { dom, set } = await setupAccounts({}, [], {
     a: { rate_limit: { primary_window: week } },
     b: { rate_limit: { primary_window: week } },
   });
   try {
-    const next = () => dom.window.document.querySelector("[data-sub-next]").textContent;
+    const doc = dom.window.document;
+    const next = () => doc.querySelector("[data-pool-next]").textContent;
     assert.match(next(), /a@example.test/);
-    set("a", "shortTermPercent", "50");
+    await set("a", "shortTermPercent", "50");
     assert.match(next(), /b@example.test/);
-    assert.match(dom.window.document.querySelector('[data-sub-routing="a"]').textContent, /额度待确认/);
-    set("a", "shortTermPercent", "");
+    assert.match(doc.querySelector('[data-pool-routing="a"]').textContent, /额度待确认/);
+    await set("a", "shortTermPercent", "");
     assert.match(next(), /a@example.test/);
   } finally { dom.window.close(); }
 });
@@ -424,12 +352,12 @@ test("new session preview prefers fewer active conversations over a higher weekl
   const usage = days => ({ rate_limit: {
     secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_at: now + days * 86400 },
   } });
-  const { dom } = await setup({ accountPriority: [] }, [], { a: usage(1), b: usage(4) },
+  const { dom } = await setupAccounts({ accountPriority: [] }, [], { a: usage(1), b: usage(4) },
     [{ recordId: "a", activeSessions: 2 }, { recordId: "b", activeSessions: 1 }]);
   try {
     const { document } = dom.window;
-    assert.match(document.querySelector("[data-sub-next]").textContent, /b@example.test/);
-    assert.match(document.querySelector('[data-sub-routing="a"]').textContent, /2 个活跃对话/);
+    assert.match(document.querySelector("[data-pool-next]").textContent, /b@example.test/);
+    assert.match(document.querySelector('[data-pool-routing="a"]').textContent, /2 个活跃对话/);
     assert.doesNotMatch(document.body.textContent, /undefined/);
   } finally { dom.window.close(); }
 });
