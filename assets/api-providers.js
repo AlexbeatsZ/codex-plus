@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 30;
+  const VERSION = 31;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -14,6 +14,7 @@
     view: "list",
     providers: [],
     editing: null,
+    confirmDeleteId: "",
     models: [],
     loading: false,
     message: "",
@@ -21,13 +22,9 @@
     subscription: null,
     subscriptionAccounts: [],
     subscriptionStates: [],
-    subscriptionBusy: false,
+    subscriptionLoaded: false,
     accountUsage: new Map(),
-    expandedPolicies: new Set(),
-    tempDraftAccounts: new Set(),
     usageGeneration: 0,
-    // 最近一次成功保存到后端的配置，用于刷新时保留尚未保存的编辑。
-    subscriptionSaved: null,
     saveState: { kind: "idle", text: "" },
   };
 
@@ -67,8 +64,20 @@
       .cp-api-button:hover:not(:disabled) { background:var(--cp-surface-hover); }
       .cp-api-button[data-primary="true"] { border-color:var(--cp-accent); background:var(--cp-accent); color:#fff; }
       .cp-api-button[data-primary="true"]:hover:not(:disabled) { border-color:var(--cp-accent-hover); background:var(--cp-accent-hover); }
-      .cp-api-button[data-danger="true"] { color:#ff8b8b; }
+      .cp-api-button[data-danger="true"] { color:#f87171; }
+      .cp-api-button[data-danger="true"]:hover:not(:disabled) { border-color:rgba(248,113,113,.45); background:rgba(248,113,113,.12); }
+      .cp-api-button[data-danger-solid="true"] { border-color:#dc2626; background:#dc2626; color:#fff; }
+      .cp-api-button[data-danger-solid="true"]:hover:not(:disabled) { border-color:#b91c1c; background:#b91c1c; }
       .cp-api-button:disabled { opacity:.5; cursor:not-allowed; }
+      .cp-api-toggle { position:relative; display:inline-flex; flex:0 0 auto; width:34px; height:20px; cursor:pointer; }
+      .cp-api-toggle input { position:absolute!important; inset:0; width:100%!important; height:100%!important; margin:0!important; opacity:0; cursor:pointer; z-index:1; }
+      .cp-api-toggle-track { display:block; width:100%; height:100%; border-radius:999px; background:#6c6c75; opacity:.72; transition:background-color .14s ease,opacity .14s ease; }
+      .cp-api-toggle-track::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.3); transition:transform .14s ease; }
+      .cp-api-toggle input:checked + .cp-api-toggle-track { background:var(--cp-accent); opacity:1; }
+      .cp-api-toggle input:checked + .cp-api-toggle-track::after { transform:translateX(14px); }
+      .cp-api-toggle input:focus-visible + .cp-api-toggle-track { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .cp-api-switch-row { display:inline-flex; align-items:center; gap:9px; color:var(--cp-text); font-size:12.5px; cursor:pointer; user-select:none; }
+      .cp-api-row-actions { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
       .cp-api-dialog input[type="checkbox"] { appearance:auto; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:16px; height:16px; margin:0 6px 0 0; padding:0; vertical-align:middle; accent-color:var(--cp-accent); cursor:pointer; }
       .cp-api-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       .cp-api-dialog input[type="checkbox"]:disabled { opacity:.5; cursor:default; }
@@ -223,8 +232,6 @@
   }
 
   const TYPING_DELAY = 700;
-  const clone = (value) => JSON.parse(JSON.stringify(value ?? null));
-  const subscriptionAutosave = createAutosave(saveSubscriptionNow);
   const providerAutosave = createAutosave(saveProviderNow);
 
   function updateModelStatus() {
@@ -326,6 +333,7 @@
       autoActivate: config?.autoActivate === true,
       accountOrder: Array.isArray(config?.accountOrder) ? config.accountOrder.slice() : [],
       accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : [],
+      poolSlots: Array.isArray(config?.poolSlots) ? config.poolSlots : [],
       accountPriorityExit: filterMap(config?.accountPriorityExit),
       forcePriority: config?.forcePriority === true,
       models: (config?.models || []).map((model) => ({ ...model })),
@@ -453,28 +461,57 @@
     }
     const accounts = new Map(state.subscriptionAccounts.map((a) => [String(a.recordId), a]));
     const order = config?.accountOrder || [];
-    // Use the same visible priority list for card order and rank, without changing routing.
-    const participants = new Set(order.filter(id => accounts.has(id)));
-    const priority = [...new Set(config?.accountPriority || [])].filter(id => participants.has(id));
-    const ids = [...new Set([...priority, ...participants, ...accounts.keys()])];
+    const slots = Array.isArray(config?.poolSlots) ? config.poolSlots : [];
+    const slotPlacement = new Map();
+    const orderedIds = [];
+    if (slots.length) {
+      slots.forEach((slot, idx) => {
+        if (slot?.kind === "account" && accounts.has(String(slot.recordId))) {
+          const id = String(slot.recordId);
+          if (!slotPlacement.has(id)) {
+            slotPlacement.set(id, { kind: "slot", label: `顺位 #${idx + 1}` });
+            orderedIds.push(id);
+          }
+        } else if (slot?.kind === "group") {
+          for (const member of slot.members || []) {
+            const id = String(member);
+            if (accounts.has(id) && !slotPlacement.has(id)) {
+              slotPlacement.set(id, { kind: "group", label: `${slot.name || "自动小组"} · #${idx + 1}` });
+              orderedIds.push(id);
+            }
+          }
+        }
+      });
+    } else {
+      const participants = new Set(order.filter((id) => accounts.has(id)));
+      const priority = [...new Set(config?.accountPriority || [])].filter((id) => participants.has(id));
+      priority.forEach((id, idx) => {
+        slotPlacement.set(id, { kind: "slot", label: `顺位 #${idx + 1}` });
+        orderedIds.push(id);
+      });
+      for (const id of participants) {
+        if (!slotPlacement.has(id)) {
+          slotPlacement.set(id, { kind: "group", label: "自动分配" });
+          orderedIds.push(id);
+        }
+      }
+    }
+    const ids = [...new Set([...orderedIds, ...accounts.keys()])];
     const loading = anyUsageLoading();
     const cards = ids.map((id) => {
       const account = accounts.get(id);
-      const index = order.indexOf(id);
-      const rank = priority.indexOf(id);
+      const placement = slotPlacement.get(id);
       const temp = isTemporary(config, id);
       const health = accountHealthItems(id);
       const completed = health.some((item) => item.kind === "temporary_completed");
-      const badge = index >= 0
+      const badge = placement
         ? [
-          rank >= 0
-            ? `<span class="cp-sub-badge" data-kind="temp">优先 #${rank + 1}</span>`
-            : `<span class="cp-sub-badge" data-kind="pool">池内 #${index + 1}</span>`,
+          `<span class="cp-sub-badge" data-kind="${placement.kind === "slot" ? "temp" : "pool"}">${esc(placement.label)}</span>`,
           temp ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : "",
         ].join("")
         : completed
           ? '<span class="cp-sub-badge" data-kind="done">已自动移出</span>'
-          : '<span class="cp-sub-badge">未加入池</span>';
+          : '<span class="cp-sub-badge">未参与</span>';
       const healthHtml = health.map((item) => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
       return `<div class="cp-api-sub-card"><div class="cp-api-sub-card-head"><span class="cp-api-sub-card-name">${esc(accountLabel(account))}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span>${badge}</span></div><div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>${healthHtml}</div>`;
     }).join("");
@@ -503,17 +540,8 @@
       slot.innerHTML = accountUsageMarkup(id);
       bindUsageActions(slot);
     });
-    root.querySelectorAll("[data-sub-temp-hint]").forEach((hint) => {
-      if (hint.dataset.subTempHint !== id) return;
-      hint.textContent = temporaryHintText(id, state.subscription?.accountTemporary?.[id]) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
-    });
-    root.querySelectorAll("[data-sub-priority-hint]").forEach((hint) => {
-      if (hint.dataset.subPriorityHint !== id) return;
-      hint.textContent = priorityExitHintText(id, state.subscription?.accountPriorityExit?.[id]) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
-    });
-    syncRoutingDom();
     const loading = anyUsageLoading();
-    root.querySelectorAll("[data-sub-refresh-usage], [data-api-usage-refresh]").forEach((button) => {
+    root.querySelectorAll("[data-api-usage-refresh]").forEach((button) => {
       button.disabled = loading || !state.subscriptionAccounts.length;
       button.textContent = loading ? "刷新中…" : "刷新额度";
     });
@@ -566,35 +594,29 @@
     }
     const workers = Math.min(3, queue.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
-    if (generation !== state.usageGeneration || !document.getElementById(ROOT_ID)) return;
-    // Usage reads can complete priority goals. Reconcile only an unchanged editor.
-    const isEditing = () => document.activeElement && body()?.contains(document.activeElement) && document.activeElement.matches("input:not([type=checkbox]), select");
-    if (state.view === "subscription" && state.subscriptionLoaded && !isEditing()
-      && JSON.stringify(subscriptionPayload(state.subscription).payload) === JSON.stringify(subscriptionPayload(state.subscriptionSaved || state.subscription).payload)) {
-      const before = JSON.stringify(state.subscription);
-      try {
-        const result = await invoke("/api-providers/subscription/get");
-        if (generation !== state.usageGeneration || state.view !== "subscription" || before !== JSON.stringify(state.subscription) || isEditing()) return;
-        state.subscription = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
-        state.subscriptionSaved = clone(state.subscription);
-        state.subscriptionStates = subscriptionStates(result);
-      } catch { /* Keep current values and retry on the next refresh. */ }
-    }
-    const active = document.activeElement;
-    const editing = active && body()?.contains(active) && active.matches("input:not([type=checkbox]), select");
-    if (state.view === "subscription" && !editing) renderSubscription();
   }
 
   function renderList() {
     const root = body(); if (!root) return;
     state.view = "list";
     setSaveState("idle");
-    root.innerHTML = `${status()}<div class="cp-api-toolbar"><span>${state.loading ? "正在读取…" : `已配置 ${state.providers.length} 个 API`}</span><button class="cp-api-button" data-api-new data-primary="true">添加 API</button></div>${state.providers.length ? `<div class="cp-api-list">${state.providers.map((p) => `<div class="cp-api-row"><div><div class="cp-api-name">${esc(p.name)}${p.enabled ? "" : " · 已停用"}</div><div class="cp-api-meta">${p.kind === "subscription" ? "多账户 Codex 聚合池（也可在「账户管理」中配置）" : `${esc(p.baseUrl)} · ${esc(p.protocol)}`} · ${p.models.filter((m) => m.visible).length} 个模型</div></div><div><button class="cp-api-button" data-api-edit="${esc(p.id)}">${p.kind === "subscription" ? "配置" : "编辑"}</button>${p.kind === "subscription" ? "" : ` <button class="cp-api-button" data-danger="true" data-api-delete="${esc(p.id)}">删除</button>`}</div></div>${p.kind === "subscription" ? renderSubOverviewMarkup() : ""}`).join("")}</div>` : '<div class="cp-api-empty">尚未接入 API。</div>'}`;
+    const rowActions = (p) => {
+      if (p.kind === "subscription") {
+        return `<button type="button" class="cp-api-button" data-api-edit="${esc(p.id)}">前往账户管理</button>`;
+      }
+      if (state.confirmDeleteId === p.id) {
+        return `<button type="button" class="cp-api-button" data-danger-solid="true" data-api-delete-confirm="${esc(p.id)}">确认删除</button><button type="button" class="cp-api-button" data-api-delete-cancel>取消</button>`;
+      }
+      return `<button type="button" class="cp-api-button" data-api-edit="${esc(p.id)}">编辑</button><button type="button" class="cp-api-button" data-danger="true" data-api-delete="${esc(p.id)}">删除</button>`;
+    };
+    root.innerHTML = `${status()}<div class="cp-api-toolbar"><span>${state.loading ? "正在读取…" : `已配置 ${state.providers.length} 个 API`}</span><button type="button" class="cp-api-button" data-api-new data-primary="true">添加 API</button></div>${state.providers.length ? `<div class="cp-api-list">${state.providers.map((p) => `<div class="cp-api-row"><div><div class="cp-api-name">${esc(p.name)}${p.enabled ? "" : " · 已停用"}</div><div class="cp-api-meta">${p.kind === "subscription" ? "多账户 Codex 聚合池（在「账户管理」中统一配置）" : `${esc(p.baseUrl)} · ${esc(p.protocol)}`} · ${p.models.filter((m) => m.visible).length} 个模型</div></div><div class="cp-api-row-actions">${rowActions(p)}</div></div>${p.kind === "subscription" ? renderSubOverviewMarkup() : ""}`).join("")}</div>` : '<div class="cp-api-empty">尚未接入 API。</div>'}`;
     root.querySelector("[data-api-new]")?.addEventListener("click", () => edit(null));
-    root.insertAdjacentHTML("beforeend", '<div class="cp-api-actions" style="margin-top:14px"><span></span><button class="cp-api-button" data-api-mobile>迁移旧任务</button></div>');
+    root.insertAdjacentHTML("beforeend", '<div class="cp-api-actions" style="margin-top:14px"><span></span><button type="button" class="cp-api-button" data-api-mobile>迁移旧任务</button></div>');
     root.querySelector("[data-api-mobile]").addEventListener("click", () => void mobileMigration());
     root.querySelectorAll("[data-api-edit]").forEach((button) => button.addEventListener("click", () => edit(state.providers.find((p) => p.id === button.dataset.apiEdit))));
-    root.querySelectorAll("[data-api-delete]").forEach((button) => button.addEventListener("click", () => void removeProvider(button.dataset.apiDelete)));
+    root.querySelectorAll("[data-api-delete]").forEach((button) => button.addEventListener("click", () => { state.confirmDeleteId = button.dataset.apiDelete; renderList(); }));
+    root.querySelectorAll("[data-api-delete-cancel]").forEach((button) => button.addEventListener("click", () => { state.confirmDeleteId = ""; renderList(); }));
+    root.querySelectorAll("[data-api-delete-confirm]").forEach((button) => button.addEventListener("click", () => void removeProvider(button.dataset.apiDeleteConfirm)));
     bindUsageActions(root);
   }
 
@@ -608,7 +630,7 @@
       const threads = await routing.legacyThreads();
       const pending = new Set(routing.pendingModels?.() || []);
       if (!body() || body() !== root) return;
-      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai" && !pending.has(m)).map(m => `<option value="${esc(m.routeId)}">${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button class="cp-api-button" data-mobile-back>返回</button><button class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
+      root.innerHTML = `<div class="cp-api-form"><p class="cp-sub-note">为选中的旧任务创建一个保留完整历史的新分支，供手机访问。原任务保留；运行中的任务须先结束。</p><label class="cp-api-field">旧任务<select class="cp-api-input" data-mobile-thread>${threads.map(t => `<option value="${esc(t.id)}">${esc(t.name || t.title || t.preview || t.id)}</option>`).join("")}</select></label><label class="cp-api-field">新分支使用的模型<select class="cp-api-input" data-mobile-model>${routing.state.catalog.filter(m => m.nativeProviderId === "openai" && !pending.has(m)).map(m => `<option value="${esc(m.routeId)}">${esc(m.displayName)}</option>`).join("")}</select></label><div class="cp-api-status" data-mobile-status>${threads.length ? "" : "没有需要迁移的旧任务"}</div><div class="cp-api-actions"><button type="button" class="cp-api-button" data-mobile-back>返回</button><button type="button" class="cp-api-button" data-primary="true" data-mobile-create ${threads.length ? "" : "disabled"}>创建手机可见分支</button></div></div>`;
       root.querySelector("[data-mobile-back]").onclick = () => { state.view = "list"; renderList(); };
       root.querySelector("[data-mobile-create]").onclick = async () => {
         const button = root.querySelector("[data-mobile-create]"); button.disabled = true;
@@ -622,7 +644,18 @@
   }
 
   function edit(provider) {
-    if (provider?.kind === "subscription") { void openSubscription(); return; }
+    if (provider?.kind === "subscription") {
+      if (typeof window.__codexPlusAccounts?.open === "function") {
+        close();
+        window.__codexPlusAccounts.open();
+        return;
+      }
+      state.message = "请从左下角菜单打开「账户管理」配置多账户聚合。";
+      state.error = false;
+      renderList();
+      return;
+    }
+    state.confirmDeleteId = "";
     state.view = "form";
     viewGeneration++;
     state.editing = provider || { id: null, name: "", baseUrl: "", protocol: "chatCompletions", enabled: true, hasApiKey: false, models: [] };
@@ -635,7 +668,7 @@
     const root = body(), saved = state.editing; if (!root || !saved) return;
     state.view = "form";
     const p = draft ? { ...saved, ...draft } : saved;
-    root.innerHTML = `${status()}<form class="cp-api-form" data-api-form><div class="cp-api-grid"><label class="cp-api-field">名称<input class="cp-api-input" name="name" value="${esc(p.name)}" required></label><label class="cp-api-field">协议<select class="cp-api-select" name="protocol"><option value="responses" ${p.protocol === "responses" ? "selected" : ""}>Responses</option><option value="chatCompletions" ${p.protocol === "chatCompletions" ? "selected" : ""}>Chat Completions</option></select></label></div><label class="cp-api-field">API URL<input class="cp-api-input" name="baseUrl" value="${esc(p.baseUrl)}" placeholder="https://example.com/v1" required></label><label class="cp-api-field">API Key<input class="cp-api-input" name="apiKey" type="password" autocomplete="off" value="${esc(draft?.apiKey || "")}" placeholder="${p.hasApiKey ? "已保存；留空则保持不变" : "sk-…"}"></label><label class="cp-api-field"><span><input name="enabled" type="checkbox" ${p.enabled ? "checked" : ""}> 启用此 API</span></label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-api-back>返回</button><button type="button" class="cp-api-button" data-api-discover>读取模型</button></div>${modelEditor(true)}<p class="cp-sub-note">改动会自动保存。</p></form>`;
+    root.innerHTML = `${status()}<form class="cp-api-form" data-api-form><div class="cp-api-grid"><label class="cp-api-field">名称<input class="cp-api-input" name="name" value="${esc(p.name)}" required></label><label class="cp-api-field">协议<select class="cp-api-select" name="protocol"><option value="responses" ${p.protocol === "responses" ? "selected" : ""}>Responses</option><option value="chatCompletions" ${p.protocol === "chatCompletions" ? "selected" : ""}>Chat Completions</option></select></label></div><label class="cp-api-field">API URL<input class="cp-api-input" name="baseUrl" value="${esc(p.baseUrl)}" placeholder="https://example.com/v1" required></label><label class="cp-api-field">API Key<input class="cp-api-input" name="apiKey" type="password" autocomplete="off" value="${esc(draft?.apiKey || "")}" placeholder="${p.hasApiKey ? "已保存；留空则保持不变" : "sk-…"}"></label><label class="cp-api-switch-row"><span class="cp-api-toggle"><input name="enabled" type="checkbox" ${p.enabled ? "checked" : ""}><span class="cp-api-toggle-track" aria-hidden="true"></span></span><span>启用此 API</span></label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-api-back>返回</button><button type="button" class="cp-api-button" data-api-discover>读取模型</button></div>${modelEditor(true)}<p class="cp-sub-note">改动会自动保存。</p></form>`;
     const form = root.querySelector("[data-api-form]");
     root.querySelector("[data-api-back]").addEventListener("click", () => void leaveForm());
     root.querySelector("[data-api-discover]").addEventListener("click", () => void discover(form));
@@ -650,415 +683,9 @@
     form.addEventListener("change", onEdit);
   }
 
-  async function openSubscription() {
-    viewGeneration++;
-    state.view = "subscription";
-    setSaveState("idle");
-    state.subscriptionLoaded = false;
-    state.subscriptionBusy = true;
-    state.message = "";
-    state.subscription = { enabled: false, autoActivate: false, accountOrder: [], accountPriority: [], accountPriorityExit: {}, forcePriority: false, models: [], proxyUrl: "", accountReserves: {}, accountTemporary: {} };
-    state.tempDraftAccounts.clear();
-    state.subscriptionAccounts = [];
-    state.models = [];
-    renderSubscription();
-    const current = currentView();
-    try {
-      const result = await invoke("/api-providers/subscription/get");
-      if (!current()) return;
-      if (state.view !== "subscription" || !document.getElementById(ROOT_ID)) return;
-      state.subscriptionAccounts = result.accounts || [];
-      state.subscription = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
-      state.subscriptionSaved = clone(state.subscription);
-      state.models = (result.config?.models || []).map(m => ({ ...m }));
-      state.subscriptionStates = subscriptionStates(result);
-      state.subscriptionLoaded = true;
-      void refreshUsageForAccounts(state.subscriptionAccounts);
-    } catch (error) { if (!current()) return; state.message = error.message; state.error = true; }
-    finally { if (current()) { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); } }
-  }
-
   function subscriptionStates(result) {
     const load = (result.schedulingStates || []).map(({ recordId, activeSessions }) => ({ recordId, activeSessions: activeSessions ?? 0 }));
     return [...load, ...(result.accountStates || []), ...(result.blockedAccounts || []), ...(result.quotaStates || []).map(s => ({ ...s, reserve: true }))];
-  }
-
-  function reserveEditor(id, reserve, disabled) {
-    const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]].filter(([key]) => reserve?.[key] != null).map(([key, name]) => `${name} ${reserve[key]}%`).join(" · ");
-    return `<details class="cp-sub-policy" data-sub-policy="reserve:${esc(id)}" ${state.expandedPolicies.has(`reserve:${id}`) ? "open" : ""}><summary>保留额度 · ${esc(summary || "不限制")}</summary><div class="cp-sub-reserve">${[["shortTermPercent", "短期保留"], ["longTermPercent", "长期保留（如每周）"]].map(([key, label]) => `<label>${label}<input class="cp-api-input" type="number" min="0" max="100" step="1" placeholder="不限制" aria-label="${label}百分比" data-sub-reserve="${key}" data-sub-reserve-account="${esc(id)}" value="${esc(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`).join("")}</div></details>`;
-  }
-
-  function priorityExitEditor(id, exit, disabled) {
-    const percentInput = `<label>周剩余达到<input class="cp-api-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="优先池周剩余退出阈值" data-sub-priority-exit="weeklyRemainingPercent" data-sub-priority-account="${esc(id)}" value="${esc(exit?.weeklyRemainingPercent ?? "")}" ${disabled ? "disabled" : ""}>% 后恢复自动</label>`;
-    const durationInput = `<label>有效时间<input class="cp-api-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="优先池有效时间（分钟）" data-sub-priority-exit="durationMinutes" data-sub-priority-account="${esc(id)}" value="${esc(exit?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
-    const presetButtons = [["long", "周额度重置后恢复自动"]]
-      .map(([preset, label]) => `<button type="button" class="cp-api-button cp-sub-temp-preset" data-sub-priority-preset="${preset}" data-sub-priority-account="${esc(id)}" data-active="${exit?.untilReset === preset}" aria-pressed="${exit?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
-      .join("");
-    return `<details class="cp-sub-policy" data-sub-policy="priority-exit:${esc(id)}" ${state.expandedPolicies.has(`priority-exit:${id}`) ? "open" : ""}><summary data-sub-priority-summary="${esc(id)}">优先退出条件 · ${esc(priorityExitHintText(id, exit) || "手动移除前保持优先")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInput}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-priority-hint="${esc(id)}">${esc(priorityExitHintText(id, exit) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。")}</div></div></details>`;
-  }
-
-  function temporaryEditor(id, temp, disabled) {
-    const percentInputs = [
-      ["shortTermPercent", "5h 本次使用"],
-      ["longTermPercent", "周本次使用"],
-    ].map(([key, label]) => `<label>${label}<input class="cp-api-input" type="number" min="1" max="100" step="1" placeholder="留空不限" aria-label="临时加入${label}百分比" data-sub-temp="${key}" data-sub-temp-account="${esc(id)}" value="${esc(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}>%</label>`).join("");
-    const durationInput = `<label>有效时间<input class="cp-api-input" type="number" min="1" max="43200" step="1" placeholder="留空不限" aria-label="临时使用时间（分钟）" data-sub-temp="durationMinutes" data-sub-temp-account="${esc(id)}" value="${esc(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}>min</label>`;
-    const presetButtons = [
-      ["short", "直到下一次 5h 刷新"],
-      ["long", "直到下一次周刷新"],
-    ].map(([preset, label]) => `<button type="button" class="cp-api-button cp-sub-temp-preset" data-sub-temp-preset="${preset}" data-sub-temp-account="${esc(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
-      .join("");
-    return `<details class="cp-sub-policy" data-sub-policy="temp:${esc(id)}" ${state.expandedPolicies.has(`temp:${id}`) ? "open" : ""}><summary data-sub-temp-summary="${esc(id)}">临时加入条件（达标移出池） · ${esc(temporaryHintText(id, temp) || "请至少设置一项条件")}</summary><div class="cp-sub-temp"><div class="cp-sub-temp-row">${percentInputs}</div><div class="cp-sub-temp-row">${durationInput}<div class="cp-sub-temp-presets">${presetButtons}</div></div><div class="cp-sub-temp-hint" data-sub-temp-hint="${esc(id)}">${esc(temporaryHintText(id, temp) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。")}</div></div></details>`;
-  }
-
-  function compareLoad(a, b) {
-    const left = routingInfo(a), right = routingInfo(b);
-    return left.active - right.active || (right.score ?? -1) - (left.score ?? -1);
-  }
-
-  function routingInfo(id) {
-    const entry = state.accountUsage.get(String(id));
-    const quota = entry?.usage;
-    const windows = quota ? usageWindows(quota) : [];
-    const week = windows.find(w => Number(w.limit_window_seconds ?? w.limitWindowSeconds) === 604800)
-      || windows.find(w => windowKind(w) === "long");
-    const reset = Number(week?.reset_at ?? week?.resetAt);
-    const seconds = reset - Date.now() / 1000;
-    const remaining = week ? remainingPercent(week) : null;
-    const score = remaining != null && seconds > 0 ? remaining * 86400 / seconds : null;
-    const rate = quota?.rate_limit ?? quota?.rateLimit;
-    const reserve = state.subscription?.accountReserves?.[id];
-    const health = state.subscriptionStates.filter(item => item.recordId === id);
-    const blocked = health.some(item => item.blocked || Number(item.retryAt) > Date.now() / 1000);
-    const coversReserve = (reserve?.shortTermPercent == null || windows.some(w => windowKind(w) === "short"))
-      && (reserve?.longTermPercent == null || windows.some(w => windowKind(w) === "long"));
-    const known = coversReserve && entry?.status === "ok" && windows.length > 0 && windows.every(w => {
-      const resetAt = Number(w.reset_at ?? w.resetAt);
-      return windowKind(w) != null && remainingPercent(w) != null && resetAt > Date.now() / 1000;
-    });
-    const exhausted = rate?.allowed === false || rate?.limit_reached === true
-      || windows.some(w => remainingPercent(w) === 0);
-    const reserved = windows.some(w => {
-      const threshold = windowKind(w) === "short" ? reserve?.shortTermPercent : reserve?.longTermPercent;
-      return threshold != null && remainingPercent(w) != null && remainingPercent(w) <= threshold;
-    });
-    const ready = !blocked && known && !exhausted && !reserved;
-    const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽，恢复后继续参与" : reserved ? "已达保留额度" : "可用";
-    const active = health.find(item => item.activeSessions != null)?.activeSessions ?? 0;
-    return { ready, score, active, text: `${reason}${active ? ` · ${active} 个活跃对话` : ""}${score != null ? ` · 周评分 ${score.toFixed(1)}%/天` : " · 周评分待确认"}` };
-  }
-
-  function syncRoutingDom() {
-    const root = body(), config = state.subscription;
-    if (!root || state.view !== "subscription" || !config) return;
-    root.querySelectorAll("[data-sub-routing]").forEach(slot => {
-      slot.textContent = routingInfo(slot.dataset.subRouting).text;
-    });
-    const slot = root.querySelector("[data-sub-next]");
-    if (!slot) return;
-    const priority = config.accountPriority || [];
-    const automatic = config.accountOrder.filter(id => !priority.includes(id)).sort(compareLoad);
-    const next = [...priority, ...automatic].find(id => routingInfo(id).ready);
-    const account = state.subscriptionAccounts.find(a => a.recordId === next);
-    slot.innerHTML = !config.enabled ? "订阅 API 已停用" : next
-      ? `新会话预计使用<strong>${esc(account ? accountLabel(account) : next)}</strong>来自${priority.includes(next) ? "额外优先池" : "自动分配池"}`
-      : "新会话路由目标：等待可用账户与额度确认";
-  }
-
-  function renderSubscription() {
-    const root = body(), config = state.subscription;
-    if (!root || !config) return;
-    state.view = "subscription";
-    const busy = state.subscriptionBusy;
-    const order = config.accountOrder;
-    const accounts = new Map(state.subscriptionAccounts.map(a => [String(a.recordId), a]));
-    const priority = config.accountPriority || [];
-    const autoIds = order.filter(id => !priority.includes(id)).sort(compareLoad);
-    const otherIds = [...accounts.keys()].filter(id => !order.includes(id));
-    const usageLoading = anyUsageLoading();
-    const row = (id) => {
-      const account = accounts.get(id), index = order.indexOf(id), rank = priority.indexOf(id);
-      const prioritized = rank >= 0;
-      const tempActive = isTemporary(config, id);
-      const info = routingInfo(id);
-      const healthHtml = accountHealthItems(id).map(item => `<span class="cp-sub-health" data-kind="${esc(item.kind)}">${esc(item.text)}</span>`).join("");
-      const label = accountLabel(account);
-      return `<div class="cp-sub-row" data-temp="${prioritized}" data-temporary="${tempActive}" data-sub-row="${esc(id)}"><label><div class="cp-sub-row-head"><input type="checkbox" data-sub-account="${esc(id)}" aria-label="允许使用 ${esc(label)} 的额度" ${index >= 0 ? "checked" : ""} ${busy ? "disabled" : ""}><span>${prioritized ? `${rank + 1}. ` : ""}${esc(label)}${account?.plan ? ` · ${esc(account.plan)}` : ""}</span><span class="cp-sub-badge" data-kind="${prioritized ? "temp" : "pool"}">${index < 0 ? "未参与" : prioritized ? "优先" : "自动"}</span>${tempActive ? '<span class="cp-sub-badge" data-kind="temporary">临时</span>' : ""}</div>${healthHtml}<span class="cp-sub-health" data-sub-routing="${esc(id)}">${esc(info.text)}</span></label><div class="cp-sub-row-actions">${account ? `<button type="button" class="cp-api-button" data-sub-temp-toggle="${esc(id)}" aria-label="${tempActive ? "取消临时加入" : "临时加入"} ${esc(label)}" ${busy ? "disabled" : ""}>${tempActive ? "× 取消临时" : "临时加入"}</button><button type="button" class="cp-api-button" data-sub-priority-toggle="${esc(id)}" aria-label="${prioritized ? "恢复自动分配" : "加入优先池"} ${esc(label)}" ${busy ? "disabled" : ""}>${prioritized ? "× 恢复自动" : "加入优先池"}</button>` : ""}${prioritized ? `<button type="button" class="cp-api-button" data-sub-up="${esc(id)}" title="上移一位，按住 Shift 点击置顶" aria-label="上移账户 ${esc(label)}" ${busy || rank <= 0 ? "disabled" : ""}>↑</button><button type="button" class="cp-api-button" data-sub-down="${esc(id)}" title="下移一位，按住 Shift 点击置底" aria-label="下移账户 ${esc(label)}" ${busy || rank === priority.length - 1 ? "disabled" : ""}>↓</button>` : ""}</div>${account ? `<div class="cp-sub-usage" data-sub-usage-account="${esc(id)}">${accountUsageMarkup(id)}</div>` : ""}${account && tempActive ? temporaryEditor(id, config.accountTemporary?.[id], busy) : ""}${account && prioritized ? priorityExitEditor(id, config.accountPriorityExit?.[id], busy) : ""}${account ? reserveEditor(id, config.accountReserves?.[id], busy || index < 0) : ""}</div>`;
-    };
-    const group = (title, ids, hint) => `<section class="cp-sub-group"><div class="cp-api-actions"><strong>${title} <span class="cp-sub-count">${ids.length}</span></strong><span>${hint}</span></div><div class="cp-api-list">${ids.length ? ids.map(row).join("") : '<div class="cp-api-row cp-sub-note">暂无账户</div>'}</div></section>`;
-    root.innerHTML = `${status()}<div class="cp-api-form"><div class="cp-api-actions"><strong>账号路由管理</strong><label><input type="checkbox" data-sub-enabled ${config.enabled ? "checked" : ""} ${busy ? "disabled" : ""}> 启用订阅 API</label></div><div class="cp-sub-next" data-sub-next></div><div class="cp-api-actions"><label class="cp-sub-note"><input type="checkbox" data-sub-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}> 强制优先（覆盖已有会话的账户绑定）</label><button type="button" class="cp-api-button" data-sub-refresh-usage ${busy || usageLoading || !state.subscriptionAccounts.length ? "disabled" : ""}>${usageLoading ? "刷新中…" : "刷新额度"}</button></div><p class="cp-sub-note">默认只为新会话选账户，已有会话沿用原账户。5h 额度负责可用性，自动分配优先选活跃对话少的账户，数量相同时按周剩余额度 ÷ 距重置天数排序。</p>${group("额外优先池", priority, "按手动顺序使用")}${group("自动分配池", autoIds, "按活跃对话数和周评分排序")}${otherIds.length ? group("未参与", otherIds, "勾选后加入自动分配") : ""}<label class="cp-sub-note"><input type="checkbox" data-sub-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}> 自动启动空闲账户的 5h 和每周计时（含已加入自动分配池的当前账户，会发送极短消息）</label><div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-accounts ${busy ? "disabled" : ""}>管理导入账户</button><span></span></div><div class="cp-api-actions"><span>模型与显示名称</span><button type="button" class="cp-api-button" data-sub-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "处理中…" : "读取模型"}</button></div>${modelEditor()}<div class="cp-api-actions"><button type="button" class="cp-api-button" data-sub-back ${busy ? "disabled" : ""}>返回</button><span class="cp-sub-note">改动会自动保存。</span></div></div>`;
-    syncRoutingDom();
-    root.querySelectorAll("[data-sub-policy]").forEach(details => details.addEventListener("toggle", () => {
-      if (details.open) state.expandedPolicies.add(details.dataset.subPolicy);
-      else state.expandedPolicies.delete(details.dataset.subPolicy);
-    }));
-    const saveSoon = (delay = 0) => subscriptionAutosave.schedule(delay);
-    root.querySelector("[data-sub-force-priority]").addEventListener("change", e => { config.forcePriority = e.target.checked; saveSoon(); });
-    root.querySelector("[data-sub-auto-activate]").addEventListener("change", e => { config.autoActivate = e.target.checked; saveSoon(); });
-    root.querySelector("[data-sub-enabled]").addEventListener("change", e => { config.enabled = e.target.checked; saveSoon(); });
-    root.querySelectorAll("[data-sub-reserve]").forEach(input => input.addEventListener("input", () => {
-      const reserve = (config.accountReserves[input.dataset.subReserveAccount] ||= {});
-      const value = input.value.trim();
-      reserve[input.dataset.subReserve] = value === "" ? null : Number(value);
-      syncRoutingDom();
-      saveSoon(TYPING_DELAY);
-    }));
-    root.querySelectorAll("[data-model-visible], [data-model-name]").forEach(input => {
-      input.addEventListener("input", () => { syncModels(root); saveSoon(input.type === "checkbox" ? 0 : TYPING_DELAY); });
-    });
-    const syncTemporaryControls = (id) => {
-      const temp = config.accountTemporary[id];
-      root.querySelectorAll(`[data-sub-temp-preset][data-sub-temp-account="${id}"]`).forEach((btn) => {
-        const active = temp?.untilReset === btn.dataset.subTempPreset;
-        btn.dataset.active = String(active);
-        btn.setAttribute("aria-pressed", String(active));
-      });
-      const hint = root.querySelector(`[data-sub-temp-hint="${id}"]`);
-      if (hint) hint.textContent = temporaryHintText(id, temp) || "至少填一项后生效；达标或到期后将自动移出整个额度池（取消参与）。";
-      const summary = root.querySelector(`[data-sub-temp-summary="${id}"]`);
-      if (summary) summary.textContent = `临时加入条件（达标移出池） · ${temporaryHintText(id, temp) || "请至少设置一项条件"}`;
-    };
-    const syncPriorityExitControls = (id) => {
-      const exit = (config.accountPriorityExit ||= {})[id];
-      root.querySelectorAll(`[data-sub-priority-preset][data-sub-priority-account="${id}"]`).forEach((btn) => {
-        const active = exit?.untilReset === btn.dataset.subPriorityPreset;
-        btn.dataset.active = String(active);
-        btn.setAttribute("aria-pressed", String(active));
-      });
-      const hint = root.querySelector(`[data-sub-priority-hint="${id}"]`);
-      if (hint) hint.textContent = priorityExitHintText(id, exit) || "未设条件：保持优先，直到手动移除；到期仅恢复自动分配，不移出额度池。";
-      const summary = root.querySelector(`[data-sub-priority-summary="${id}"]`);
-      if (summary) summary.textContent = `优先退出条件 · ${priorityExitHintText(id, exit) || "手动移除前保持优先"}`;
-    };
-    root.querySelectorAll("[data-sub-temp]").forEach(input => input.addEventListener("input", () => {
-      const id = input.dataset.subTempAccount;
-      const temp = (config.accountTemporary[id] ||= {});
-      const key = input.dataset.subTemp;
-      const value = input.value.trim();
-      temp[key] = value === "" ? null : Number(value);
-      if (key === "durationMinutes" && value !== "") temp.untilReset = null;
-      if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
-      syncTemporaryControls(id);
-      saveSoon(TYPING_DELAY);
-    }));
-    root.querySelectorAll("[data-sub-temp-preset]").forEach(button => button.addEventListener("click", () => {
-      const id = button.dataset.subTempAccount;
-      const preset = button.dataset.subTempPreset;
-      const temp = (config.accountTemporary[id] ||= { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null });
-      if (temp.untilReset === preset) {
-        temp.untilReset = null;
-      } else {
-        temp.untilReset = preset;
-        temp.durationMinutes = null;
-        const durationInput = root.querySelector(`[data-sub-temp="durationMinutes"][data-sub-temp-account="${id}"]`);
-        if (durationInput) durationInput.value = "";
-      }
-      if (hasTemporaryCondition(temp)) state.tempDraftAccounts.delete(id);
-      syncTemporaryControls(id);
-      saveSoon();
-    }));
-    root.querySelectorAll("[data-sub-priority-exit]").forEach(input => input.addEventListener("input", () => {
-      const id = input.dataset.subPriorityAccount;
-      const exit = ((config.accountPriorityExit ||= {})[id] ||= {});
-      const key = input.dataset.subPriorityExit;
-      const value = input.value.trim();
-      exit[key] = value === "" ? null : Number(value);
-      if (key === "durationMinutes" && value !== "") exit.untilReset = null;
-      syncPriorityExitControls(id);
-      saveSoon(TYPING_DELAY);
-    }));
-    root.querySelectorAll("[data-sub-priority-preset]").forEach(button => button.addEventListener("click", () => {
-      const id = button.dataset.subPriorityAccount;
-      const preset = button.dataset.subPriorityPreset;
-      const exit = ((config.accountPriorityExit ||= {})[id] ||= { weeklyRemainingPercent: null, durationMinutes: null, untilReset: null });
-      if (exit.untilReset === preset) {
-        exit.untilReset = null;
-      } else {
-        exit.untilReset = preset;
-        exit.durationMinutes = null;
-        const durationInput = root.querySelector(`[data-sub-priority-exit="durationMinutes"][data-sub-priority-account="${id}"]`);
-        if (durationInput) durationInput.value = "";
-      }
-      syncPriorityExitControls(id);
-      saveSoon();
-    }));
-    root.querySelectorAll("[data-sub-account]").forEach(input => input.addEventListener("change", () => {
-      syncModels(root);
-      const id = input.dataset.subAccount;
-      config.accountOrder = order.filter(item => item !== id);
-      if (input.checked) {
-        config.accountOrder.push(id);
-        state.tempDraftAccounts.delete(id);
-      } else {
-        delete config.accountTemporary[id];
-        delete (config.accountPriorityExit ||= {})[id];
-        config.accountPriority = config.accountPriority.filter(item => item !== id);
-        state.tempDraftAccounts.delete(id);
-      }
-      renderSubscription();
-      saveSoon();
-    }));
-    root.querySelectorAll("[data-sub-temp-toggle]").forEach(button => button.addEventListener("click", () => {
-      syncModels(root);
-      const id = button.dataset.subTempToggle;
-      if (isTemporary(config, id)) {
-        delete config.accountTemporary[id];
-        state.expandedPolicies.delete(`temp:${id}`);
-        if (state.tempDraftAccounts.delete(id)) {
-          config.accountOrder = config.accountOrder.filter(item => item !== id);
-          config.accountPriority = config.accountPriority.filter(item => item !== id);
-          delete (config.accountPriorityExit ||= {})[id];
-        }
-        renderSubscription();
-        saveSoon();
-      } else {
-        if (!order.includes(id)) {
-          config.accountOrder.push(id);
-          state.tempDraftAccounts.add(id);
-        }
-        config.accountTemporary[id] = { shortTermPercent: null, longTermPercent: null, durationMinutes: null, untilReset: null };
-        state.expandedPolicies.add(`temp:${id}`);
-        renderSubscription();
-        saveSoon();
-        root.querySelector(`[data-sub-temp="shortTermPercent"][data-sub-temp-account="${id}"]`)?.focus();
-      }
-    }));
-    root.querySelectorAll("[data-sub-priority-toggle]").forEach(button => button.addEventListener("click", () => {
-      syncModels(root);
-      const id = button.dataset.subPriorityToggle;
-      if (config.accountPriority.includes(id)) {
-        config.accountPriority = config.accountPriority.filter(item => item !== id);
-        delete (config.accountPriorityExit ||= {})[id];
-      } else {
-        if (!order.includes(id)) config.accountOrder.push(id);
-        config.accountPriority.push(id);
-      }
-      renderSubscription();
-      saveSoon();
-      root.querySelector(`[data-sub-priority-exit="weeklyRemainingPercent"][data-sub-priority-account="${id}"]`)?.focus();
-    }));
-    const move = (id, delta, toEdge) => {
-      const priorities = config.accountPriority;
-      const index = priorities.indexOf(id);
-      const target = toEdge ? (delta < 0 ? 0 : priorities.length - 1) : index + delta;
-      if (index < 0 || target === index || target < 0 || target >= priorities.length) return;
-      syncModels(root);
-      priorities.splice(index, 1);
-      priorities.splice(target, 0, id);
-      renderSubscription();
-      saveSoon();
-      const focusUp = target === priorities.length - 1 || (target > 0 && delta < 0);
-      root.querySelector(`[${focusUp ? "data-sub-up" : "data-sub-down"}="${id}"]`)?.focus();
-    };
-    root.querySelectorAll("[data-sub-up]").forEach(b => b.addEventListener("click", event => move(b.dataset.subUp, -1, event.shiftKey)));
-    root.querySelectorAll("[data-sub-down]").forEach(b => b.addEventListener("click", event => move(b.dataset.subDown, 1, event.shiftKey)));
-    root.querySelector("[data-sub-back]").addEventListener("click", async () => {
-      const current = currentView();
-      await subscriptionAutosave.flush();
-      if (!current()) return;
-      if (state.view !== "subscription") return;
-      if (state.saveState.kind === "error" && !confirm(`${state.saveState.text}\n\n仍要返回吗？未保存的改动会丢失。`)) return;
-      viewGeneration++;
-      state.subscription = null;
-      state.message = "";
-      renderList();
-      void loadSubscriptionSnapshot();
-    });
-    root.querySelector("[data-sub-accounts]").addEventListener("click", () => { close(); window.__codexPlusAccounts?.open?.(); });
-    root.querySelector("[data-sub-discover]").addEventListener("click", () => void discoverSubscriptionModels());
-    bindUsageActions(root);
-  }
-
-  async function discoverSubscriptionModels() {
-    if (state.subscriptionBusy) return;
-    syncModels(body());
-    const config = state.subscription;
-    state.subscriptionBusy = true; state.message = ""; renderSubscription();
-    const current = currentView();
-    try {
-      const result = await invoke("/api-providers/subscription/discover", { ...config, models: state.models.map(m => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })) });
-      if (!current()) return;
-      state.models = result.models || [];
-      state.message = `读取到 ${state.models.length} 个模型。`;
-      state.error = false;
-      subscriptionAutosave.schedule(0);
-    } catch (error) { if (!current()) return; state.message = error.message; state.error = true; }
-    finally { if (current()) { state.subscriptionBusy = false; if (state.view === "subscription") renderSubscription(); } }
-  }
-
-  // Priority is valid without an exit condition. Temporary join requires at least
-  // one condition before an unparticipated draft account enters accountOrder.
-  function subscriptionPayload(config) {
-    let pending = 0;
-    const heldDrafts = new Set();
-    for (const [id, temp] of Object.entries(config.accountTemporary || {})) {
-      if (!config.accountOrder.includes(id)) continue;
-      if (!hasTemporaryCondition(temp)) {
-        pending += 1;
-        if (state.tempDraftAccounts.has(id)) heldDrafts.add(id);
-      }
-    }
-    const accountOrder = config.accountOrder.filter(id => !heldDrafts.has(id));
-    const accountPriority = (config.accountPriority || []).filter(id => accountOrder.includes(id));
-    const accountPriorityExit = clone(Object.fromEntries(
-      Object.entries(config.accountPriorityExit || {}).filter(([id, exit]) => accountPriority.includes(id) && hasTemporaryCondition(exit)),
-    ));
-    const accountTemporary = clone(Object.fromEntries(
-      Object.entries(config.accountTemporary || {}).filter(([id, temp]) => accountOrder.includes(id) && hasTemporaryCondition(temp)),
-    ));
-    return {
-      payload: {
-        ...config,
-        accountOrder,
-        accountPriority,
-        accountPriorityExit,
-        accountTemporary,
-        accountReserves: clone(config.accountReserves || {}),
-        models: state.models.map(m => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
-      },
-      pending,
-    };
-  }
-
-  async function saveSubscriptionNow() {
-    const config = state.subscription;
-    if (!config || !state.subscriptionLoaded) return;
-    const root = body();
-    if (root && state.view === "subscription") {
-      for (const input of root.querySelectorAll("[data-sub-reserve], [data-sub-temp], [data-sub-priority-exit]")) {
-        if (!input.checkValidity()) { setSaveState("error", `未保存：${input.getAttribute("aria-label") || "数值"}须为有效的整数范围`); return; }
-      }
-    }
-    const { payload, pending } = subscriptionPayload(config);
-    setSaveState("saving");
-    const current = currentView();
-    try {
-      const result = await invoke("/api-providers/subscription/save", payload);
-      void refreshProvidersAfterSave(current);
-      if (!current()) return;
-      const unchanged = JSON.stringify(subscriptionPayload(config).payload) === JSON.stringify(payload);
-      state.subscriptionSaved = clone(result.config || payload);
-      let configChanged = false;
-      if (result.config && unchanged && pending === 0) {
-        const normalized = normalizeSubscriptionConfig(result.config, state.subscriptionAccounts);
-        configChanged = JSON.stringify(normalized) !== JSON.stringify(config);
-        Object.assign(config, normalized);
-      }
-      const previousStates = JSON.stringify(state.subscriptionStates);
-      state.subscriptionStates = subscriptionStates(result);
-      setSaveState("saved", pending ? "已自动保存；临时加入的账户设置退出条件后才会生效" : "");
-      const active = document.activeElement;
-      const editing = active && body()?.contains(active) && active.matches("input:not([type=checkbox]), select");
-      if (state.view === "subscription" && (configChanged || previousStates !== JSON.stringify(state.subscriptionStates)) && !editing) renderSubscription();
-    } catch (error) { if (!current()) return; setSaveState("error", `未保存：${error.message}`); }
-  }
-
-  async function refreshProvidersAfterSave(current) {
-    // A slow or failed settings overview must not delay route invalidation.
-    await Promise.allSettled([
-      window.__codexPlusModelRouting?.loadCatalog?.(true),
-      invoke("/api-providers/list").then(result => { if (current()) state.providers = result.providers || state.providers; }),
-    ]);
   }
 
   function syncModels(root) { state.models.forEach((model, i) => { model.visible = !!root.querySelector(`[data-model-visible="${i}"]`)?.checked; const windowInput = root.querySelector(`[data-model-window="${i}"]`); if (windowInput) model.contextWindow = windowInput.value ? Number(windowInput.value) : null; const toolInput = root.querySelector(`[data-model-tool="${i}"]`); if (toolInput) model.toolMode = toolInput.value || null; model.displayName = root.querySelector(`[data-model-name="${i}"]`)?.value || model.modelId; }); }
@@ -1130,7 +757,7 @@
     state.editing = null; state.message = ""; renderList();
   }
   async function removeProvider(id) {
-    if (!confirm("删除这个 API 配置？")) return;
+    state.confirmDeleteId = "";
     const current = currentView();
     try {
       const result = await invoke("/api-providers/delete", { providerId: id });
@@ -1179,20 +806,28 @@
 
   function close() {
     // 关闭前把排队中的改动立刻保存；保存函数在首个 await 之前就读完页面状态。
-    void subscriptionAutosave.flush();
     void providerAutosave.flush();
+    state.confirmDeleteId = "";
     viewGeneration++;
     state.usageGeneration += 1;
     document.getElementById(ROOT_ID)?.remove();
   }
   function openModal() {
-    close(); installStyle(); state.view = "list"; state.editing = null; state.message = ""; state.error = false;
-    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div><div class="cp-api-save-state" data-api-model-status role="status"></div></div><button class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
-    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); }); document.body.appendChild(overlay); updateModelStatus(); void load();
+    close(); installStyle(); state.view = "list"; state.editing = null; state.confirmDeleteId = ""; state.message = ""; state.error = false;
+    const overlay = document.createElement("div"); overlay.id = ROOT_ID; overlay.className = "cp-api-overlay"; overlay.innerHTML = `<section class="cp-api-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-api-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-api-title">API 接入</h2><div class="cp-api-save-state" data-api-save-state role="status" aria-live="polite"></div><div class="cp-api-save-state" data-api-model-status role="status"></div></div><button type="button" class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-api-body" data-api-body></div></section>`;
+    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) close(); });
+    overlay.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (state.confirmDeleteId) { state.confirmDeleteId = ""; renderList(); return; }
+        close();
+      }
+    });
+    document.body.appendChild(overlay); updateModelStatus(); void load();
   }
   function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
   function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}]`).forEach((node) => node.remove()); close(); document.getElementById(STYLE_ID)?.remove(); }
-  async function flushSaves() { await subscriptionAutosave.flush(); await providerAutosave.flush(); }
+  async function flushSaves() { await providerAutosave.flush(); }
   window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };
   install();
 })();

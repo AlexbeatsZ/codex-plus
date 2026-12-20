@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 27;
+  const VERSION = 28;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -53,6 +53,8 @@
     loading: false,
     switching: "",
     deleting: "",
+    confirmDeleteId: "",
+    confirmWebLogin: false,
     editing: "",
     aliasDraft: "",
     aliasSaving: "",
@@ -92,7 +94,27 @@
   }
 
   function refreshIcon() {
-    return `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>`;
+    return `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>`;
+  }
+
+  function gripIcon() {
+    return `<svg aria-hidden="true" width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="2.5" r="1.15"/><circle cx="8.5" cy="2.5" r="1.15"/><circle cx="3.5" cy="7" r="1.15"/><circle cx="8.5" cy="7" r="1.15"/><circle cx="3.5" cy="11.5" r="1.15"/><circle cx="8.5" cy="11.5" r="1.15"/></svg>`;
+  }
+
+  function chevronIcon() {
+    return `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>`;
+  }
+
+  function trashIcon() {
+    return `<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>`;
+  }
+
+  function returnIcon() {
+    return `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
+  }
+
+  function plusIcon() {
+    return `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`;
   }
 
   function installStyle() {
@@ -122,185 +144,304 @@
       .codex-plus-account-menu-item .cp-menu-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .codex-plus-signed-out-account { display:inline-flex!important; align-items:center!important; justify-content:center!important; gap:8px!important; white-space:nowrap!important; }
       .codex-plus-signed-out-account svg { flex:0 0 auto; width:16px; height:16px; opacity:.72; }
-      .cp-account-overlay { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.56); }
-      .cp-account-dialog { --cp-bg:#1f1f20; --cp-surface:#242425; --cp-surface-hover:#2b2b2d; --cp-border:#38383a; --cp-divider:#2f2f31; --cp-text:#f0f0f1; --cp-muted:#9c9ca3; --cp-faint:#6d6d74; --cp-button:#29292b; --cp-accent:#339cff; --cp-accent-hover:#2d8fe8; width:min(680px,calc(100vw - 28px)); max-height:min(900px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-text); background:var(--cp-bg); box-shadow:0 24px 64px rgba(0,0,0,.48); color-scheme:dark; font-family:inherit; }
-      .cp-account-dialog[data-wide="true"] { width:min(930px,calc(100vw - 28px)); }
-      .cp-account-header { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:16px 18px 10px; }
+
+      /* Modal Shell & Theme Tokens */
+      .cp-account-overlay { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.58); backdrop-filter:blur(2px); }
+      .cp-account-dialog {
+        --cp-bg:#1c1c1e; --cp-surface:#232326; --cp-surface-2:#2a2a2e; --cp-surface-hover:#313136;
+        --cp-detail-bg:#1e1e21; --cp-input-bg:#171719;
+        --cp-border:rgba(255,255,255,.10); --cp-border-strong:rgba(255,255,255,.16); --cp-divider:rgba(255,255,255,.07);
+        --cp-text:#f3f3f5; --cp-muted:#9b9ba3; --cp-faint:#6c6c75; --cp-button:#2a2a2e;
+        --cp-accent:#339cff; --cp-accent-hover:#2589e8; --cp-accent-soft:rgba(51,156,255,.15); --cp-accent-text:#7cc0ff;
+        --cp-amber:#f59e0b; --cp-amber-soft:rgba(245,158,11,.13); --cp-amber-row:rgba(245,158,11,.085); --cp-amber-line:rgba(245,158,11,.15); --cp-amber-border:rgba(245,158,11,.50); --cp-amber-text:#fbbf24; --cp-amber-text-strong:#fde68a;
+        --cp-danger:#f87171; --cp-danger-soft:rgba(248,113,113,.13); --cp-danger-solid:#dc2626; --cp-danger-solid-hover:#b91c1c;
+        --cp-ok:#4ade80; --cp-track:rgba(255,255,255,.11); --cp-bar-normal:rgba(243,243,245,.78);
+        width:min(680px,calc(100vw - 28px)); max-height:min(900px,calc(100vh - 28px));
+        display:flex; flex-direction:column; overflow:hidden;
+        border:1px solid var(--cp-border-strong); border-radius:14px;
+        color:var(--cp-text); background:var(--cp-bg);
+        box-shadow:0 24px 64px rgba(0,0,0,.52); color-scheme:dark; font-family:inherit;
+      }
+      .cp-account-dialog * { box-sizing:border-box; }
+      .cp-account-dialog[data-wide="true"] { width:min(940px,calc(100vw - 28px)); }
+
+      /* Header */
+      .cp-account-header { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; padding:18px 20px 12px; border-bottom:1px solid var(--cp-divider); }
       .cp-account-header-main { min-width:0; flex:1 1 auto; }
-      .cp-account-header-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
-      .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; }
-      .cp-account-title { margin:0; font-size:16.5px; line-height:24px; font-weight:600; letter-spacing:-.01em; }
-      .cp-account-subtitle { margin:2px 0 0; color:var(--cp-muted); font-size:12px; line-height:17px; }
+      .cp-account-header-actions { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+      .cp-account-title-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+      .cp-account-title { margin:0; font-size:18px; line-height:24px; font-weight:600; letter-spacing:-.015em; }
+      .cp-account-subtitle { margin:3px 0 0; color:var(--cp-muted); font-size:12.5px; line-height:18px; }
       .cp-account-pool-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
       .cp-account-pool-meta:empty { display:none; }
       .cp-pool-save-state { display:inline-flex; align-items:center; gap:5px; color:var(--cp-muted); font-size:11.5px; line-height:18px; }
       .cp-pool-save-state:empty { display:none; }
-      .cp-pool-save-state[data-kind="saved"]::before { content:"✓"; color:#4ade80; }
-      .cp-pool-save-state[data-kind="error"] { color:#fca5a5; }
-      .cp-account-dialog input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; display:inline-block; box-sizing:border-box; flex:0 0 auto; width:15px; height:15px; margin:0; padding:0; accent-color:var(--cp-accent); cursor:pointer; }
+      .cp-pool-save-state[data-kind="saved"]::before { content:"✓"; color:var(--cp-ok); font-weight:700; }
+      .cp-pool-save-state[data-kind="error"] { color:var(--cp-danger); }
+      .cp-pool-save-state[data-kind="draft"] { color:var(--cp-amber-text); }
+
+      /* Unified Buttons, Switches & Inputs */
+      .cp-account-button {
+        display:inline-flex; align-items:center; justify-content:center; gap:5px;
+        min-width:64px; height:30px; border:1px solid var(--cp-border-strong); border-radius:8px;
+        padding:0 12px; color:var(--cp-text); background:var(--cp-button);
+        cursor:pointer; font:inherit; font-size:12px; font-weight:500; white-space:nowrap;
+        transition:background-color .12s ease,border-color .12s ease,color .12s ease,opacity .12s ease;
+      }
+      .cp-account-button svg { flex:0 0 auto; }
+      .cp-account-button:hover:not(:disabled) { background:var(--cp-surface-hover); }
+      .cp-account-button[data-primary="true"] { border-color:var(--cp-accent); color:#fff; background:var(--cp-accent); }
+      .cp-account-button[data-primary="true"]:hover:not(:disabled) { border-color:var(--cp-accent-hover); background:var(--cp-accent-hover); }
+      .cp-account-button[data-danger="true"] { color:var(--cp-danger); }
+      .cp-account-button[data-danger="true"]:hover:not(:disabled) { border-color:rgba(248,113,113,.45); background:var(--cp-danger-soft); }
+      .cp-account-button[data-danger-solid="true"] { border-color:var(--cp-danger-solid); color:#fff; background:var(--cp-danger-solid); }
+      .cp-account-button[data-danger-solid="true"]:hover:not(:disabled) { border-color:var(--cp-danger-solid-hover); background:var(--cp-danger-solid-hover); }
+      .cp-account-button:disabled { cursor:not-allowed; opacity:.46; }
+      .cp-btn-compact { min-width:0; height:28px; padding:0 10px; border-radius:7px; font-size:12px; }
+      .cp-account-button[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
+
+      .cp-icon-btn,.cp-account-close {
+        display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px;
+        border:1px solid transparent; border-radius:7px; padding:0;
+        color:var(--cp-muted); background:transparent; cursor:pointer; font:inherit;
+        transition:background-color .12s ease,color .12s ease,border-color .12s ease;
+      }
+      .cp-icon-btn:hover:not(:disabled),.cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-icon-btn:disabled { opacity:.36; cursor:not-allowed; }
+      .cp-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
+      .cp-remove:hover:not(:disabled) { color:var(--cp-danger); background:var(--cp-danger-soft); }
+
+      .cp-account-dialog input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; display:inline-block; flex:0 0 auto; width:15px; height:15px; margin:0; padding:0; accent-color:var(--cp-accent); cursor:pointer; }
       .cp-account-dialog input[type="checkbox"]:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
       .cp-account-dialog input[type="checkbox"]:disabled { opacity:.45; cursor:not-allowed; }
+
       .cp-toggle { position:relative; display:inline-flex; flex:0 0 auto; width:34px; height:20px; cursor:pointer; }
       .cp-toggle input { position:absolute!important; inset:0; width:100%!important; height:100%!important; margin:0!important; opacity:0; cursor:pointer; z-index:1; }
-      .cp-toggle-track { display:block; width:100%; height:100%; border-radius:999px; background:#4a4a4f; transition:background-color .14s ease,box-shadow .14s ease; }
-      .cp-toggle-track::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.28); transition:transform .14s ease; }
-      .cp-toggle input:checked + .cp-toggle-track { background:var(--cp-accent); }
+      .cp-toggle-track { display:block; width:100%; height:100%; border-radius:999px; background:var(--cp-faint); opacity:.72; transition:background-color .14s ease,opacity .14s ease; }
+      .cp-toggle-track::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.3); transition:transform .14s ease; }
+      .cp-toggle input:checked + .cp-toggle-track { background:var(--cp-accent); opacity:1; }
+      .cp-toggle[data-tone="amber"] input:checked + .cp-toggle-track { background:var(--cp-amber); opacity:1; }
       .cp-toggle input:checked + .cp-toggle-track::after { transform:translateX(14px); }
       .cp-toggle input:focus-visible + .cp-toggle-track { outline:2px solid var(--cp-accent); outline-offset:2px; }
-      .cp-toggle input:disabled + .cp-toggle-track { opacity:.45; cursor:not-allowed; }
-      .cp-icon-btn { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; font:inherit; font-size:15px; transition:background-color .12s ease,color .12s ease; }
-      .cp-icon-btn:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
-      .cp-icon-btn:disabled { opacity:.38; cursor:default; }
-      .cp-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
-      .cp-pool-bar { display:grid; gap:8px; margin-bottom:12px; padding:10px 13px; border:1px solid var(--cp-border); border-left:3px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); }
-      .cp-pool-bar[data-enabled="true"] { border-left-color:var(--cp-accent); }
-      .cp-pool-bar-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
-      .cp-pool-bar-left { display:flex; align-items:center; gap:10px; min-width:0; flex:1 1 260px; }
+      .cp-toggle[data-tone="amber"] input:focus-visible + .cp-toggle-track { outline-color:var(--cp-amber); }
+      .cp-toggle input:disabled + .cp-toggle-track { opacity:.35; cursor:not-allowed; }
+      .cp-toggle-sm { width:28px; height:16px; }
+      .cp-toggle-sm .cp-toggle-track::after { top:2px; left:2px; width:12px; height:12px; }
+      .cp-toggle-sm input:checked + .cp-toggle-track::after { transform:translateX(12px); }
+
+      .cp-switch-row { display:inline-flex; align-items:center; gap:8px; color:var(--cp-text); font-size:12px; cursor:pointer; user-select:none; }
+      .cp-switch-row.is-muted { color:var(--cp-muted); }
+
+      .cp-pool-input {
+        height:28px; border:1px solid var(--cp-border-strong); border-radius:7px; padding:0 8px;
+        color:var(--cp-text); background:var(--cp-input-bg); font:inherit; font-size:12px; font-variant-numeric:tabular-nums;
+      }
+      .cp-pool-input:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px var(--cp-accent-soft); }
+      .cp-pool-input:disabled { opacity:.46; cursor:not-allowed; }
+
+      /* Body & Status */
+      .cp-account-body { min-height:240px; padding:14px 20px 20px; overflow:auto; }
+      .cp-account-body:focus-visible { outline:2px solid var(--cp-accent); outline-offset:-2px; }
+      .cp-account-status { margin-bottom:12px; border:1px solid var(--cp-border); border-radius:9px; padding:8px 12px; color:var(--cp-muted); background:var(--cp-surface); font-size:12px; line-height:1.45; }
+      .cp-account-status[data-type="error"] { border-color:rgba(248,113,113,.4); color:var(--cp-danger); background:var(--cp-danger-soft); }
+      .cp-account-status[data-type="success"] { border-color:rgba(51,156,255,.35); color:var(--cp-accent-text); background:var(--cp-accent-soft); }
+      .cp-account-empty { display:grid; place-items:center; min-height:190px; color:var(--cp-muted); font-size:13px; text-align:center; }
+
+      /* Aggregated Pool Master Card */
+      .cp-pool-bar { display:grid; gap:10px; margin-bottom:14px; padding:12px 14px; border:1px solid var(--cp-border); border-radius:11px; background:var(--cp-surface); }
+      .cp-pool-bar[data-enabled="true"] { border-color:rgba(51,156,255,.28); }
+      .cp-pool-bar-top { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 12px; }
+      .cp-pool-bar-left { display:flex; align-items:center; gap:11px; min-width:0; flex:1 1 280px; }
       .cp-pool-bar-text { min-width:0; flex:1 1 auto; }
-      .cp-pool-bar-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-      .cp-pool-check { display:inline-flex; align-items:center; gap:7px; color:var(--cp-text); font-size:12.5px; cursor:pointer; user-select:none; }
-      .cp-pool-master { font-weight:600; font-size:13px; }
-      .cp-pool-next { color:var(--cp-muted); font-size:12px; line-height:1.45; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-pool-bar-actions { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+      .cp-pool-master { font-weight:600; font-size:13.5px; line-height:19px; }
+      .cp-pool-next { margin-top:2px; color:var(--cp-muted); font-size:12px; line-height:1.4; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .cp-pool-next strong { color:var(--cp-text); font-weight:600; }
-      .cp-pool-advanced { display:grid; gap:8px; margin-top:2px; padding-top:10px; border-top:1px solid var(--cp-divider); }
+      .cp-pool-advanced { display:grid; gap:10px; padding-top:11px; border-top:1px solid var(--cp-divider); }
+      .cp-pool-adv-switches { display:grid; gap:8px; }
       .cp-pool-note { margin:0; color:var(--cp-muted); font-size:11.5px; line-height:1.5; }
-      .cp-pool-models-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px; color:var(--cp-muted); font-size:12px; }
-      .cp-pool-models { max-height:190px; overflow:auto; border:1px solid var(--cp-border); border-radius:8px; background:var(--cp-bg); }
-      .cp-pool-model { display:grid; grid-template-columns:auto minmax(110px,1fr) minmax(120px,1fr); align-items:center; gap:8px; padding:6px 9px; border-bottom:1px solid var(--cp-divider); }
+      .cp-pool-models-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--cp-muted); font-size:12px; font-weight:500; }
+      .cp-pool-models { max-height:190px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-bg); }
+      .cp-pool-model { display:grid; grid-template-columns:auto minmax(110px,1fr) minmax(130px,1fr); align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--cp-divider); }
       .cp-pool-model:last-child { border-bottom:0; }
       .cp-pool-model-id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font:11px ui-monospace,SFMono-Regular,Consolas,monospace; }
-      .cp-pool-input { box-sizing:border-box; min-height:27px; border:1px solid var(--cp-border); border-radius:7px; padding:3px 7px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:12px; }
-      .cp-pool-input:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
-      .cp-btn-compact { min-width:0; height:26px; padding:0 9px; font-size:11.5px; border-radius:7px; }
-      .cp-btn-icon { min-width:24px; height:24px; padding:0 5px; font-size:11.5px; border-radius:6px; }
-      /* Schedule & Group Cards */
-      .cp-sched-section-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin:12px 2px 6px; font-size:11.5px; color:var(--cp-muted); }
+      .cp-adv-chev { display:inline-flex; transition:transform .14s ease; }
+      [aria-expanded="true"] .cp-adv-chev { transform:rotate(90deg); }
+
+      /* Schedule & Group Sections */
+      .cp-sched-section-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 10px; margin:14px 2px 6px; font-size:11.5px; color:var(--cp-muted); }
       .cp-sched-section-head:first-child { margin-top:2px; }
-      .cp-sched-section-title { font-weight:600; font-size:12px; color:var(--cp-text); }
-      .cp-sched-section-count { margin-left:5px; font-weight:400; color:var(--cp-muted); }
+      .cp-sched-section-title { display:inline-flex; align-items:baseline; gap:6px; font-weight:600; font-size:12.5px; color:var(--cp-text); }
+      .cp-sched-section-count { font-weight:500; font-size:11.5px; color:var(--cp-muted); }
       .cp-sched-stack { display:grid; gap:0; }
-      .cp-sched-slot { border:1px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); transition:border-color .12s ease,box-shadow .12s ease; }
-      .cp-insert { position:relative; height:12px; display:grid; align-items:center; color:var(--cp-muted); text-align:center; font-size:13px; }
-      .cp-insert:only-child,[data-pool-drop-unassigned]:has(.cp-group-empty) { height:48px; border:1px dashed var(--cp-border); border-radius:10px; }
-      [data-dragging] .cp-insert:after { content:""; position:absolute; inset:5px 2px; border-radius:4px; background:color-mix(in srgb,var(--cp-accent) 32%,transparent); }
-      [data-dragging] .cp-insert[data-drag-over]:after { background:var(--cp-accent); box-shadow:0 0 0 3px #339cff22; }
-      [data-dragging] .cp-insert:only-child:after { background:transparent; }
-      .cp-insert:only-child[data-drag-over],[data-pool-drop-unassigned][data-drag-over],.cp-sched-slot[data-drag-over="true"] { border-color:var(--cp-accent); box-shadow:0 0 0 2px rgba(51,156,255,.18); }
-      .cp-group-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; border-bottom:1px solid var(--cp-divider); background:rgba(255,255,255,.02); border-radius:10px 10px 0 0; }
-      .cp-group-head-left { display:flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
-      .cp-group-head-right { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
-      .cp-group-title { font-size:12.5px; font-weight:600; color:var(--cp-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .cp-group-hint { color:var(--cp-muted); font-size:11px; white-space:nowrap; }
-      .cp-group-empty { padding:12px 14px; color:var(--cp-faint); font-size:12px; text-align:center; }
-      .cp-grip { cursor:grab; color:var(--cp-muted); font-size:17px; line-height:1; letter-spacing:-4px; padding:6px 9px 6px 2px; user-select:none; }
+      .cp-sched-slot { border:1px solid var(--cp-border); border-radius:11px; background:var(--cp-surface); overflow:hidden; transition:border-color .12s ease,box-shadow .12s ease; }
+      .cp-insert { position:relative; height:10px; display:grid; align-items:center; color:var(--cp-muted); text-align:center; font-size:12px; }
+      .cp-insert:only-child,[data-pool-drop-unassigned]:has(.cp-group-empty) { min-height:46px; border:1px dashed var(--cp-border-strong); border-radius:11px; }
+      [data-dragging] .cp-insert::after { content:""; position:absolute; inset:4px 2px; border-radius:4px; background:var(--cp-accent-soft); }
+      [data-dragging] .cp-insert[data-drag-over]::after { background:var(--cp-accent); box-shadow:0 0 0 3px var(--cp-accent-soft); }
+      [data-dragging] .cp-insert:only-child::after { background:transparent; }
+      .cp-insert:only-child[data-drag-over],[data-pool-drop-unassigned][data-drag-over],.cp-sched-slot[data-drag-over="true"] { border-color:var(--cp-accent); box-shadow:0 0 0 2px var(--cp-accent-soft); }
+      .cp-group-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; border-bottom:1px solid var(--cp-divider); background:var(--cp-surface-2); }
+      .cp-group-head-left { display:flex; align-items:center; gap:7px; min-width:0; flex:1 1 auto; }
+      .cp-group-head-right { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
+      .cp-group-title { font-size:13px; font-weight:600; color:var(--cp-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-group-hint { color:var(--cp-muted); font-size:11.5px; white-space:nowrap; }
+      .cp-group-empty { padding:14px; color:var(--cp-faint); font-size:12px; text-align:center; }
+      .cp-grip { display:inline-grid; place-items:center; width:18px; height:24px; cursor:grab; color:var(--cp-muted); opacity:.52; flex:0 0 auto; user-select:none; transition:opacity .12s ease,color .12s ease; }
+      .cp-acc-line:hover .cp-grip,.cp-group-head:hover .cp-grip,.cp-grip:hover { opacity:1; color:var(--cp-text); }
       .cp-grip:active { cursor:grabbing; }
-      .cp-slot-num { display:inline-grid; place-items:center; min-width:18px; height:18px; border-radius:5px; padding:0 4px; background:rgba(255,255,255,.07); color:var(--cp-muted); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; flex:0 0 auto; }
-      /* Compact Single-Line Account Row & Two-Column Expanded Detail */
+      .cp-slot-num { display:inline-grid; place-items:center; min-width:20px; height:20px; border-radius:6px; padding:0 5px; background:var(--cp-accent-soft); color:var(--cp-accent-text); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; flex:0 0 auto; }
+
+      /* Account List & Compact Row */
+      .cp-account-list { overflow:hidden; border:1px solid var(--cp-border); border-radius:11px; background:var(--cp-surface); }
+      .cp-group-list { border:0; border-radius:0; background:transparent; }
       .cp-acc-row { border-bottom:1px solid var(--cp-divider); position:relative; }
       .cp-acc-row:last-child { border-bottom:0; }
-      .cp-acc-row[data-active="true"] > .cp-acc-line { box-shadow:inset 2px 0 0 var(--cp-accent); }
-      .cp-acc-row[data-temporary="true"] { background:rgba(245,158,11,.075); box-shadow:inset 3px 0 0 #f59e0b; }
-      .cp-acc-row[data-temporary="true"] > .cp-acc-line { background:linear-gradient(90deg,rgba(245,158,11,.16),rgba(245,158,11,.045) 62%,transparent); }
-      .cp-acc-row[data-temporary="true"] > .cp-acc-line:hover { background:linear-gradient(90deg,rgba(245,158,11,.22),rgba(245,158,11,.08) 62%,transparent); }
-      .cp-acc-line { display:grid; grid-template-columns:68px minmax(0,1fr) 146px auto; align-items:center; gap:14px; padding:12px; cursor:pointer; transition:background-color .1s ease; }
+      .cp-acc-row[data-active="true"] > .cp-acc-line { box-shadow:inset 3px 0 0 var(--cp-accent); background:rgba(51,156,255,.045); }
+      .cp-acc-row[data-temporary="true"] { background:var(--cp-amber-row); box-shadow:inset 3px 0 0 var(--cp-amber); }
+      .cp-acc-row[data-temporary="true"] > .cp-acc-line { box-shadow:none; background:linear-gradient(90deg,var(--cp-amber-line),transparent 65%); }
+      .cp-acc-row[data-temporary="true"] > .cp-acc-line:hover { background:linear-gradient(90deg,rgba(245,158,11,.22),rgba(245,158,11,.05) 65%); }
+      .cp-acc-line { display:grid; grid-template-columns:auto minmax(0,1fr) 232px auto; align-items:center; gap:12px; padding:10px 12px; cursor:pointer; transition:background-color .1s ease; }
       .cp-acc-line:hover { background:var(--cp-surface-hover); }
-      .cp-acc-lead { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
-      .cp-acc-chev { width:14px; text-align:center; color:var(--cp-faint); font-size:21px; margin-left:auto; transition:transform .14s ease,color .14s ease; }
+      .cp-acc-line:focus-visible { outline:2px solid var(--cp-accent); outline-offset:-2px; }
+      .cp-acc-row[data-in-group="true"] > .cp-acc-line { padding-left:20px; }
+      .cp-acc-lead { display:flex; align-items:center; gap:5px; flex:0 0 auto; }
+      .cp-acc-chev { display:inline-grid; place-items:center; width:18px; height:18px; color:var(--cp-muted); transition:transform .14s ease,color .14s ease; }
       .cp-acc-row[data-open="true"] .cp-acc-chev { transform:rotate(90deg); color:var(--cp-text); }
-      .cp-acc-meters { display:grid; gap:4px; font-variant-numeric:tabular-nums; }
-      .cp-acc-meter { display:grid; grid-template-columns:20px 1fr 30px; align-items:center; gap:5px; font-size:11px; color:var(--cp-muted); line-height:1.1; }
-      .cp-acc-meter-val { text-align:right; color:var(--cp-text); }
-      .cp-acc-meter-val[data-tone="warn"] { color:#eab308; }
-      .cp-acc-meter-val[data-tone="danger"] { color:#f87171; }
-      .cp-acc-meter-val[data-tone="muted"] { color:var(--cp-faint); }
-      .cp-acc-meter-bar { height:4px; border-radius:999px; background:rgba(255,255,255,.1); overflow:hidden; }
-      .cp-acc-meter-fill { display:block; height:100%; border-radius:inherit; background:rgba(255,255,255,.76); }
-      .cp-acc-meter-fill[data-tone="warn"] { background:#eab308; }
-      .cp-acc-meter-fill[data-tone="danger"] { background:#f87171; }
-      .cp-acc-meter-status { font-size:11px; color:var(--cp-muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .cp-acc-quota-summary { display:grid; grid-template-columns:1fr 1fr; gap:6px; font-size:10px; font-variant-numeric:tabular-nums; }
-      .cp-acc-quota-summary span { display:grid; gap:2px; padding:4px 6px; border:1px solid var(--cp-divider); border-radius:6px; color:var(--cp-muted); white-space:normal; overflow:visible; line-height:1.15; }
-      .cp-acc-quota-summary strong { color:var(--cp-text); font-weight:600; }
-      .cp-acc-quota-summary span[data-tone="warn"] strong { color:#eab308; }
-      .cp-acc-quota-summary span[data-tone="danger"] strong { color:#f87171; }
-      .cp-acc-actions { display:flex; align-items:center; gap:4px; flex:0 0 auto; }
-      .cp-temp-button { display:inline-flex; align-items:center; gap:6px; min-height:27px; padding:0 9px; border:1px solid var(--cp-border); border-radius:7px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
-      .cp-temp-button:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
-      .cp-temp-button:disabled { opacity:.48; cursor:not-allowed; }
-      .cp-temp-button-dot { width:7px; height:7px; border-radius:50%; background:currentColor; opacity:.72; }
-      .cp-temp-button.is-active { color:#fbbf24; border-color:rgba(245,158,11,.62); background:rgba(245,158,11,.18); box-shadow:0 0 0 2px rgba(245,158,11,.08); }
-      .cp-temp-button.is-active .cp-temp-button-dot { background:#fbbf24; box-shadow:0 0 8px rgba(245,158,11,.8); opacity:1; }
-      .cp-temp-ghost { display:flex; align-items:center; gap:9px; min-height:46px; margin:5px 0; padding:0 13px; border:1px dashed rgba(245,158,11,.7); border-radius:9px; color:#fbbf24; background:repeating-linear-gradient(135deg,rgba(245,158,11,.12) 0 8px,rgba(245,158,11,.045) 8px 16px); opacity:.82; pointer-events:none; }
-      .cp-temp-ghost-mark { width:18px; height:18px; border:1px solid rgba(245,158,11,.7); border-radius:5px; display:grid; place-items:center; font-size:11px; font-weight:700; }
-      .cp-temp-ghost-name { color:#fde68a; font-size:12px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .cp-temp-ghost-note { color:rgba(253,230,138,.72); font-size:11px; margin-left:auto; white-space:nowrap; }
-      .cp-order-actions { display:none; }
-      .cp-icon-btn svg { width:16px; height:16px; }
-      .cp-remove:hover:not(:disabled) { color:#ed6969; background:#ed696915; }
-      .cp-account-state { display:inline-flex; align-items:center; justify-content:center; min-height:26px; padding:0 8px; border:1px solid rgba(51,156,255,.28); border-radius:7px; color:#9ecdf4; background:rgba(51,156,255,.08); font-size:11.5px; white-space:nowrap; }
-      .cp-acc-detail { padding:6px 14px 14px; background:rgba(0,0,0,.08); border-top:1px solid var(--cp-divider); animation:cp-detail-in .14s ease-out; }
-      .cp-acc-detail-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; margin-top:8px; }
-      .cp-detail-card { padding:4px 10px; display:grid; gap:7px; align-content:start; min-width:0; }
-      .cp-detail-card-title { margin:0; font-size:13px; font-weight:600; color:var(--cp-text); }
-      .cp-detail-card-title-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-      .cp-pool-badge { display:inline-flex; align-items:center; border-radius:999px; padding:0 6px; font-size:10px; line-height:17px; font-weight:600; color:var(--cp-muted); background:rgba(255,255,255,.07); flex:0 0 auto; }
-      .cp-pool-badge[data-kind="temporary"] { color:#fbbf24; background:rgba(245,158,11,.15); }
+
+      .cp-account-main { min-width:0; }
+      .cp-account-name-line { display:flex; flex-wrap:wrap; align-items:center; gap:5px; min-width:0; }
+      .cp-account-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; line-height:20px; font-weight:600; }
+      .cp-account-inline-real { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font-size:12px; font-weight:400; }
+      .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.45; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
+      .cp-account-row:hover .cp-account-pencil,.cp-acc-line:hover .cp-account-pencil,.cp-group-head:hover .cp-account-pencil,.cp-account-pencil:hover,.cp-account-pencil:focus-visible { opacity:1; }
+      .cp-account-pencil:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-account-rename { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
+      .cp-account-rename-input { min-width:0; width:min(210px,42vw); height:28px; border:1px solid var(--cp-accent); border-radius:7px; padding:0 8px; color:var(--cp-text); background:var(--cp-input-bg); font:inherit; font-size:12.5px; outline:0; }
+      .cp-account-rename-actions { display:flex; gap:5px; }
+      .cp-account-meta { display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px; margin-top:2px; color:var(--cp-muted); font-size:11.5px; line-height:16px; }
+      .cp-account-meta span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-meta-sep { color:var(--cp-faint); user-select:none; }
+
+      /* Single-Source Quota Chips (Always Visible, Single-Line Reset Time) */
+      .cp-acc-meters { min-width:0; font-variant-numeric:tabular-nums; }
+      .cp-acc-quota-summary { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+      .cp-quota-chip { display:grid; gap:3px; padding:5px 8px; border:1px solid var(--cp-divider); border-radius:7px; background:var(--cp-surface-2); min-width:0; }
+      .cp-quota-chip-top { display:flex; align-items:baseline; justify-content:space-between; gap:4px; font-size:11px; line-height:1.15; }
+      .cp-quota-chip-label { color:var(--cp-muted); }
+      .cp-quota-chip-val { color:var(--cp-text); font-weight:600; }
+      .cp-quota-chip[data-tone="warn"] .cp-quota-chip-val { color:var(--cp-amber-text); }
+      .cp-quota-chip[data-tone="danger"] .cp-quota-chip-val { color:var(--cp-danger); }
+      .cp-quota-chip[data-tone="muted"] .cp-quota-chip-val { color:var(--cp-faint); }
+      .cp-quota-chip-bar { height:3px; border-radius:999px; background:var(--cp-track); overflow:hidden; }
+      .cp-quota-chip-fill { display:block; height:100%; border-radius:inherit; background:var(--cp-bar-normal); }
+      .cp-quota-chip[data-tone="warn"] .cp-quota-chip-fill { background:var(--cp-amber); }
+      .cp-quota-chip[data-tone="danger"] .cp-quota-chip-fill { background:var(--cp-danger); }
+      .cp-quota-chip-reset { color:var(--cp-muted); font-size:10px; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-acc-meter-status { font-size:11.5px; color:var(--cp-muted); text-align:right; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+      /* Row Actions */
+      .cp-acc-actions { display:flex; align-items:center; gap:5px; flex:0 0 auto; }
+      .cp-account-state { display:inline-flex; align-items:center; justify-content:center; width:68px; height:28px; border-radius:7px; background:var(--cp-accent-soft); color:var(--cp-accent-text); font-size:11.5px; font-weight:600; white-space:nowrap; }
+      .cp-acc-actions [data-cp-switch] { width:68px; padding:0; }
+
+      /* Temporary Ghost Placeholder */
+      .cp-temp-ghost {
+        display:flex; align-items:center; gap:8px; min-height:42px; margin:6px 0; padding:7px 12px;
+        border:1.5px dashed var(--cp-amber-border); border-radius:9px;
+        color:var(--cp-amber-text);
+        background:repeating-linear-gradient(135deg,var(--cp-amber-soft) 0 8px,transparent 8px 16px);
+        pointer-events:none;
+      }
+      .cp-group-list .cp-temp-ghost,.cp-account-list .cp-temp-ghost { margin:6px 10px 8px; }
+      .cp-temp-ghost-mark { width:20px; height:20px; border:1px solid var(--cp-amber-border); border-radius:6px; display:grid; place-items:center; flex:0 0 auto; color:var(--cp-amber-text); }
+      .cp-temp-ghost-name { color:var(--cp-amber-text-strong); font-size:12.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-temp-ghost-note { color:var(--cp-amber-text); opacity:.86; font-size:11px; margin-left:auto; white-space:nowrap; }
+
+      /* Expanded Two-Column Detail */
+      .cp-acc-detail { padding:12px 14px 14px; background:var(--cp-detail-bg); border-top:1px solid var(--cp-divider); animation:cp-detail-in .14s ease-out; }
+      .cp-acc-row[data-temporary="true"] .cp-acc-detail { background:rgba(245,158,11,.045); }
+      .cp-acc-detail-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:16px; }
+      .cp-detail-card { display:grid; gap:10px; align-content:start; min-width:0; }
+      .cp-detail-card + .cp-detail-card { border-left:1px solid var(--cp-divider); padding-left:16px; }
+      .cp-detail-card-title-row { display:flex; align-items:center; justify-content:space-between; gap:10px; min-height:22px; }
+      .cp-detail-card-title { margin:0; font-size:12.5px; font-weight:600; color:var(--cp-text); }
+      .cp-detail-card-meta { color:var(--cp-muted); font-size:11px; }
+      .cp-detail-block { display:grid; gap:7px; }
+      .cp-detail-block + .cp-detail-block { padding-top:9px; border-top:1px solid var(--cp-divider); }
+
+      /* Reserve & Temporary Inputs */
+      .cp-pool-reserve { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+      .cp-field-inline { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 8px; border:1px solid var(--cp-divider); border-radius:8px; background:var(--cp-surface); color:var(--cp-muted); font-size:11.5px; }
+      .cp-field-inline span { white-space:nowrap; }
+      .cp-field-input-wrap { display:inline-flex; align-items:center; gap:4px; }
+      .cp-field-inline input { width:58px; height:24px; padding:0 6px; text-align:right; font-size:12px; }
+      .cp-field-unit { color:var(--cp-faint); font-size:11px; }
+
+      .cp-pool-badge { display:inline-flex; align-items:center; border-radius:6px; padding:1px 6px; font-size:10.5px; line-height:16px; font-weight:600; color:var(--cp-muted); background:var(--cp-surface-2); flex:0 0 auto; }
+      .cp-pool-badge[data-kind="temporary"] { color:var(--cp-amber-text); background:var(--cp-amber-soft); border:1px solid var(--cp-amber-border); }
       .cp-pool-routing { color:var(--cp-muted); }
-      .cp-pool-health-list { display:grid; gap:3px; }
+      .cp-pool-health-list { display:grid; gap:4px; }
       .cp-pool-health { font-size:11px; line-height:1.45; color:var(--cp-muted); }
-      .cp-pool-health[data-kind="temporary"] { color:#8cc9ff; }
-      .cp-pool-health[data-kind="temporary_completed"] { color:#fcd34d; }
-      .cp-pool-health[data-kind="error"] { color:#fca5a5; }
-      .cp-pool-policy { margin-top:2px; }
-      .cp-pool-policy summary { color:var(--cp-muted); font-size:11.5px; line-height:22px; cursor:pointer; user-select:none; }
-      .cp-pool-policy summary:hover { color:var(--cp-text); }
-      .cp-pool-policy summary:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; border-radius:4px; }
-      .cp-pool-temp-box { display:grid; gap:7px; font-size:12px; line-height:1.5; }
-      .cp-pool-cond-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px 8px; }
-      .cp-pool-cond-grid label,.cp-pool-reserve label { display:flex; align-items:center; justify-content:space-between; gap:5px; color:var(--cp-muted); font-size:11px; white-space:nowrap; }
-      .cp-pool-cond-grid input,.cp-pool-reserve input { width:58px; min-height:25px; padding:2px 6px; font-size:11.5px; }
-      .cp-pool-presets { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
-      .cp-pool-preset { height:23px; border:1px solid var(--cp-border); border-radius:999px; padding:0 8px; background:var(--cp-button); color:var(--cp-text); font:inherit; font-size:11px; cursor:pointer; }
-      .cp-pool-preset:hover:not(:disabled) { background:var(--cp-surface-hover); }
-      .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.22); color:#fff; }
+      .cp-pool-health[data-kind="temporary"] { color:var(--cp-amber-text); }
+      .cp-pool-health[data-kind="temporary_completed"] { color:var(--cp-amber-text); }
+      .cp-pool-health[data-kind="error"] { color:var(--cp-danger); }
+
+      .cp-pool-temp-box { display:grid; gap:8px; font-size:12px; line-height:1.45; }
+      .cp-temp-banner { padding:7px 9px; border:1px solid var(--cp-amber-border); border-radius:8px; background:var(--cp-amber-soft); color:var(--cp-amber-text-strong); font-size:11.5px; line-height:1.45; }
+      .cp-pool-cond-grid { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+      .cp-pool-time-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
+      .cp-pool-time-row .cp-field-inline { flex:1 1 130px; }
+      .cp-pool-presets { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; }
+      .cp-pool-preset { height:28px; border:1px solid var(--cp-border-strong); border-radius:7px; padding:0 10px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:11.5px; font-weight:500; cursor:pointer; transition:background-color .12s ease,border-color .12s ease,color .12s ease; }
+      .cp-pool-preset:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-pool-preset[data-active="true"] { border-color:var(--cp-amber); background:var(--cp-amber-soft); color:var(--cp-amber-text-strong); }
       .cp-pool-preset:disabled { opacity:.45; cursor:not-allowed; }
-      .cp-pool-temp-hint { color:#8cc9ff; font-size:11px; line-height:1.45; }
-      .cp-pool-reserve { display:grid; grid-template-columns:1fr 1fr; gap:6px 10px; padding-top:5px; }
-      .cp-account-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 18px; border-top:1px solid var(--cp-divider); background:var(--cp-bg); flex:0 0 auto; }
+      .cp-pool-temp-hint { color:var(--cp-amber-text); font-size:11.5px; line-height:1.45; }
+
+      /* Footer */
+      .cp-account-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 20px; border-top:1px solid var(--cp-divider); background:var(--cp-bg); flex:0 0 auto; }
       .cp-account-footer[hidden] { display:none!important; }
-      .cp-account-footer-hint { color:var(--cp-muted); font-size:11.5px; }
-      .cp-account-footer-actions { display:flex; gap:8px; }
-      .cp-account-close { display:grid; flex:0 0 auto; place-items:center; width:28px; height:28px; border:0; border-radius:7px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; }
-      .cp-account-close:hover { color:var(--cp-text); background:var(--cp-surface-hover); }
-      .cp-account-close svg { width:16px; height:16px; }
-      .cp-account-body { min-height:240px; padding:12px 20px 20px; overflow:auto; }
-      .cp-account-body:focus-visible { outline:2px solid var(--cp-accent); outline-offset:-2px; }
-      .cp-account-status { margin-bottom:10px; border:1px solid var(--cp-border); border-radius:8px; padding:8px 10px; color:var(--cp-muted); background:var(--cp-surface); font-size:12px; }
-      .cp-account-status[data-type="error"] { border-color:rgba(248,113,113,.4); color:#fca5a5; }
-      .cp-account-status[data-type="success"] { border-color:rgba(51,156,255,.36); color:#8cc9ff; }
-      .cp-account-empty { display:grid; place-items:center; min-height:190px; color:var(--cp-muted); font-size:13px; text-align:center; }
-      .cp-account-list { overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; background:var(--cp-surface); }
-      .cp-account-list-actions,.cp-account-row-actions { display:flex; justify-content:flex-end; gap:8px; }
+      .cp-account-footer-hint { color:var(--cp-muted); font-size:12px; }
+      .cp-account-footer-actions { display:flex; align-items:center; gap:8px; }
+      .cp-confirm-prompt { color:var(--cp-text); font-size:12px; }
+
+      /* Legacy (Signed-Out / Non-Pool) Account Row */
+      .cp-account-list-actions,.cp-account-row-actions { display:flex; justify-content:flex-end; align-items:center; gap:8px; }
       .cp-account-list-actions { margin-top:12px; }
       .cp-account-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px 14px; align-items:start; border:0; border-bottom:1px solid var(--cp-divider); padding:13px 15px; background:transparent; }
       .cp-account-row:last-child { border-bottom:0; }
-      .cp-account-row[data-active="true"] { background:rgba(51,156,255,.055); box-shadow:inset 2px 0 0 var(--cp-accent); }
-      .cp-account-row[data-prioritized="true"]:not([data-active="true"]) { background:rgba(51,156,255,.03); }
-      .cp-account-main { min-width:0; }
-      .cp-account-name-line { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
-      .cp-account-row-sub { min-width:0; }
-      .cp-account-row[data-has-pool="true"] .cp-account-row-sub { padding-left:22px; }
-      .cp-account-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; }
-      .cp-account-inline-real { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font-size:12.5px; font-weight:400; }
-      .cp-account-pencil { display:inline-grid; flex:0 0 auto; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; color:var(--cp-muted); background:transparent; cursor:pointer; opacity:.45; transition:opacity .12s ease,background-color .12s ease,color .12s ease; }
-      .cp-account-row:hover .cp-account-pencil,.cp-acc-line:hover .cp-account-pencil,.cp-group-head:hover .cp-account-pencil,.cp-account-pencil:hover,.cp-account-pencil:focus-visible { opacity:1; }
-      .cp-account-pencil:hover { color:var(--cp-text); background:rgba(255,255,255,.08); }
-      .cp-account-rename { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
-      .cp-account-rename-input { min-width:0; width:min(220px,45vw); height:28px; border:1px solid var(--cp-accent); border-radius:7px; padding:0 8px; color:var(--cp-text); background:var(--cp-bg); font:inherit; font-size:13px; outline:0; }
-      .cp-account-rename-actions { display:flex; gap:5px; }
-      .cp-account-rename-actions button { height:28px; min-width:46px; padding:0 10px; }
-      /* Bottom-left native usage popover enhancement */
-      [${POPOVER_ROOT_ATTR}][data-cp-usage-tab="all"] { min-width:296px!important; width:304px!important; max-width:calc(100vw - 24px)!important; }
+      .cp-account-row[data-active="true"] { background:rgba(51,156,255,.055); box-shadow:inset 3px 0 0 var(--cp-accent); }
+      .cp-account-badge { border-radius:6px; padding:1px 6px; color:var(--cp-accent-text); background:var(--cp-accent-soft); font-size:10.5px; line-height:17px; font-weight:600; }
+      .cp-account-usage { display:grid; gap:7px; }
+      .cp-usage-window { display:grid; grid-template-columns:auto minmax(25px,1fr) auto; align-items:center; gap:8px; color:var(--cp-text); font-size:11.5px; }
+      .cp-usage-track { height:4px; overflow:hidden; border-radius:999px; background:var(--cp-track); }
+      .cp-usage-fill { display:block; height:100%; border-radius:inherit; background:var(--cp-accent); }
+      .cp-usage-reset { color:var(--cp-muted); white-space:nowrap; }
+      .cp-usage-loading { color:var(--cp-muted); font-size:11.5px; }
+
+      /* Credits & Reset Cards */
+      .cp-account-extras { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; color:var(--cp-muted); font-size:12px; font-variant-numeric:tabular-nums; }
+      .cp-account-extras strong { color:var(--cp-text); font-weight:600; }
+      .cp-reset-toggle { display:inline-flex; align-items:center; gap:4px; height:24px; padding:0 8px; border:1px solid var(--cp-border); border-radius:6px; background:var(--cp-button); color:var(--cp-accent-text); font:inherit; font-size:11.5px; font-weight:500; cursor:pointer; transition:background-color .12s ease,border-color .12s ease; }
+      .cp-reset-toggle:hover:not(:disabled) { background:var(--cp-surface-hover); border-color:var(--cp-border-strong); }
+      .cp-reset-toggle:disabled { color:var(--cp-muted); cursor:default; }
+      .cp-reset-panel { display:grid; gap:8px; margin-top:2px; padding:9px 10px; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-surface); }
+      .cp-reset-card { display:grid; gap:7px; padding-bottom:8px; border-bottom:1px solid var(--cp-divider); }
+      .cp-reset-card:last-of-type { padding-bottom:0; border-bottom:0; }
+      .cp-reset-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; font-size:12px; }
+      .cp-reset-item small { display:block; color:var(--cp-muted); font-size:11px; margin-top:2px; }
+      .cp-reset-actions { display:flex; align-items:center; gap:6px; }
+      .cp-reset-auto { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; font-size:11.5px; color:var(--cp-muted); }
+      .cp-reset-check { display:inline-flex; align-items:center; gap:6px; cursor:pointer; user-select:none; color:var(--cp-text); font-size:11.5px; }
+      .cp-reset-auto-meta { color:var(--cp-accent-text); font-size:11px; line-height:1.45; }
+      .cp-reset-auto-badge { color:var(--cp-accent-text); font-size:11px; font-weight:500; }
+      .cp-reset-note { color:var(--cp-muted); font-size:11px; line-height:1.5; }
+      .cp-reset-note[data-type="error"] { color:var(--cp-danger); }
+      .cp-reset-note[data-type="success"] { color:var(--cp-accent-text); }
+
+      /* Bottom-Left Native Usage Popover Enhancement */
+      [${POPOVER_ROOT_ATTR}][data-cp-usage-tab="all"] { min-width:332px!important; width:348px!important; max-width:calc(100vw - 24px)!important; }
       [${POPOVER_ATTR}][data-cp-usage-tab="all"] > :not([${POPOVER_HEAD_ATTR}]):not([${POPOVER_ALL_ATTR}]) { display:none!important; }
       [${POPOVER_ATTR}][data-cp-usage-tab="current"] > [${POPOVER_ALL_ATTR}] { display:none!important; }
       .cp-pop-head { display:flex; align-items:center; gap:6px; padding:4px 4px 6px; font-family:inherit; }
@@ -312,17 +453,14 @@
       .cp-pop-icon-btn:hover:not(:disabled) { opacity:1; background:rgba(255,255,255,.07); }
       .cp-pop-icon-btn:disabled { opacity:.35; cursor:default; }
       .cp-pop-icon-btn[data-spinning="true"] svg { animation:cp-spin .7s linear infinite; }
-      @keyframes cp-spin { to { transform:rotate(360deg); } }
-      @keyframes cp-detail-in { from { opacity:.35; transform:translateY(-2px); } to { opacity:1; transform:none; } }
-      @media (prefers-reduced-motion:reduce) { .cp-acc-detail,.cp-icon-btn,.cp-acc-line,.cp-toggle-track,.cp-toggle-track::after { animation:none!important; transition:none!important; } }
       .cp-pop-all { color:inherit; font-family:inherit; font-variant-numeric:tabular-nums; }
-      .cp-pop-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px 6px; font-size:11px; opacity:.56; }
+      .cp-pop-summary { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:0 8px 6px; font-size:11px; opacity:.58; }
       .cp-pop-divider { height:1px; margin:0 6px; background:rgba(255,255,255,.08); }
-      .cp-pop-cols { display:grid; grid-template-columns:minmax(0,1fr) 58px 58px; gap:8px; padding:7px 8px 4px; font-size:11px; opacity:.5; }
+      .cp-pop-cols { display:grid; grid-template-columns:minmax(0,1fr) 74px 78px; gap:8px; padding:7px 8px 4px; font-size:11px; opacity:.52; }
       .cp-pop-cols > :first-child { padding-left:12px; }
       .cp-pop-cols > :not(:first-child) { text-align:right; }
-      .cp-pop-list { max-height:264px; overflow-y:auto; padding:2px 2px 4px; scrollbar-width:thin; }
-      .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 58px 58px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
+      .cp-pop-list { max-height:280px; overflow-y:auto; padding:2px 2px 4px; scrollbar-width:thin; }
+      .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 74px 78px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
       .cp-pop-row:hover { background:rgba(255,255,255,.06); }
       .cp-pop-name-cell { display:flex; align-items:center; gap:6px; min-width:0; }
       .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
@@ -330,22 +468,67 @@
       .cp-pop-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; line-height:17px; }
       .cp-pop-row[data-active="true"] .cp-pop-name { font-weight:600; }
       .cp-pop-metric { display:grid; gap:3px; }
-      .cp-pop-pct { text-align:right; font-size:11.5px; line-height:1; }
-      .cp-pop-reset { text-align:right; color:rgba(255,255,255,.52); font-size:9.5px; line-height:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-pop-pct { text-align:right; font-size:11.5px; line-height:1; font-weight:600; }
+      .cp-pop-reset { text-align:right; color:rgba(255,255,255,.56); font-size:10px; line-height:1.1; white-space:nowrap; }
       .cp-pop-pct[data-tone="warn"] { color:#eab308; }
       .cp-pop-pct[data-tone="danger"] { color:#f87171; }
-      .cp-pop-pct[data-tone="muted"] { opacity:.48; }
+      .cp-pop-pct[data-tone="muted"] { opacity:.48; font-weight:400; }
       .cp-pop-bar { height:2.5px; border-radius:999px; overflow:hidden; background:rgba(255,255,255,.11); }
       .cp-pop-bar-fill { display:block; height:100%; border-radius:inherit; background:rgba(255,255,255,.72); }
       .cp-pop-bar-fill[data-tone="warn"] { background:#eab308; }
       .cp-pop-bar-fill[data-tone="danger"] { background:#f87171; }
-      .cp-pop-detail { padding:5px 8px 6px; font-size:11px; line-height:15px; opacity:.58; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-pop-detail { padding:5px 8px 6px; font-size:11px; line-height:15px; opacity:.6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .cp-pop-empty { padding:16px 8px; text-align:center; font-size:12px; opacity:.62; }
       .cp-pop-footer { display:flex; align-items:center; justify-content:space-between; gap:4px; padding:4px 2px 2px; }
       .cp-pop-footer-btn { border:0; border-radius:7px; padding:6px 8px; background:transparent; color:inherit; font:inherit; font-size:12.5px; cursor:pointer; transition:background-color .1s ease,opacity .1s ease; }
       .cp-pop-footer-btn:hover { background:rgba(255,255,255,.06); }
       .cp-pop-footer-btn[data-secondary="true"] { font-size:12px; opacity:.66; }
       .cp-pop-footer-btn[data-secondary="true"]:hover { opacity:1; }
+
+      /* Import View */
+      .cp-import { display:grid; gap:12px; }
+      .cp-import-heading { display:grid; gap:3px; }
+      .cp-import-title { margin:0; font-size:14px; font-weight:600; }
+      .cp-import-description { margin:0; color:var(--cp-muted); font-size:12px; }
+      .cp-import-label { display:grid; gap:7px; color:var(--cp-text); font-size:12px; }
+      .cp-import-textarea { width:100%; min-height:290px; resize:vertical; border:1px solid var(--cp-border-strong); border-radius:9px; padding:11px; color:var(--cp-text); background:var(--cp-input-bg); font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }
+      .cp-import-textarea:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px var(--cp-accent-soft); }
+      .cp-import-batch { display:grid; gap:8px; }
+      .cp-import-batch-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; color:var(--cp-muted); }
+      .cp-import-batch-clear { border:0; padding:0; background:transparent; color:var(--cp-accent-text); font:inherit; cursor:pointer; }
+      .cp-import-batch-clear:hover:not(:disabled) { text-decoration:underline; }
+      .cp-import-batch-list { max-height:290px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-surface); }
+      .cp-import-batch-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:10px; padding:9px 12px; border-bottom:1px solid var(--cp-divider); font-size:12px; }
+      .cp-import-batch-row:last-child { border-bottom:0; }
+      .cp-import-batch-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-text); font-weight:500; }
+      .cp-import-batch-status { color:var(--cp-muted); font-size:11px; white-space:nowrap; }
+      .cp-import-batch-status[data-state="error"] { color:var(--cp-danger); }
+      .cp-import-batch-status[data-state="ok"] { color:var(--cp-accent-text); }
+      .cp-import-batch-remove { display:grid; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; background:transparent; color:var(--cp-muted); cursor:pointer; font-size:14px; line-height:1; }
+      .cp-import-batch-remove:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
+      .cp-import-batch-remove:disabled { opacity:.4; cursor:default; }
+      .cp-import-actions { display:flex; justify-content:space-between; gap:10px; }
+      .cp-import-submit-actions { display:flex; gap:10px; }
+      .cp-file-input { display:none!important; }
+
+      /* Focus & Motion */
+      .cp-account-close:focus-visible,.cp-account-button:focus-visible,.cp-icon-btn:focus-visible,.cp-pool-preset:focus-visible,.cp-reset-toggle:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      @keyframes cp-spin { to { transform:rotate(360deg); } }
+      @keyframes cp-detail-in { from { opacity:.35; transform:translateY(-2px); } to { opacity:1; transform:none; } }
+      @media (prefers-reduced-motion:reduce) { .cp-acc-detail,.cp-icon-btn,.cp-acc-line,.cp-toggle-track,.cp-toggle-track::after,.cp-acc-chev,.cp-adv-chev { animation:none!important; transition:none!important; } }
+
+      /* Light Theme */
+      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog {
+        --cp-bg:#ffffff; --cp-surface:#f7f7f9; --cp-surface-2:#eff0f3; --cp-surface-hover:#e7e8ec;
+        --cp-detail-bg:#f3f4f7; --cp-input-bg:#ffffff;
+        --cp-border:rgba(0,0,0,.09); --cp-border-strong:rgba(0,0,0,.15); --cp-divider:rgba(0,0,0,.07);
+        --cp-text:#18181b; --cp-muted:#5f606a; --cp-faint:#8e8f99; --cp-button:#ffffff;
+        --cp-accent:#2589e8; --cp-accent-hover:#1d74c9; --cp-accent-soft:rgba(37,137,232,.11); --cp-accent-text:#0b6bcb;
+        --cp-amber:#d97706; --cp-amber-soft:rgba(217,119,6,.11); --cp-amber-row:rgba(245,158,11,.08); --cp-amber-line:rgba(245,158,11,.13); --cp-amber-border:rgba(217,119,6,.46); --cp-amber-text:#b45309; --cp-amber-text-strong:#92400e;
+        --cp-danger:#dc2626; --cp-danger-soft:rgba(220,38,38,.09); --cp-danger-solid:#dc2626; --cp-danger-solid-hover:#b91c1c;
+        --cp-ok:#16a34a; --cp-track:rgba(0,0,0,.09); --cp-bar-normal:rgba(24,24,27,.72);
+        color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.18);
+      }
       html.light .cp-pop-seg,html[data-theme="light"] .cp-pop-seg { background:rgba(0,0,0,.055); }
       html.light .cp-pop-seg-btn[data-active="true"],html[data-theme="light"] .cp-pop-seg-btn[data-active="true"] { background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.1); }
       html.light .cp-pop-icon-btn:hover:not(:disabled),html[data-theme="light"] .cp-pop-icon-btn:hover:not(:disabled),
@@ -356,119 +539,33 @@
       html.light .cp-pop-bar-fill,html[data-theme="light"] .cp-pop-bar-fill { background:rgba(28,28,30,.72); }
       html.light .cp-pop-pct[data-tone="warn"],html[data-theme="light"] .cp-pop-pct[data-tone="warn"] { color:#ca8a04; }
       html.light .cp-pop-pct[data-tone="danger"],html[data-theme="light"] .cp-pop-pct[data-tone="danger"] { color:#dc2626; }
-      html.light .cp-pop-reset,html[data-theme="light"] .cp-pop-reset { color:rgba(0,0,0,.5); }
+      html.light .cp-pop-reset,html[data-theme="light"] .cp-pop-reset { color:rgba(0,0,0,.52); }
       html.light .cp-pop-bar-fill[data-tone="warn"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="warn"] { background:#ca8a04; }
       html.light .cp-pop-bar-fill[data-tone="danger"],html[data-theme="light"] .cp-pop-bar-fill[data-tone="danger"] { background:#dc2626; }
-      .cp-account-badge { border-radius:999px; padding:1px 6px; color:#8cc9ff; background:rgba(51,156,255,.14); font-size:10px; line-height:18px; font-weight:600; }
-      .cp-account-meta { display:flex; flex-wrap:wrap; gap:4px 10px; margin-top:2px; color:var(--cp-muted); font-size:12px; line-height:18px; }
-      .cp-account-usage { display:grid; gap:6px; margin-top:8px; }
-      .cp-usage-window { display:grid; grid-template-columns:auto minmax(25px,1fr) auto; align-items:center; gap:8px; color:var(--cp-text); font-size:11px; }
-      .cp-usage-track { height:4px; overflow:hidden; border-radius:999px; background:var(--cp-divider); }
-      .cp-usage-fill { display:block; height:100%; border-radius:inherit; background:var(--cp-accent); }
-      .cp-usage-reset { color:var(--cp-muted); white-space:nowrap; }
-      .cp-usage-loading { color:var(--cp-muted); font-size:12px; }
-      .cp-account-extras { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; color:var(--cp-muted); font-size:11px; font-variant-numeric:tabular-nums; }
-      .cp-account-extras strong { color:var(--cp-text); font-weight:600; }
-      .cp-reset-toggle { border:0; padding:0; background:transparent; color:#8cc9ff; font:inherit; cursor:pointer; }
-      .cp-reset-toggle:hover:not(:disabled) { text-decoration:underline; }
-      .cp-reset-toggle:disabled { color:var(--cp-muted); cursor:default; }
-      .cp-reset-panel { display:grid; gap:8px; margin-top:2px; padding:8px 10px; border:1px solid var(--cp-divider); border-radius:9px; background:var(--cp-bg); }
-      .cp-reset-card { display:grid; gap:5px; padding-bottom:6px; border-bottom:1px solid var(--cp-divider); }
-      .cp-reset-card:last-of-type { padding-bottom:0; border-bottom:0; }
-      .cp-reset-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; font-size:12px; }
-      .cp-reset-item small { display:block; color:var(--cp-muted); font-size:11px; margin-top:1px; }
-      .cp-reset-actions { display:flex; gap:6px; }
-      .cp-reset-auto { display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px; font-size:11px; color:var(--cp-muted); }
-      .cp-reset-check { display:inline-flex; align-items:center; gap:5px; cursor:pointer; user-select:none; color:var(--cp-text); }
-      .cp-reset-check input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; width:14px; height:14px; margin:0; accent-color:var(--cp-accent); cursor:pointer; flex:0 0 auto; }
-      .cp-reset-check input[type="checkbox"]:disabled { cursor:not-allowed; opacity:.45; }
-      .cp-reset-auto-meta { color:#8cc9ff; font-size:11px; line-height:1.4; }
-      .cp-reset-auto-badge { color:#8cc9ff; font-weight:500; }
-      .cp-reset-note { color:var(--cp-muted); font-size:11px; line-height:1.5; }
-      .cp-reset-note[data-type="error"] { color:#fca5a5; }
-      .cp-reset-note[data-type="success"] { color:#8cc9ff; }
-      .cp-account-button { min-width:64px; height:30px; border:1px solid var(--cp-border); border-radius:8px; padding:0 12px; color:var(--cp-text); background:var(--cp-button); cursor:pointer; font-size:12px; font-weight:500; }
-      .cp-account-button:hover:not(:disabled) { background:var(--cp-surface-hover); }
-      .cp-account-button[data-primary="true"] { border-color:var(--cp-accent); color:#fff; background:var(--cp-accent); }
-      .cp-account-button[data-primary="true"]:hover:not(:disabled) { border-color:var(--cp-accent-hover); background:var(--cp-accent-hover); }
-      .cp-account-button[data-danger="true"] { color:#fca5a5; }
-      .cp-account-button[data-danger="true"]:hover:not(:disabled) { border-color:rgba(248,113,113,.45); background:rgba(248,113,113,.1); }
-      .cp-account-button:disabled { cursor:not-allowed; opacity:.48; }
-      .cp-import { display:grid; gap:12px; }
-      .cp-import-heading { display:grid; gap:3px; }
-      .cp-import-title { margin:0; font-size:14px; font-weight:600; }
-      .cp-import-description { margin:0; color:var(--cp-muted); font-size:12px; }
-      .cp-import-label { display:grid; gap:7px; color:var(--cp-text); font-size:12px; }
-      .cp-import-textarea { width:100%; min-height:290px; resize:vertical; box-sizing:border-box; border:1px solid var(--cp-border); border-radius:9px; padding:11px; color:var(--cp-text); background:#181819; font:12px/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }
-      .cp-import-textarea:focus { border-color:var(--cp-accent); outline:0; box-shadow:0 0 0 2px rgba(51,156,255,.16); }
-      .cp-import-batch { display:grid; gap:8px; }
-      .cp-import-batch-head { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; color:var(--cp-muted); }
-      .cp-import-batch-clear { border:0; padding:0; background:transparent; color:#8cc9ff; font:inherit; cursor:pointer; }
-      .cp-import-batch-clear:hover:not(:disabled) { text-decoration:underline; }
-      .cp-import-batch-list { max-height:290px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-surface); }
-      .cp-import-batch-row { display:grid; grid-template-columns:minmax(0,1fr) auto auto; align-items:center; gap:10px; padding:9px 12px; border-bottom:1px solid var(--cp-divider); font-size:12px; }
-      .cp-import-batch-row:last-child { border-bottom:0; }
-      .cp-import-batch-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-text); font-weight:500; }
-      .cp-import-batch-status { color:var(--cp-muted); font-size:11px; white-space:nowrap; }
-      .cp-import-batch-status[data-state="error"] { color:#fca5a5; }
-      .cp-import-batch-status[data-state="ok"] { color:#8cc9ff; }
-      .cp-import-batch-remove { display:grid; place-items:center; width:22px; height:22px; border:0; border-radius:6px; padding:0; background:transparent; color:var(--cp-muted); cursor:pointer; font-size:14px; line-height:1; }
-      .cp-import-batch-remove:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
-      .cp-import-batch-remove:disabled { opacity:.4; cursor:default; }
-      .cp-import-actions { display:flex; justify-content:space-between; gap:10px; }
-      .cp-import-submit-actions { display:flex; gap:10px; }
-      .cp-file-input { display:none!important; }
-      .cp-account-close:focus-visible,.cp-account-button:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
-      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-faint:#8e8e93; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
-      html.light .cp-acc-detail,html[data-theme="light"] .cp-acc-detail { background:rgba(0,0,0,.02); }
-      html.light .cp-acc-meter-bar,html[data-theme="light"] .cp-acc-meter-bar { background:rgba(0,0,0,.09); }
-      html.light .cp-acc-meter-fill,html[data-theme="light"] .cp-acc-meter-fill { background:rgba(28,28,30,.72); }
-      html.light .cp-acc-meter-val[data-tone="warn"],html[data-theme="light"] .cp-acc-meter-val[data-tone="warn"] { color:#ca8a04; }
-      html.light .cp-acc-meter-val[data-tone="danger"],html[data-theme="light"] .cp-acc-meter-val[data-tone="danger"] { color:#dc2626; }
-      html.light .cp-acc-meter-fill[data-tone="warn"],html[data-theme="light"] .cp-acc-meter-fill[data-tone="warn"] { background:#ca8a04; }
-      html.light .cp-acc-meter-fill[data-tone="danger"],html[data-theme="light"] .cp-acc-meter-fill[data-tone="danger"] { background:#dc2626; }
-      html.light .cp-slot-num,html[data-theme="light"] .cp-slot-num { background:rgba(0,0,0,.06); }
-      html.light .cp-pool-save-state[data-kind="error"],html[data-theme="light"] .cp-pool-save-state[data-kind="error"] { color:#b91c1c; }
-      html.light .cp-pool-badge,html[data-theme="light"] .cp-pool-badge { background:rgba(0,0,0,.06); }
-      html.light .cp-pool-badge[data-kind="temporary"],html[data-theme="light"] .cp-pool-badge[data-kind="temporary"] { color:#b45309; background:rgba(245,158,11,.16); }
-      html.light .cp-pool-preset[data-active="true"],html[data-theme="light"] .cp-pool-preset[data-active="true"] { border-color:var(--cp-accent); background:rgba(51,156,255,.15); color:#1d4ed8; }
-      html.light .cp-pool-health[data-kind="temporary"],html[data-theme="light"] .cp-pool-health[data-kind="temporary"],html.light .cp-pool-temp-hint,html[data-theme="light"] .cp-pool-temp-hint { color:#1d4ed8; }
-      html.light .cp-pool-health[data-kind="temporary_completed"],html[data-theme="light"] .cp-pool-health[data-kind="temporary_completed"] { color:#b45309; }
-      html.light .cp-pool-health[data-kind="error"],html[data-theme="light"] .cp-pool-health[data-kind="error"] { color:#b91c1c; }
-      html.light .cp-import-batch-status[data-state="error"],html[data-theme="light"] .cp-import-batch-status[data-state="error"] { color:#b91c1c; }
-      html.light .cp-import-batch-status[data-state="ok"],html[data-theme="light"] .cp-import-batch-status[data-state="ok"] { color:#1d4ed8; }
-      html.light .cp-account-row[data-active="true"],html[data-theme="light"] .cp-account-row[data-active="true"] { background:rgba(51,156,255,.07); }
-      html.light .cp-import-textarea,html[data-theme="light"] .cp-import-textarea { background:#fff; }
-      .cp-account-dialog * { box-sizing:border-box; }
-      .cp-account-dialog .cp-btn-icon { min-width:28px; width:28px; padding:0; }
-      .cp-account-dialog .cp-btn-compact { min-width:0; padding:0 10px; }
-      .cp-acc-actions [data-cp-switch],.cp-acc-actions .cp-account-state { width:68px; min-height:30px; padding:0; font-size:12px; }
-      .cp-acc-actions .cp-account-state { background:transparent; border:0; color:var(--cp-accent); font-weight:600; }
-      .cp-sched-section-head { margin:8px 1px 0; font-size:12px; }
-      .cp-sched-section-title { font-size:14px; }
-      .cp-sched-section-head:has(+ [data-pool-drop-unassigned]) { margin-bottom:10px; }
-      .cp-acc-line:focus-visible { outline:2px solid var(--cp-accent); outline-offset:-2px; }
-      .cp-acc-line .cp-account-meta span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .cp-acc-row .cp-account-meta { gap:2px 9px; }
-      .cp-acc-row .cp-account-name-line { gap:4px; }
-      .cp-acc-row .cp-pool-badge { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
-      .cp-acc-line .cp-acc-meter-fill[data-tone="normal"] { background:var(--cp-text); opacity:.8; }
-      .cp-acc-row .cp-account-usage { margin-top:0; gap:8px; }
-      .cp-group-head { padding:8px 12px; }
-      .cp-group-head-left { gap:5px; }
-      .cp-group-head .cp-slot-num,.cp-acc-lead .cp-slot-num { background:color-mix(in srgb,var(--cp-accent) 14%,transparent); color:var(--cp-accent); }
-      .cp-pool-bar { background:transparent; padding:0 0 14px; border:0; border-bottom:1px solid var(--cp-border); border-radius:0; }
-      .cp-pool-next { margin-top:2px; }
-      .cp-account-dialog[data-wide=true] .cp-account-header { padding:20px 20px 10px; }
-      .cp-account-dialog[data-wide=true] .cp-account-title { font-size:20px; }
-      .cp-account-dialog[data-wide=true] .cp-account-subtitle { margin-top:5px; font-size:13px; }
-      @media(max-width:865px){
-        .cp-acc-line { grid-template-columns:62px minmax(0,1fr) 124px; gap:8px; }
-        .cp-acc-actions { grid-column:2/-1; justify-content:flex-end; }
-        .cp-order-actions { margin-right:auto; }
-        .cp-acc-detail-grid { grid-template-columns:minmax(0,1fr); }
+
+      /* Responsive */
+      @media (max-width:820px) {
+        .cp-acc-line { grid-template-columns:auto minmax(0,1fr) auto; gap:8px 10px; }
+        .cp-acc-meters { grid-column:2/-1; }
+        .cp-acc-detail-grid { grid-template-columns:minmax(0,1fr); gap:12px; }
+        .cp-detail-card + .cp-detail-card { border-left:0; padding-left:0; border-top:1px solid var(--cp-divider); padding-top:12px; }
       }
-      @media (max-width:600px) { .cp-account-overlay{padding:8px}.cp-account-dialog{max-height:calc(100vh - 16px)}.cp-account-row{grid-template-columns:1fr}.cp-acc-line{grid-template-columns:58px minmax(0,1fr)}.cp-acc-meters{grid-column:2;margin-top:4px}.cp-acc-actions{grid-column:1/-1;flex-wrap:wrap}.cp-group-hint{display:none}.cp-sched-section-head>span+span{display:none}.cp-account-body{padding:10px}.cp-group-head-right{gap:1px}.cp-account-footer-actions{flex-wrap:wrap}.cp-acc-detail-grid{grid-template-columns:minmax(0,1fr)}.cp-acc-detail{padding-left:12px}.cp-acc-detail-grid,.cp-pool-cond-grid,.cp-pool-reserve{grid-template-columns:1fr}.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions,.cp-account-footer{flex-direction:column;align-items:stretch}.cp-usage-window{grid-template-columns:auto 1fr}.cp-usage-reset{grid-column:1/-1}.cp-import-textarea{min-height:230px}.cp-account-rename-input{width:100%}.cp-pool-model{grid-template-columns:auto 1fr}.cp-pool-model-id{grid-column:2} }
+      @media (max-width:600px) {
+        .cp-account-overlay { padding:8px; }
+        .cp-account-dialog { max-height:calc(100vh - 16px); }
+        .cp-account-row { grid-template-columns:1fr; }
+        .cp-acc-actions { grid-column:1/-1; justify-content:flex-end; flex-wrap:wrap; }
+        .cp-group-hint,.cp-sched-section-head > span + span { display:none; }
+        .cp-account-body { padding:12px; }
+        .cp-account-footer,.cp-account-list-actions,.cp-account-row-actions,.cp-import-actions,.cp-import-submit-actions { flex-direction:column; align-items:stretch; }
+        .cp-pool-cond-grid,.cp-pool-reserve { grid-template-columns:1fr; }
+        .cp-usage-window { grid-template-columns:auto 1fr; }
+        .cp-usage-reset { grid-column:1/-1; }
+        .cp-import-textarea { min-height:230px; }
+        .cp-account-rename-input { width:100%; }
+        .cp-pool-model { grid-template-columns:auto 1fr; }
+        .cp-pool-model-id { grid-column:2; }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -892,7 +989,7 @@
         : state.view === "import"
           ? "粘贴 auth.json 或一次选取多个文件批量导入"
           : hasPool
-            ? "拖到小组内自动分配，拖到组外按顺序使用，拖到「未参与」暂停使用。"
+            ? "拖动调整聚合顺位，拖入小组自动分配，拖到「未参与」暂停使用"
             : "切换 ChatGPT 账户、查看额度并设置聚合规则";
     }
     if (saveEl) {
@@ -917,9 +1014,15 @@
       } else {
         const busy = state.switching || state.deleting || state.webLoginStarting;
         const joined = (state.pool?.accountOrder || []).length;
-        footer.innerHTML = `<span class="cp-account-footer-hint" data-cp-footer-hint>参与聚合 ${joined} / 共 ${state.accounts.length} 个账户</span><div class="cp-account-footer-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button></div>`;
-        footer.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
-        footer.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
+        if (state.confirmWebLogin && !state.webLoginStarting) {
+          footer.innerHTML = `<span class="cp-confirm-prompt">将保存当前账户并重启 Codex 进入官方登录页，是否继续？</span><div class="cp-account-footer-actions"><button type="button" class="cp-account-button" data-cp-web-login-cancel ${busy ? "disabled" : ""}>取消</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login-confirm ${busy ? "disabled" : ""}>确认重启登录</button></div>`;
+          footer.querySelector("[data-cp-web-login-cancel]")?.addEventListener("click", () => { state.confirmWebLogin = false; syncModalHeader(); });
+          footer.querySelector("[data-cp-web-login-confirm]")?.addEventListener("click", () => void executeWebLogin());
+        } else {
+          footer.innerHTML = `<span class="cp-account-footer-hint" data-cp-footer-hint>参与聚合 ${joined} / 共 ${state.accounts.length} 个账户</span><div class="cp-account-footer-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button></div>`;
+          footer.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
+          footer.querySelector("[data-cp-web-login]")?.addEventListener("click", () => requestWebLogin());
+        }
       }
     }
     updatePoolModelStatus();
@@ -1082,7 +1185,7 @@
     const hovered = state.popoverHoverId
       ? accounts.find((a) => String(a?.recordId || "") === state.popoverHoverId)
       : null;
-    const defaultDetail = accounts.length ? "悬停账号查看真名与重置时间（UTC+8）" : "";
+    const defaultDetail = accounts.length ? "悬停账号查看真名与完整详情" : "";
     const detailText = hovered ? popoverDetailText(hovered, state.usage.get(String(hovered.recordId || "")), nowMs) : defaultDetail;
     const manageBtn = popover.manageItem
       ? '<button type="button" class="cp-pop-footer-btn" data-secondary="true" data-cp-pop-manage-usage>管理用量</button>'
@@ -1411,26 +1514,38 @@
   function temporaryGhostState(config, byId) {
     const positions = new Map();
     const groups = new Map();
+    const unassigned = [];
+    const slots = config?.poolSlots || [];
     for (const [id, rule] of Object.entries(config?.accountTemporary || {})) {
       const account = byId.get(id);
       const fallback = rule?.fallback;
-      if (!account || !fallback || fallback.kind === "leave") continue;
-      if (sameTemporaryOrigin(findAccountSlot(config, id), fallback)) continue;
+      if (!account || !fallback) continue;
+      const current = findAccountSlot(config, id);
+      if (sameTemporaryOrigin(current, fallback)) continue;
       const { displayName } = accountDisplay(account);
-      const label = fallback.kind === "group" ? "原小组" : `原位置 ${Number(fallback.index) + 1}`;
-      const markup = `<div class="cp-temp-ghost" data-temp-ghost-for="${escapeHtml(id)}" aria-hidden="true"><span class="cp-temp-ghost-mark">↩</span><span class="cp-temp-ghost-name">${escapeHtml(displayName)}</span><span class="cp-temp-ghost-note">临时占位 · ${escapeHtml(label)} · 条件满足后返回</span></div>`;
+      const label = fallback.kind === "group"
+        ? "原小组"
+        : fallback.kind === "leave"
+          ? "原位置：未参与"
+          : `原顺位 #${Number(fallback.index) + 1}`;
+      const markup = `<div class="cp-temp-ghost" data-temp-ghost-for="${escapeHtml(id)}" aria-hidden="true"><span class="cp-temp-ghost-mark">${returnIcon()}</span><span class="cp-temp-ghost-name">${escapeHtml(displayName)}</span><span class="cp-temp-ghost-note">${escapeHtml(label)} · 达标或关闭后归位</span></div>`;
       if (fallback.kind === "group") {
         const list = groups.get(fallback.groupId) || [];
         list.push(markup);
         groups.set(fallback.groupId, list);
+      } else if (fallback.kind === "leave") {
+        unassigned.push(markup);
       } else {
-        const index = Math.max(0, Number(fallback.index) || 0);
-        const list = positions.get(index) || [];
+        const rawIndex = Math.max(0, Number(fallback.index) || 0);
+        const visualIndex = current?.kind === "account" && current.slotIndex < rawIndex
+          ? Math.min(rawIndex + 1, slots.length)
+          : Math.min(rawIndex, slots.length);
+        const list = positions.get(visualIndex) || [];
         list.push(markup);
-        positions.set(index, list);
+        positions.set(visualIndex, list);
       }
     }
-    return { positions, groups };
+    return { positions, groups, unassigned };
   }
 
   // A destination index refers to the schedule after removing the source.
@@ -1440,7 +1555,8 @@
     removeAccountFromSlots(config, id);
     if (group) (group.members ||= []).push(id);
     else if (target.kind === "position") {
-      config.poolSlots.splice(target.index, 0, { kind: "account", recordId: id });
+      const idx = Math.max(0, Math.min(Number(target.index) || 0, config.poolSlots.length));
+      config.poolSlots.splice(idx, 0, { kind: "account", recordId: id });
     }
     syncLegacyFromSlots(config);
   }
@@ -1604,7 +1720,7 @@
     const ready = !blocked && known && !exhausted && !reserved;
     const reason = blocked ? "暂不可用" : !known ? "额度待确认" : exhausted ? "额度耗尽" : reserved ? "已达保留额度" : "可用";
     const active = health.find(item => item.activeSessions != null)?.activeSessions ?? 0;
-    return { ready, score, active, text: `${reason}${active ? ` · ${active} 个活跃对话` : ""}${score != null ? ` ${score.toFixed(1)}%/天` : ""}` };
+    return { ready, score, active, text: `${reason}${active ? ` · ${active} 个活跃对话` : ""}${score != null ? ` · ${score.toFixed(1)}%/天` : ""}` };
   }
 
   function poolNextHtml() {
@@ -1795,34 +1911,38 @@
     }
   }
 
-  function poolReserveEditor(id, reserve, disabled) {
+  function poolReserveEditor(id, reserve, disabled, inPool = true) {
     const summary = [["shortTermPercent", "5h"], ["longTermPercent", "周"]]
       .filter(([key]) => reserve?.[key] != null)
       .map(([key, name]) => `${name} ≥ ${reserve[key]}%`)
       .join(" · ");
-    const fields = [["shortTermPercent", "5h 保留 %"], ["longTermPercent", "周保留 %"]]
-      .map(([key, label]) => `<label>${label}<input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="${label}" data-pool-reserve="${key}" data-pool-reserve-account="${escapeHtml(id)}" value="${escapeHtml(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}></label>`)
+    const fields = [["shortTermPercent", "5h 保留"], ["longTermPercent", "周保留"]]
+      .map(([key, label]) => `<label class="cp-field-inline"><span>${label}</span><span class="cp-field-input-wrap"><input class="cp-pool-input" type="number" min="0" max="100" step="1" placeholder="不限" aria-label="${label} %" data-pool-reserve="${key}" data-pool-reserve-account="${escapeHtml(id)}" value="${escapeHtml(reserve?.[key] ?? "")}" ${disabled ? "disabled" : ""}><span class="cp-field-unit">%</span></span></label>`)
       .join("");
-    return `<details class="cp-pool-policy" data-pool-policy="reserve:${escapeHtml(id)}" ${state.expandedPolicies.has(`reserve:${id}`) ? "open" : ""}><summary data-pool-reserve-summary="${escapeHtml(id)}">保留额度 · ${escapeHtml(summary || "不限制")}</summary><div class="cp-pool-reserve">${fields}</div></details>`;
+    const metaText = !inPool ? "加入调度顺序后生效" : (summary || "不限制");
+    return `<div class="cp-detail-block">
+      <div class="cp-detail-card-title-row"><h4 class="cp-detail-card-title">保留额度</h4><span class="cp-detail-card-meta" data-pool-reserve-summary="${escapeHtml(id)}">${escapeHtml(metaText)}</span></div>
+      <div class="cp-pool-reserve">${fields}</div>
+    </div>`;
   }
 
   function poolTemporaryEditor(id, temp, config, disabled) {
-    const fields = [
-      ["shortTermPercent", "5h 用量 ≥ %", 1, 100],
-      ["shortRemainingPercent", "5h 剩余 ≤ %", 0, 100],
-      ["longTermPercent", "周用量 ≥ %", 1, 100],
-      ["weeklyRemainingPercent", "周剩余 ≤ %", 0, 100],
-      ["durationMinutes", "时长 · 分钟", 1, 43200],
-    ].map(([key, label, min, max]) => `<label>${label}<input class="cp-pool-input" type="number" min="${min}" max="${max}" step="1" placeholder="不限" aria-label="临时规则 ${label}" data-pool-temp="${key}" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}></label>`).join("");
+    const quotaFields = [
+      ["shortTermPercent", "5h 本次用 ≥", 1, 100],
+      ["shortRemainingPercent", "5h 剩余 ≤", 0, 100],
+      ["longTermPercent", "周本次用 ≥", 1, 100],
+      ["weeklyRemainingPercent", "周剩余 ≤", 0, 100],
+    ].map(([key, label, min, max]) => `<label class="cp-field-inline"><span>${label}</span><span class="cp-field-input-wrap"><input class="cp-pool-input" type="number" min="${min}" max="${max}" step="1" placeholder="不限" aria-label="临时规则 ${label} %" data-pool-temp="${key}" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.[key] ?? "")}" ${disabled ? "disabled" : ""}><span class="cp-field-unit">%</span></span></label>`).join("");
+    const durationField = `<label class="cp-field-inline"><span>限时</span><span class="cp-field-input-wrap"><input class="cp-pool-input" type="number" min="1" max="43200" step="1" placeholder="不限" aria-label="临时规则 限时分钟" data-pool-temp="durationMinutes" data-pool-temp-account="${escapeHtml(id)}" value="${escapeHtml(temp?.durationMinutes ?? "")}" ${disabled ? "disabled" : ""}><span class="cp-field-unit">分钟</span></span></label>`;
     const presets = [["short", "下次 5h 重置"], ["long", "下次周重置"]]
       .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-temp-preset="${preset}" data-pool-temp-account="${escapeHtml(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
       .join("");
     const hint = temporaryHintText(id, temp, config);
     return `<div class="cp-pool-temp-box" data-pool-temp-box="${escapeHtml(id)}">
-      <strong>满足任一条件，回到${escapeHtml(fallbackLabel(config, temp.fallback))}</strong>
-      <div class="cp-pool-cond-grid">${fields}</div>
-      <div class="cp-pool-presets">${presets}</div>
-      <div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "设置至少一个条件后生效。")}</div>
+      <div class="cp-temp-banner">已记住原位置：<strong>${escapeHtml(fallbackLabel(config, temp.fallback))}</strong>。拖动到任意顺位或小组，满足任一条件或关闭开关后自动归位。</div>
+      <div class="cp-pool-cond-grid">${quotaFields}</div>
+      <div class="cp-pool-time-row">${durationField}<div class="cp-pool-presets">${presets}</div></div>
+      <div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "设置至少一项条件后生效。")}</div>
     </div>`;
   }
 
@@ -1836,8 +1956,10 @@
       : '<p class="cp-pool-note">暂无聚合模型；将账户加入顺序表后点击“读取模型”。</p>';
     const advanced = state.poolAdvancedOpen
       ? `<div class="cp-pool-advanced" data-pool-advanced>
-          <label class="cp-pool-check"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span>强制按顺位优先（高顺位恢复时覆盖已有会话绑定）</span></label>
-          <label class="cp-pool-check"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span>自动启动空闲账户的 5h 和每周计时（含已加入自动小组的当前账户，会发送极短消息）</span></label>
+          <div class="cp-pool-adv-switches">
+            <label class="cp-switch-row"><span class="cp-toggle cp-toggle-sm"><input type="checkbox" data-pool-force-priority ${config.forcePriority ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span><span>强制按顺位优先（高顺位恢复时覆盖已有会话绑定）</span></label>
+            <label class="cp-switch-row"><span class="cp-toggle cp-toggle-sm"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span><span>自动启动空闲账户的 5h 和每周计时（含已加入自动小组的当前账户，会发送极短消息）</span></label>
+          </div>
           <p class="cp-pool-note">默认已有会话沿用原账户；新会话按顺序表从上到下选号，小组内优先选活跃对话少的账户，数量相同时按周剩余额度 ÷ 距重置天数排序。活跃对话包括近 10 分钟使用过或仍在请求中的对话。</p>
           <div class="cp-pool-models-head"><span>模型与显示名称</span><button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button></div>
           ${modelsMarkup}
@@ -1853,8 +1975,8 @@
           </div>
         </div>
         <div class="cp-pool-bar-actions">
-          <button type="button" class="cp-account-button cp-btn-compact" data-pool-new-group ${busy ? "disabled" : ""}>+ 新建小组</button>
-          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}">模型与高级 ${state.poolAdvancedOpen ? "▾" : "▸"}</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-new-group ${busy ? "disabled" : ""}>${plusIcon()}<span>新建小组</span></button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}"><span>模型与高级</span><span class="cp-adv-chev" aria-hidden="true">${chevronIcon()}</span></button>
         </div>
       </div>
       ${advanced}
@@ -1894,14 +2016,28 @@
     if (errored) return `<div class="cp-acc-meter-status">${escapeHtml(entry.message || "额度暂不可用")}</div>`;
     if (!entry?.usage) return '<div class="cp-acc-meter-status">额度未知</div>';
     const pair = accountWindowPair(entry.usage);
-    const row = (label, win) => {
+    const chip = (label, win) => {
       const rem = win?.remaining;
       const tone = quotaTone(rem);
       const val = rem != null ? `${rem.toFixed(0)}%` : "—";
-      const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, Date.now(), { compact: true }) : "未知重置";
-      return `<span data-tone="${tone}"><strong>${label} ${val}</strong><small>${escapeHtml(reset)}</small></span>`;
+      const width = rem != null ? rem : 0;
+      const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, Date.now(), { compact: true }) : "—";
+      return `<div class="cp-quota-chip" data-tone="${tone}"><div class="cp-quota-chip-top"><span class="cp-quota-chip-label">${label}</span><span class="cp-quota-chip-val">${val}</span></div><div class="cp-quota-chip-bar"><span class="cp-quota-chip-fill" style="width:${width}%"></span></div><div class="cp-quota-chip-reset" title="重置 ${escapeHtml(reset)}">${escapeHtml(reset)}</div></div>`;
     };
-    return `<div class="cp-acc-quota-summary">${row("5h", pair.short)}${row("周", pair.long)}</div>`;
+    return `<div class="cp-acc-quota-summary">${chip("5h", pair.short)}${chip("周", pair.long)}</div>`;
+  }
+
+  function detailUsageMarkup(entry, account) {
+    const id = String(account?.recordId || "");
+    const extras = extrasMarkup(entry, account);
+    const loading = !entry || entry.status === "loading";
+    const statusNote = loading
+      ? (entry?.usage ? "" : '<div class="cp-usage-loading">正在读取余额与重置卡…</div>')
+      : entry.status === "error"
+        ? `<div class="cp-usage-status"><span class="cp-usage-loading">${escapeHtml(entry.message || "额度暂不可用")}</span><button type="button" class="cp-account-button cp-btn-compact" data-cp-usage-retry="${escapeHtml(id)}">重试</button></div>`
+        : "";
+    if (!extras && !statusNote) return '<div class="cp-usage-loading">暂无余额或重置卡信息</div>';
+    return `${extras}${statusNote}`;
   }
 
   function syncUsageSlot(recordId) {
@@ -1914,17 +2050,23 @@
       return;
     }
     const usageState = state.usage.get(id);
+    const hasPool = !state.signedOut && state.pool != null;
     const meterSlot = body.querySelector(`[data-cp-meter-slot="${id}"]`);
     if (meterSlot) {
       meterSlot.innerHTML = compactMetersMarkup(usageState);
       const retry = meterSlot.parentElement.querySelector("[data-cp-usage-retry]");
-      if (retry) retry.disabled = usageState?.status === "loading";
+      if (retry) {
+        retry.disabled = usageState?.status === "loading";
+        retry.dataset.spinning = String(usageState?.status === "loading");
+      }
     }
     const slot = body.querySelector(`[data-cp-usage-slot="${id}"]`);
     if (slot) {
-      slot.innerHTML = `${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}`;
+      slot.innerHTML = hasPool
+        ? detailUsageMarkup(usageState, account)
+        : `${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}`;
       slot.querySelectorAll("[data-cp-usage-retry]").forEach((button) => {
-        button.addEventListener("click", () => void loadUsage(button.dataset.cpUsageRetry));
+        button.addEventListener("click", (event) => { event.stopPropagation(); void loadUsage(button.dataset.cpUsageRetry); });
       });
       bindResetActions(slot);
     } else if (!meterSlot && !isEditingInModal()) {
@@ -1965,12 +2107,18 @@
       const listMarkup = state.accounts.length
         ? `<div class="cp-account-list">${state.accounts.map((account) => legacyAccountMarkup(account)).join("")}</div>`
         : '<div class="cp-account-empty">暂无已保存账户。可导入 auth.json，或通过官方登录页面添加。</div>';
-      const webLogin = state.signedOut ? "" : `<button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button>`;
-      body.innerHTML = `${messageMarkup()}${listMarkup}<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button>${webLogin}</div>`;
+      const actionsMarkup = state.signedOut
+        ? `<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button></div>`
+        : state.confirmWebLogin && !state.webLoginStarting
+          ? `<div class="cp-account-list-actions"><span class="cp-confirm-prompt">将保存当前账户并重启 Codex 进入官方登录页，是否继续？</span><button type="button" class="cp-account-button" data-cp-web-login-cancel ${busy ? "disabled" : ""}>取消</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login-confirm ${busy ? "disabled" : ""}>确认重启登录</button></div>`
+          : `<div class="cp-account-list-actions"><button type="button" class="cp-account-button" data-cp-add ${busy ? "disabled" : ""}>导入 auth.json</button><button type="button" class="cp-account-button" data-primary="true" data-cp-web-login ${busy ? "disabled" : ""}>${state.webLoginStarting ? "正在重启…" : "网页登录新账户"}</button></div>`;
+      body.innerHTML = `${messageMarkup()}${listMarkup}${actionsMarkup}`;
       body.scrollTop = prevScroll;
       bindCommonAccountActions(body);
       body.querySelector("[data-cp-add]")?.addEventListener("click", () => switchView("import"));
-      body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => void startWebLogin());
+      body.querySelector("[data-cp-web-login]")?.addEventListener("click", () => requestWebLogin());
+      body.querySelector("[data-cp-web-login-cancel]")?.addEventListener("click", () => { state.confirmWebLogin = false; renderAccounts(); });
+      body.querySelector("[data-cp-web-login-confirm]")?.addEventListener("click", () => void executeWebLogin());
       focusActiveInlineInput(body);
       return;
     }
@@ -1985,13 +2133,15 @@
     } else {
       const gap = (index) => `<div class="cp-insert" data-insert="${index}">${slots.length ? "" : "拖到这里，作为第 1 位"}</div>`;
       const ghostAt = (index) => (ghosts.positions.get(index) || []).join("");
-      const slotsMarkup = `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序<span class="cp-sched-section-count">${slots.length}</span></span><span>拖动左侧手柄调整位置 · 点击账户看详情</span></div>
+      const slotsMarkup = `<div class="cp-sched-section-head"><span class="cp-sched-section-title">调度顺序<span class="cp-sched-section-count">${slots.length}</span></span><span>拖动调整位置 · 点击账户展开设置</span></div>
         <div class="cp-sched-stack" data-pool-schedule>${gap(0)}${ghostAt(0)}${slots.map((slot, idx) => (
           slot.kind === "account" ? standaloneSlotMarkup(byId.get(slot.recordId), idx, slots.length, config)
             : groupSlotMarkup(slot, idx, slots.length, byId, config, ghosts.groups)
         ) + gap(idx + 1) + ghostAt(idx + 1)).join("")}</div>`;
+      const unassignedGhosts = (ghosts.unassigned || []).join("");
+      const otherRows = otherIds.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex: -1, groupId: null, config })).join("");
       const otherMarkup = `<div class="cp-sched-section-head"><span class="cp-sched-section-title">未参与<span class="cp-sched-section-count">${otherIds.length}</span></span></div>
-        <div class="cp-account-list" data-pool-drop-unassigned>${otherIds.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex: -1, groupId: null, config })).join("") || '<div class="cp-group-empty">拖到这里，停止参与聚合</div>'}</div>`;
+        <div class="cp-account-list" data-pool-drop-unassigned>${otherRows || unassignedGhosts ? `${otherRows}${unassignedGhosts}` : '<div class="cp-group-empty">拖到这里，停止参与聚合</div>'}</div>`;
       listMarkup = `${slotsMarkup}${otherMarkup}`;
     }
     body.innerHTML = `${messageMarkup()}${poolBarMarkup()}${listMarkup}`;
@@ -2019,7 +2169,20 @@
     body.querySelectorAll("[data-cp-delete]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.stopPropagation();
-        void deleteAccount(button.dataset.cpDelete);
+        requestDeleteAccount(button.dataset.cpDelete);
+      });
+    });
+    body.querySelectorAll("[data-cp-delete-confirm]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void executeDeleteAccount(button.dataset.cpDeleteConfirm);
+      });
+    });
+    body.querySelectorAll("[data-cp-delete-cancel]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        state.confirmDeleteId = "";
+        renderAccounts();
       });
     });
     body.querySelectorAll("[data-cp-rename-start]").forEach((button) => {
@@ -2191,7 +2354,7 @@
           state.expandedAccounts.add(id);
         } else {
           const rule = config.accountTemporary[id];
-          if (rule && !hasTemporaryCondition(rule)) placeAccount(config, id, accountOrigin(state.poolSaved, id));
+          if (rule?.fallback) placeAccount(config, id, rule.fallback);
           delete config.accountTemporary[id];
         }
         renderAccounts();
@@ -2252,7 +2415,7 @@
           .map(([key, name]) => `${name} ≥ ${reserve[key]}%`)
           .join(" · ");
         const summaryEl = body.querySelector(`[data-pool-reserve-summary="${id}"]`);
-        if (summaryEl) summaryEl.textContent = `保留额度 · ${summary || "不限制"}`;
+        if (summaryEl) summaryEl.textContent = summary || "不限制";
         syncPoolDynamicDom(id);
         saveSoon(POOL_TYPING_DELAY);
       });
@@ -2365,12 +2528,12 @@
     const ghostMarkup = (groupGhosts.get(group.id) || []).join("");
     const memberMarkup = members.map((id) => poolAccountRowMarkup(byId.get(id), { slotIndex, slotTotal, groupId: group.id, config })).join("");
     const bodyMarkup = members.length || ghostMarkup
-      ? `<div class="cp-account-list" style="border:0;border-radius:0 0 10px 10px">${memberMarkup}${ghostMarkup}</div>`
+      ? `<div class="cp-account-list cp-group-list">${memberMarkup}${ghostMarkup}</div>`
       : '<div class="cp-group-empty">将账户拖到这里</div>';
     return `<section class="cp-sched-slot" data-pool-slot="${slotIndex}" data-group-id="${escapeHtml(group.id)}">
       <div class="cp-group-head" data-drag-slot="${slotIndex}" draggable="true">
         <div class="cp-group-head-left">
-          <span class="cp-grip" title="拖动调整顺位" aria-hidden="true">⋮⋮</span>
+          <span class="cp-grip" title="拖动调整顺位" aria-hidden="true">${gripIcon()}</span>
           <span class="cp-slot-num">${slotIndex + 1}</span>
           ${titleMarkup}
         </div>
@@ -2385,7 +2548,7 @@
   function poolAccountRowMarkup(account, ctx) {
     const id = String(account?.recordId || "");
     const active = account?.active === true;
-    const { config, slotIndex, slotTotal, groupId } = ctx;
+    const { config, slotIndex, groupId } = ctx;
     const { realName, alias, displayName, secondary } = accountDisplay(account);
     const usageState = state.usage.get(id);
     const renaming = state.editing === id;
@@ -2396,21 +2559,27 @@
     const temp = config.accountTemporary?.[id];
     const poolBusy = state.poolBusy;
     const actionBusy = state.switching || state.deleting || state.webLoginStarting;
-    const leadSlot = `<span class="cp-grip" title="拖动调整位置，或按住 Alt / Option 加上下键" aria-hidden="true">⋮⋮</span>${isStandalone ? `<span class="cp-slot-num">${slotIndex + 1}</span>` : ""}`;
+    const confirmingDelete = state.confirmDeleteId === id;
+    const leadSlot = `<span class="cp-grip" title="拖动调整位置，或按住 Alt / Option 加上下键" aria-hidden="true">${gripIcon()}</span>${isStandalone ? `<span class="cp-slot-num">${slotIndex + 1}</span>` : ""}`;
     const tempBadge = tempActive
-      ? `<span class="cp-pool-badge" data-kind="temporary" title="${escapeHtml(temporaryHintText(id, temp, config) || "待设置条件")}">临时→${escapeHtml(fallbackLabel(config, temp?.fallback, true))}</span>`
+      ? `<span class="cp-pool-badge" data-kind="temporary" title="${escapeHtml(temporaryHintText(id, temp, config) || "待设置条件")}">临时 → ${escapeHtml(fallbackLabel(config, temp?.fallback, true))}</span>`
       : "";
     const nameMarkup = renaming
       ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
       : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${tempBadge}</div>`;
-    const routingSpan = `<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>`;
+    const metaParts = [];
+    if (secondary) metaParts.push(`<span>${escapeHtml(secondary)}</span>`);
+    if (account?.plan) metaParts.push(`<span>${escapeHtml(account.plan)}</span>`);
+    metaParts.push(`<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>`);
+    const metaMarkup = metaParts.join('<span class="cp-meta-sep" aria-hidden="true">·</span>');
     const primaryBtn = active
       ? '<span class="cp-account-state" aria-label="当前账户">当前账户</span>'
       : `<button type="button" class="cp-account-button cp-btn-compact" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
+    const actionsMarkup = confirmingDelete
+      ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
+      : `${primaryBtn}<button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" data-spinning="${usageState?.status === "loading"}" title="刷新此账户额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button><button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}>${trashIcon()}</button>`;
 
-    const tempControl = "";
-    const tempToggle = `<label class="cp-temp-control" title="${tempActive ? "关闭临时状态" : "记住当前位置，条件达成后自动返回"}"><span>启用</span><span class="cp-toggle"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>`;
-    const orderActions = "";
+    const tempToggle = `<label class="cp-switch-row" title="${tempActive ? "关闭临时状态并自动回到原位置" : "记住当前位置，拖动后达标自动归位"}"><span>${tempActive ? "已启用" : "启用"}</span><span class="cp-toggle" data-tone="amber"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>`;
 
     let detailMarkup = "";
     if (open) {
@@ -2421,34 +2590,29 @@
       detailMarkup = `<div class="cp-acc-detail" data-cp-acc-detail="${escapeHtml(id)}">
         <div class="cp-acc-detail-grid">
           <div class="cp-detail-card">
-            <h4 class="cp-detail-card-title">额度与重置卡</h4>
-            <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
-            ${healthHtml}
-            ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool)}
+            ${poolReserveEditor(id, config.accountReserves?.[id], poolBusy || !inPool, inPool)}
+            <div class="cp-detail-block">
+              <div class="cp-detail-card-title-row"><h4 class="cp-detail-card-title">余额与重置卡</h4></div>
+              <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${detailUsageMarkup(usageState, account)}</div>
+              ${healthHtml}
+            </div>
           </div>
           <div class="cp-detail-card">
             <div class="cp-detail-card-title-row"><h4 class="cp-detail-card-title">临时加入</h4>${tempToggle}</div>
-            ${tempActive ? `<div class="cp-pool-note">已记住原位置，可继续拖动。达标后自动回到原位置。</div>` : ""}
-            ${tempActive ? poolTemporaryEditor(id, temp, config, poolBusy) : ""}
+            ${tempActive ? poolTemporaryEditor(id, temp, config, poolBusy) : '<p class="cp-pool-note">开启后记录当前位置，拖动到其他顺位或小组；满足条件或关闭开关后自动回到原位置。</p>'}
           </div>
         </div>
       </div>`;
     }
-    return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}" data-temporary="${tempActive}">
+    return `<div class="cp-acc-row cp-account-row" style="display:block;padding:0" data-record-id="${escapeHtml(id)}" data-active="${active}" data-open="${open}" data-temporary="${tempActive}" data-in-group="${!!groupId}">
       <div class="cp-acc-line" data-drag-account="${escapeHtml(id)}" draggable="${!renaming}" data-cp-row-toggle="${escapeHtml(id)}" role="button" tabindex="0" aria-expanded="${open}" aria-label="${escapeHtml(displayName)}账户详情">
-        <div class="cp-acc-lead">${leadSlot}<span class="cp-acc-chev" aria-hidden="true">›</span></div>
+        <div class="cp-acc-lead">${leadSlot}<span class="cp-acc-chev" aria-hidden="true">${chevronIcon()}</span></div>
         <div class="cp-account-main">
           ${nameMarkup}
-          <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}${routingSpan}</div>
+          <div class="cp-account-meta">${metaMarkup}</div>
         </div>
         <div class="cp-acc-meters" data-cp-meter-slot="${escapeHtml(id)}">${compactMetersMarkup(usageState)}</div>
-        <div class="cp-acc-actions">
-          <div class="cp-order-actions">${orderActions}</div>
-          ${tempControl}
-          ${primaryBtn}
-          <button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" title="刷新额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button>
-          <button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>
-        </div>
+        <div class="cp-acc-actions">${actionsMarkup}</div>
       </div>
       ${detailMarkup}
     </div>`;
@@ -2460,17 +2624,21 @@
     const { realName, alias, displayName, secondary } = accountDisplay(account);
     const usageState = state.usage.get(id);
     const renaming = state.editing === id;
+    const confirmingDelete = state.confirmDeleteId === id;
     const nameMarkup = renaming
-      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
+      ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
       : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>`;
     const actionBusy = state.switching || state.deleting || state.webLoginStarting;
+    const actionsMarkup = confirmingDelete
+      ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
+      : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button cp-btn-compact" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button>`;
     return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
       <div class="cp-account-main">
         ${nameMarkup}
         <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
         <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
       </div>
-      <div class="cp-account-row-actions"><button type="button" class="cp-account-button" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button></div>
+      <div class="cp-account-row-actions">${actionsMarkup}</div>
     </div>`;
   }
 
@@ -2588,13 +2756,13 @@
         : "";
       const autoControls = id
         ? `<div class="cp-reset-auto">
-            <label class="cp-reset-check"><input type="checkbox" data-cp-reset-rule="short" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onShort ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span>5h 耗尽自动用</span></label>
-            <label class="cp-reset-check"><input type="checkbox" data-cp-reset-rule="long" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onLong ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span>周额度耗尽自动用</span></label>
+            <label class="cp-reset-check"><span class="cp-toggle cp-toggle-sm"><input type="checkbox" data-cp-reset-rule="short" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onShort ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span><span>5h 耗尽自动用</span></label>
+            <label class="cp-reset-check"><span class="cp-toggle cp-toggle-sm"><input type="checkbox" data-cp-reset-rule="long" data-record-id="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" data-expires-at="${escapeHtml(credit.expires_at || "")}" ${onLong ? "checked" : ""} ${busy || ruleBusy || unsupported ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span><span>周额度耗尽自动用</span></label>
           </div>${autoHint}`
         : "";
       const actions = confirming
-        ? `<button type="button" class="cp-account-button" data-primary="true" data-cp-reset-confirm="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy ? "disabled" : ""}>${panel.busy === id ? "重置中…" : "确认使用"}</button><button type="button" class="cp-account-button" data-cp-reset-cancel="${escapeHtml(recordId)}" ${busy ? "disabled" : ""}>取消</button>`
-        : `<button type="button" class="cp-account-button" data-cp-reset-use="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy || unsupported ? "disabled" : ""} title="${unsupported ? "当前套餐不支持这张重置卡" : "立即重置该账户的 5 小时与周额度"}">使用</button>`;
+        ? `<button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-reset-confirm="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy ? "disabled" : ""}>${panel.busy === id ? "重置中…" : "确认使用"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-reset-cancel="${escapeHtml(recordId)}" ${busy ? "disabled" : ""}>取消</button>`
+        : `<button type="button" class="cp-account-button cp-btn-compact" data-cp-reset-use="${escapeHtml(recordId)}" data-credit-id="${escapeHtml(id)}" ${busy || unsupported ? "disabled" : ""} title="${unsupported ? "当前套餐不支持这张重置卡" : "立即重置该账户的 5 小时与周额度"}">使用</button>`;
       return `<div class="cp-reset-card"><div class="cp-reset-item"><div>${escapeHtml(credit.title || "额度重置卡")}<small>${expires ? `到期 ${escapeHtml(expires)}` : "长期有效"}${unsupported ? " · 当前套餐不支持" : ""}</small></div><div class="cp-reset-actions">${actions}</div></div>${autoControls}</div>`;
     }).join("");
     const empty = credits.length ? "" : '<div class="cp-reset-note">没有可用的重置卡。</div>';
@@ -2885,11 +3053,17 @@
     renderAccounts();
   }
 
-  async function deleteAccount(recordId) {
+  function requestDeleteAccount(recordId) {
     if (!recordId || state.switching || state.deleting || state.webLoginStarting) return;
-    const account = state.accounts.find((value) => String(value?.recordId || "") === recordId);
-    const label = account ? (String(account.alias || "").trim() ? accountDisplay(account).fullName : (account.email || account.name || "这个账户")) : "这个账户";
-    if (!window.confirm(`确定删除已保存账户“${label}”吗？\n\n这不会删除 ChatGPT 账户本身。`)) return;
+    state.confirmDeleteId = String(recordId);
+    state.confirmWebLogin = false;
+    setMessage("");
+    renderAccounts();
+  }
+
+  async function executeDeleteAccount(recordId) {
+    if (!recordId || state.switching || state.deleting || state.webLoginStarting) return;
+    state.confirmDeleteId = "";
     state.deleting = recordId;
     setMessage("");
     renderAccounts();
@@ -2913,9 +3087,17 @@
     }
   }
 
-  async function startWebLogin() {
+  function requestWebLogin() {
     if (state.switching || state.deleting || state.webLoginStarting) return;
-    if (!window.confirm("将保存当前账户并重新启动 Codex，随后进入官方登录页面。登录成功后，新账户会自动加入列表。\n\n是否继续？")) return;
+    state.confirmWebLogin = true;
+    state.confirmDeleteId = "";
+    setMessage("");
+    renderAccounts();
+  }
+
+  async function executeWebLogin() {
+    if (state.switching || state.deleting || state.webLoginStarting) return;
+    state.confirmWebLogin = false;
     state.webLoginStarting = true;
     setMessage("");
     renderAccounts();
@@ -3155,6 +3337,8 @@
     state.loading = false;
     state.switching = "";
     state.deleting = "";
+    state.confirmDeleteId = "";
+    state.confirmWebLogin = false;
     state.editing = "";
     state.aliasDraft = "";
     state.aliasSaving = "";
@@ -3190,7 +3374,7 @@
           <p class="cp-account-subtitle" data-cp-subtitle></p>
         </div>
         <div class="cp-account-header-actions">
-          <button type="button" class="cp-icon-btn" data-pool-refresh-all hidden title="刷新全部账户额度" aria-label="刷新全部账户额度">${refreshIcon()}</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-refresh-all hidden title="刷新全部账户额度" aria-label="刷新全部账户额度">${refreshIcon()}<span>刷新额度</span></button>
           <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
         </div>
       </header>
@@ -3207,6 +3391,12 @@
     overlay.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        if (state.confirmDeleteId || state.confirmWebLogin) {
+          state.confirmDeleteId = "";
+          state.confirmWebLogin = false;
+          renderAccounts();
+          return;
+        }
         closeModal();
         return;
       }

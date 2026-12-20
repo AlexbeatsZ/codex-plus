@@ -1126,7 +1126,7 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
   dom.window.close();
 });
 
-test("deletes only an inactive saved account after explicit confirmation", async () => {
+test("deletes only an inactive saved account after explicit inline confirmation", async () => {
   const calls = [];
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
@@ -1141,7 +1141,6 @@ test("deletes only an inactive saved account after explicit confirmation", async
     if (path === "/accounts/delete") return { status: "ok", recordId: payload.recordId };
     throw new Error(`unexpected ${path}`);
   });
-  dom.window.confirm = () => true;
   await flush();
   dom.window.document.querySelector("[data-codex-plus-account-item]").click();
   await flush();
@@ -1149,14 +1148,24 @@ test("deletes only an inactive saved account after explicit confirmation", async
   assert.equal(dom.window.document.querySelector('[data-cp-delete="one"]').disabled, true);
   dom.window.document.querySelector('[data-cp-delete="two"]').click();
   await flush();
+  assert.equal(calls.filter((call) => call.path === "/accounts/delete").length, 0);
+  dom.window.document.querySelector("[data-cp-delete-cancel]").click();
+  await flush();
+  assert.equal(dom.window.document.querySelector('[data-cp-delete-confirm="two"]'), null);
+
+  dom.window.document.querySelector('[data-cp-delete="two"]').click();
+  await flush();
+  dom.window.document.querySelector('[data-cp-delete-confirm="two"]').click();
+  await flush();
 
   const deletes = calls.filter((call) => call.path === "/accounts/delete");
   assert.deepEqual(deletes.map((call) => call.payload.recordId), ["two"]);
   assert.equal(dom.window.document.querySelector('[data-record-id="two"]'), null);
   assert.match(dom.window.document.querySelector(".cp-account-status").textContent, /已删除/);
+  dom.window.close();
 });
 
-test("web login requires confirmation and requests the controlled restart", async () => {
+test("web login requires inline confirmation and requests the controlled restart", async () => {
   const calls = [];
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
@@ -1164,8 +1173,6 @@ test("web login requires confirmation and requests the controlled restart", asyn
     if (path === "/accounts/web-login") return { status: "accepted", message: "正在重启" };
     throw new Error(`unexpected ${path}`);
   });
-  let confirmed = false;
-  dom.window.confirm = () => confirmed;
   await flush();
   dom.window.document.querySelector("[data-codex-plus-account-item]").click();
   await flush();
@@ -1173,13 +1180,127 @@ test("web login requires confirmation and requests the controlled restart", asyn
   dom.window.document.querySelector("[data-cp-web-login]").click();
   await flush();
   assert.equal(calls.filter((call) => call.path === "/accounts/web-login").length, 0);
+  dom.window.document.querySelector("[data-cp-web-login-cancel]").click();
+  await flush();
+  assert.equal(dom.window.document.querySelector("[data-cp-web-login-confirm]"), null);
 
-  confirmed = true;
   dom.window.document.querySelector("[data-cp-web-login]").click();
+  await flush();
+  dom.window.document.querySelector("[data-cp-web-login-confirm]").click();
   await flush();
   assert.equal(calls.filter((call) => call.path === "/accounts/web-login").length, 1);
   assert.equal(dom.window.document.querySelector("[data-cp-web-login]").textContent, "正在重启…");
   assert.match(dom.window.document.querySelector(".cp-account-status").textContent, /正在重启/);
+  dom.window.close();
+});
+
+test("temporary toggle shows yellow ghost for group and unassigned origins, hides duplicate quota bars, and auto-returns on toggle off", async () => {
+  const saves = [];
+  const now = Math.floor(Date.now() / 1000);
+  const dom = setup(async (path, payload) => {
+    if (path === "/accounts/list") return {
+      status: "ok",
+      accounts: [
+        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", plan: "Plus", active: true },
+        { recordId: "b", accountId: "w", name: "Lin", alias: "工作", email: "b@example.com", plan: "Business", active: false },
+        { recordId: "c", accountId: "w", name: "Sam", alias: "备用", email: "c@example.com", plan: "Plus", active: false },
+      ],
+      subscription: {
+        config: {
+          enabled: true,
+          autoActivate: false,
+          forcePriority: false,
+          accountOrder: ["a", "b"],
+          accountPriority: ["a"],
+          poolSlots: [
+            { kind: "account", recordId: "a" },
+            { kind: "group", id: "daily", name: "日常组", members: ["b"] },
+          ],
+          accountPriorityExit: {},
+          accountTemporary: {},
+          accountReserves: {},
+          models: [],
+          proxyUrl: "",
+        },
+        quotaStates: [], schedulingStates: [], accountStates: [], blockedAccounts: [],
+      },
+    };
+    if (path === "/accounts/usage") return {
+      status: "ok",
+      usage: {
+        credits: { balance: "80" },
+        rate_limit_reset_credits: { available_count: 1 },
+        rate_limit: {
+          primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_at: now + 3600 },
+          secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: now + 86400 * 3 },
+        },
+      },
+    };
+    if (path === "/api-providers/subscription/save") {
+      saves.push(structuredClone(payload));
+      return { status: "ok", config: payload, quotaStates: [], schedulingStates: [], accountStates: [], blockedAccounts: [] };
+    }
+    return { status: "ok", models: [] };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-account-item]").click();
+    await flush(10);
+    const modal = dom.window.document.getElementById("codex-plus-account-modal");
+
+    // Expand "b" inside group "daily": no duplicate .cp-usage-window bars, reserve inputs directly visible (no <details>)
+    modal.querySelector('[data-cp-row-toggle="b"]').click();
+    await flush(4);
+    const detailB = modal.querySelector('[data-cp-acc-detail="b"]');
+    assert.equal(detailB.querySelector(".cp-usage-window"), null, "expanded detail must not duplicate 5h/week progress bars");
+    assert.equal(detailB.querySelector("details"), null, "reserve inputs should be directly visible without nested details");
+    assert.ok(detailB.querySelector('[data-pool-reserve="shortTermPercent"][data-pool-reserve-account="b"]'));
+
+    // Enable temporary on "b" and drag it to top slot 0 -> yellow ghost appears in group "daily"
+    const tempB = modal.querySelector('[data-pool-temp-switch="b"]');
+    tempB.checked = true;
+    tempB.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await flush(4);
+    modal.querySelector('[data-drag-account="b"]').dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+    modal.querySelector('[data-insert="0"]').dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
+    await flush(4);
+    assert.ok(modal.querySelector('[data-pool-slot="0"] [data-record-id="b"]'));
+    assert.ok(modal.querySelector('[data-group-id="daily"] [data-temp-ghost-for="b"]'), "group origin must show yellow ghost");
+
+    // Set a condition so temporary is active, then turn OFF the switch -> must auto-return to group "daily"
+    const durB = modal.querySelector('[data-pool-temp="durationMinutes"][data-pool-temp-account="b"]');
+    durB.value = "30";
+    durB.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await dom.window.__codexPlusAccounts.flushSaves();
+    await flush(4);
+    const tempBOff = modal.querySelector('[data-pool-temp-switch="b"]');
+    tempBOff.checked = false;
+    tempBOff.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await flush(4);
+    assert.ok(modal.querySelector('[data-group-id="daily"] [data-record-id="b"]'), "turning off temporary switch must auto-return to original group");
+    assert.equal(modal.querySelector('[data-temp-ghost-for="b"]'), null);
+
+    // Enable temporary on unassigned account "c" and drag it into "daily" -> yellow ghost appears in unassigned section!
+    modal.querySelector('[data-cp-row-toggle="c"]').click();
+    await flush(4);
+    const tempC = modal.querySelector('[data-pool-temp-switch="c"]');
+    tempC.checked = true;
+    tempC.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await flush(4);
+    modal.querySelector('[data-drag-account="c"]').dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+    modal.querySelector('[data-group-id="daily"] .cp-group-head').dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
+    await flush(4);
+    assert.ok(modal.querySelector('[data-group-id="daily"] [data-record-id="c"]'));
+    assert.ok(modal.querySelector('[data-pool-drop-unassigned] [data-temp-ghost-for="c"]'), "unassigned origin must show yellow ghost");
+
+    // Turn OFF temporary on "c" -> auto-returns to unassigned
+    const tempCOff = modal.querySelector('[data-pool-temp-switch="c"]');
+    tempCOff.checked = false;
+    tempCOff.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    await flush(4);
+    assert.ok(modal.querySelector('[data-pool-drop-unassigned] [data-record-id="c"]'), "turning off temporary switch must auto-return to unassigned");
+    assert.equal(modal.querySelector('[data-temp-ghost-for="c"]'), null);
+  } finally { dom.window.close(); }
 });
 
 test("invalid JSON preserves the draft and never calls the backend", async () => {
@@ -1263,63 +1384,84 @@ test("re-injecting the bridge fails requests left over from the dead connection"
   assert.equal(dom.window.__codexPlusPending.size, 0);
 });
 
-test("fixed subscription API configures account order and model visibility without switching login", async () => {
+test("fixed subscription API redirects to unified Account Management and saves order & models without switching login", async () => {
   const a="a".repeat(64), b="b".repeat(64), calls=[];
   const models=[{modelId:"gpt-test",displayName:"My model",visible:true}];
   const fixed={id:"chatgpt-subscription",kind:"subscription",fixed:true,name:"ChatGPT 订阅",enabled:false,models};
+  const subSnapshot={config:{enabled:false,accountOrder:[a,b],accountPriority:[a,b],models,proxyUrl:""},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}]};
   const dom=setup(async(path,payload)=>{
     calls.push({path,payload:JSON.parse(JSON.stringify(payload||{}))});
     if(path==="/api-providers/list")return {status:"ok",providers:[fixed]};
-    if(path==="/api-providers/subscription/get")return {status:"ok",config:{enabled:false,accountOrder:[a,b],accountPriority:[a,b],models,proxyUrl:""},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}]};
+    if(path==="/api-providers/subscription/get")return {status:"ok",...subSnapshot};
+    if(path==="/accounts/list")return {status:"ok",accounts:subSnapshot.accounts,subscription:{config:subSnapshot.config,quotaStates:[],schedulingStates:[],accountStates:[],blockedAccounts:[]}};
+    if(path==="/accounts/usage")return {status:"ok",usage:{}};
     if(path==="/api-providers/subscription/save")return {status:"ok",config:payload};
     return {status:"ok",models:[]};
   });
   dom.window.__codexPlusApi.open();await flush();
   assert.equal(dom.window.document.querySelector('[data-api-delete="chatgpt-subscription"]'),null);
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush();
-  assert.equal(dom.window.document.querySelector('input[name="apiKey"]'),null);
-  assert.equal(dom.window.document.querySelector('input[name="baseUrl"]'),null);
-  dom.window.document.querySelector('[data-model-name="0"]').value="Custom name";
-  dom.window.document.querySelector('[data-sub-up="'+b+'"]').click();
-  assert.equal(dom.window.document.querySelector('[data-model-name="0"]').value,"Custom name");
-  const enabled=dom.window.document.querySelector('[data-sub-enabled]');enabled.checked=true;enabled.dispatchEvent(new dom.window.Event("change"));
-  await dom.window.__codexPlusApi.flushSaves();await flush();
+  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
+  // Redirects directly to unified Account Management modal and closes API modal
+  assert.equal(dom.window.document.getElementById("codex-plus-api-modal"),null);
+  const modal=dom.window.document.getElementById("codex-plus-account-modal");
+  assert.ok(modal);
+  assert.equal(modal.querySelector('input[name="apiKey"]'),null);
+  assert.equal(modal.querySelector('input[name="baseUrl"]'),null);
+  modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
+  modal.querySelector('[data-pool-model-name="0"]').value="Custom name";
+  modal.querySelector(`[data-drag-account="${b}"]`).dispatchEvent(new dom.window.Event("dragstart",{bubbles:true}));
+  modal.querySelector('[data-insert="0"]').dispatchEvent(new dom.window.Event("drop",{bubbles:true,cancelable:true}));
+  await flush(4);
+  assert.equal(modal.querySelector('[data-pool-model-name="0"]').value,"Custom name");
+  const enabled=modal.querySelector('[data-pool-enabled]');enabled.checked=true;enabled.dispatchEvent(new dom.window.Event("change"));
+  await dom.window.__codexPlusAccounts.flushSaves();await flush(6);
   const saved=calls.filter(c=>c.path==="/api-providers/subscription/save").at(-1).payload;
-  assert.deepEqual(saved.accountOrder,[a,b]);assert.deepEqual(saved.accountPriority,[b,a]);assert.equal(saved.enabled,true);assert.equal(saved.models[0].displayName,"Custom name");
+  assert.deepEqual(saved.accountOrder,[b,a]);assert.deepEqual(saved.accountPriority,[b,a]);assert.equal(saved.enabled,true);assert.equal(saved.models[0].displayName,"Custom name");
   assert.equal(calls.some(c=>c.path==="/accounts/switch"),false);
   assert.ok(dom.window.document.querySelector('[data-codex-plus-account-item]'));
-  assert.match(dom.window.document.body.textContent,/已自动保存/);
+  assert.match(modal.textContent,/已自动保存/);
   dom.window.close();
 });
 
 test("subscription account opt-out and failed saves preserve the complete API draft", async () => {
   const a="a".repeat(64),b="b".repeat(64);
   const fixed={id:"chatgpt-subscription",kind:"subscription",name:"ChatGPT 订阅",models:[],enabled:false};
+  const subData={config:{enabled:false,accountOrder:[a,b],accountPriority:[a,b],models:[],proxyUrl:"http://127.0.0.1:7897"},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}],blockedAccounts:[{recordId:a,blocked:true,reason:"凭据失效，请更新"}]};
   let savedPayload=null;
   const dom=setup(async(path,payload)=>{
     if(path==="/api-providers/list")return {status:"ok",providers:[fixed]};
-    if(path==="/api-providers/subscription/get")return {status:"ok",config:{enabled:false,accountOrder:[a,b],models:[],proxyUrl:"http://127.0.0.1:7897"},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}],blockedAccounts:[{recordId:a,blocked:true,reason:"凭据失效，请更新"}]};
+    if(path==="/api-providers/subscription/get")return {status:"ok",...subData};
+    if(path==="/accounts/list")return {status:"ok",accounts:subData.accounts,subscription:{config:subData.config,blockedAccounts:subData.blockedAccounts,quotaStates:[],schedulingStates:[],accountStates:[]}};
+    if(path==="/accounts/usage")return {status:"ok",usage:{}};
     if(path==="/api-providers/subscription/discover"){assert.deepEqual(JSON.parse(JSON.stringify(payload.accountOrder)),[b]);return {status:"ok",models:[{modelId:"gpt-test",displayName:"gpt-test",visible:true}]};}
     if(path==="/api-providers/subscription/save"){savedPayload=JSON.parse(JSON.stringify(payload));return {status:"failed",message:"账户不存在，请刷新"};}
     return {status:"ok",models:[]};
   });
-  dom.window.__codexPlusApi.open();await flush();dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush();
-  assert.match(dom.window.document.body.textContent,/凭据失效/);
-  assert.equal(dom.window.document.querySelector('[data-sub-proxy]'),null);
-  const input=dom.window.document.querySelector('[data-sub-account="'+a+'"]');input.checked=false;input.dispatchEvent(new dom.window.Event("change"));
-  dom.window.document.querySelector('[data-sub-discover]').click();await flush();
-  await dom.window.__codexPlusApi.flushSaves();await flush();
-  assert.match(dom.window.document.body.textContent,/账户不存在/);assert.match(dom.window.document.body.textContent,/gpt-test/);
+  dom.window.__codexPlusApi.open();await flush();
+  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
+  const modal=dom.window.document.getElementById("codex-plus-account-modal");
+  modal.querySelector(`[data-cp-row-toggle="${a}"]`).click();await flush(4);
+  assert.match(modal.textContent,/凭据失效/);
+  // Drag account a to unassigned
+  modal.querySelector(`[data-drag-account="${a}"]`).dispatchEvent(new dom.window.Event("dragstart",{bubbles:true}));
+  modal.querySelector("[data-pool-drop-unassigned]").dispatchEvent(new dom.window.Event("drop",{bubbles:true,cancelable:true}));
+  await flush(4);
+  modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
+  modal.querySelector("[data-pool-discover]").click();await flush(6);
+  await dom.window.__codexPlusAccounts.flushSaves();await flush(6);
+  assert.match(modal.textContent,/账户不存在/);assert.match(modal.textContent,/gpt-test/);
   assert.equal(savedPayload?.proxyUrl,"http://127.0.0.1:7897");
   dom.window.close();
 });
 
-test("subscription controls survive the native input reset and labels enable discovery", async () => {
+test("subscription controls survive the native input reset and enable discovery after joining", async () => {
   const id = "a".repeat(64), calls = [];
   const dom = setup(async (path, payload) => {
-    calls.push({path, payload});
+    calls.push({path, payload: structuredClone(payload)});
     if (path === "/api-providers/list") return {status:"ok",providers:[{id:"chatgpt-subscription",kind:"subscription",name:"ChatGPT 订阅",models:[],enabled:false}]};
     if (path === "/api-providers/subscription/get") return {status:"ok",config:{enabled:false,accountOrder:[],models:[],proxyUrl:""},accounts:[{recordId:id,email:"a@example.test"}]};
+    if (path === "/accounts/list") return {status:"ok",accounts:[{recordId:id,email:"a@example.test"}],subscription:{config:{enabled:false,accountOrder:[],models:[],proxyUrl:""},quotaStates:[],schedulingStates:[],accountStates:[],blockedAccounts:[]}};
+    if (path === "/accounts/usage") return {status:"ok",usage:{}};
     if (path === "/api-providers/subscription/discover") return {status:"ok",models:[{modelId:"gpt-test",displayName:"gpt-test",visible:true}]};
     if (path === "/api-providers/subscription/save") return {status:"ok",config:payload};
     return {status:"ok",models:[]};
@@ -1328,23 +1470,21 @@ test("subscription controls survive the native input reset and labels enable dis
   reset.textContent = 'input,textarea,select,optgroup { appearance:none; background-color:transparent; border-radius:0; }';
   dom.window.document.head.append(reset);
   dom.window.__codexPlusApi.open(); await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush();
+  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush(10);
   const document = dom.window.document;
-  assert.equal(document.querySelector('[data-sub-discover]').disabled, true);
-  for (const input of document.querySelectorAll('.cp-api-dialog input[type="checkbox"]')) {
-    const style = dom.window.getComputedStyle(input);
-    assert.equal(style.appearance, "auto");
-    assert.equal(style.width, "16px");
-    assert.equal(style.height, "16px");
-  }
-  document.querySelector('[data-sub-enabled]').closest('label').click();
-  document.querySelector('[data-sub-account]').closest('label').click();
-  assert.equal(document.querySelector('[data-sub-enabled]').checked, true);
-  assert.equal(document.querySelector('[data-sub-account]').checked, true);
-  assert.equal(document.querySelector('[data-sub-discover]').disabled, false);
-  document.querySelector('[data-sub-discover]').click(); await flush();
-  assert.equal(dom.window.getComputedStyle(document.querySelector('[data-model-visible]')).appearance, "auto");
-  await dom.window.__codexPlusApi.flushSaves(); await flush();
+  const modal = document.getElementById("codex-plus-account-modal");
+  modal.querySelector("[data-pool-advanced-toggle]").click(); await flush(4);
+  assert.equal(modal.querySelector('[data-pool-discover]').disabled, true);
+  modal.querySelector('[data-pool-enabled]').click();
+  // Drag account from unassigned into schedule slot 0
+  modal.querySelector(`[data-drag-account="${id}"]`).dispatchEvent(new dom.window.Event("dragstart", { bubbles: true }));
+  modal.querySelector('[data-insert="0"]').dispatchEvent(new dom.window.Event("drop", { bubbles: true, cancelable: true }));
+  await flush(4);
+  assert.equal(modal.querySelector('[data-pool-enabled]').checked, true);
+  assert.equal(modal.querySelector('[data-pool-discover]').disabled, false);
+  modal.querySelector('[data-pool-discover]').click(); await flush(6);
+  assert.equal(dom.window.getComputedStyle(modal.querySelector('[data-pool-model-visible="0"]')).appearance, "auto");
+  await dom.window.__codexPlusAccounts.flushSaves(); await flush(6);
   const saved = calls.filter(c => c.path === '/api-providers/subscription/save').at(-1).payload;
   assert.equal(saved.enabled, true);
   assert.deepEqual(saved.accountOrder, [id]);
