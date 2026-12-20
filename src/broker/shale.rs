@@ -294,7 +294,7 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
     if t.page.len() != 64
         || !t.page.bytes().all(|b| b.is_ascii_hexdigit())
         || t.instructions.trim().is_empty()
-        || t.instructions.len() > 32768
+        || t.instructions.len() > 128 * 1024
         || t.input.last().is_none_or(|m| m.role != "user")
         || t.input
             .iter()
