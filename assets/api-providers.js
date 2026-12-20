@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 27;
+  const VERSION = 28;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -460,8 +460,10 @@
     }
     const accounts = new Map(state.subscriptionAccounts.map((a) => [String(a.recordId), a]));
     const order = config?.accountOrder || [];
-    const priority = config?.accountPriority || [];
-    const ids = [...order, ...accounts.keys()].filter((id, i, all) => all.indexOf(id) === i && accounts.has(id));
+    // Use the same visible priority list for card order and rank, without changing routing.
+    const participants = new Set(order.filter(id => accounts.has(id)));
+    const priority = [...new Set(config?.accountPriority || [])].filter(id => participants.has(id));
+    const ids = [...new Set([...priority, ...participants, ...accounts.keys()])];
     const loading = anyUsageLoading();
     const cards = ids.map((id) => {
       const account = accounts.get(id);
