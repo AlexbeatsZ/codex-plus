@@ -663,10 +663,7 @@ test("renders account buttons before independent usage requests finish", async (
   assert.equal(dom.window.document.querySelectorAll(".cp-usage-loading").length, 2);
   assert.equal(dom.window.document.querySelector(".cp-account-list + .cp-account-list-actions [data-cp-add]")?.textContent, "导入 auth.json");
   assert.equal(dom.window.document.querySelector("[data-cp-web-login]")?.textContent, "网页登录新账户");
-  assert.deepEqual(
-    [...dom.window.document.querySelectorAll(".cp-account-tabs [data-cp-account-tab]")].map((b) => b.textContent),
-    ["账户列表", "聚合 Codex"],
-  );
+  assert.equal(dom.window.document.querySelector(".cp-account-tabs"), null);
 
   usageOne.resolve({
     status: "ok",
@@ -952,60 +949,123 @@ test("batch file selection queues multiple auth.json files, validates upfront, a
   dom.window.close();
 });
 
-test("account management modal manages aggregated Codex pool directly via 聚合 Codex tab and flushes autosave on tab switch", async () => {
+test("account management modal unifies rename, switch, reset cards, and aggregated Codex pool on a single page", async () => {
   const saves = [];
+  const renames = [];
   const dom = setup(async (path, payload) => {
     if (path === "/accounts/list") return {
       status: "ok",
       accounts: [
-        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", active: true },
-        { recordId: "b", accountId: "w", name: "Xia", alias: "副号", email: "b@example.com", active: false },
+        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", plan: "Plus", active: true },
+        { recordId: "b", accountId: "w", name: "Xia", alias: "副号", email: "b@example.com", plan: "Business", active: false },
+        { recordId: "c", accountId: "w", name: "Lin", email: "c@example.com", plan: "Plus", active: false },
       ],
+      subscription: {
+        config: {
+          enabled: true,
+          autoActivate: false,
+          forcePriority: false,
+          accountOrder: ["a", "b"],
+          accountPriority: ["a"],
+          accountPriorityExit: {},
+          accountTemporary: {},
+          accountReserves: {},
+          models: [{ modelId: "gpt-5.4", displayName: "GPT-5.4 聚合", visible: true }],
+          proxyUrl: "",
+        },
+        quotaStates: [],
+        schedulingStates: [],
+        accountStates: [],
+        blockedAccounts: [],
+      },
     };
-    if (path === "/accounts/usage") return { status: "ok", usage: { rate_limit: { primary_window: { used_percent: 20, limit_window_seconds: 18000 }, secondary_window: { used_percent: 10, limit_window_seconds: 604800 } } } };
-    if (path === "/api-providers/subscription/get") return {
+    if (path === "/accounts/usage") return {
       status: "ok",
-      config: { enabled: true, accountOrder: ["a"], accountPriority: [], models: [], proxyUrl: "" },
-      accounts: [
-        { recordId: "a", accountId: "w", name: "Alex", alias: "主号", email: "a@example.com", active: true },
-        { recordId: "b", accountId: "w", name: "Xia", alias: "副号", email: "b@example.com", active: false },
-      ],
-      quotaStates: [],
+      usage: {
+        rate_limit: {
+          primary_window: { used_percent: payload.recordId === "a" ? 20 : 10, limit_window_seconds: 18000, reset_at: Math.floor(Date.now() / 1000) + 7200 },
+          secondary_window: { used_percent: payload.recordId === "a" ? 30 : 15, limit_window_seconds: 604800, reset_at: Math.floor(Date.now() / 1000) + 86400 * 3 },
+        },
+      },
     };
+    if (path === "/accounts/rename") {
+      renames.push(structuredClone(payload));
+      return { status: "ok", account: { alias: payload.alias || null } };
+    }
     if (path === "/api-providers/subscription/save") {
       saves.push(structuredClone(payload));
-      return { status: "ok", config: payload, quotaStates: [] };
+      return { status: "ok", config: payload, quotaStates: [], accountStates: [], blockedAccounts: [] };
     }
-    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    if (path === "/api-providers/catalog") return { status: "ok", models: [] };
     throw new Error(`unexpected ${path}`);
   });
   await flush();
   dom.window.document.querySelector("[data-codex-plus-account-item]").click();
-  await flush(6);
+  await flush(10);
 
   const modal = dom.window.document.getElementById("codex-plus-account-modal");
-  assert.ok(modal.querySelector('[data-cp-account-tab="accounts"]'));
-  assert.ok(modal.querySelector('[data-cp-account-tab="pool"]'));
-
-  // Switch to 聚合 Codex tab inside 账户管理 modal
-  modal.querySelector('[data-cp-account-tab="pool"]').click();
-  await flush(8);
+  assert.ok(modal);
+  // Single page: NO two-tab switcher at all
+  assert.equal(modal.querySelector(".cp-account-tabs"), null);
+  assert.equal(modal.querySelector("[data-cp-account-tab]"), null);
   assert.equal(dom.window.document.getElementById("codex-plus-api-modal"), null);
-  assert.match(modal.textContent, /聚合 Codex 路由管理/);
-  assert.match(modal.textContent, /启用聚合 Codex/);
-  assert.match(modal.textContent, /主号 \(Alex\)/);
-  assert.match(modal.textContent, /副号 \(Xia\)/);
 
-  // Add account "b" into the aggregated pool, then switch back to 账户列表 -> flushes save!
-  const checkB = modal.querySelector('[data-sub-account="b"]');
-  checkB.checked = true;
-  checkB.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  // Top pool bar + 3 groups (额外优先池 / 自动分配池 / 未参与聚合) + rename + switch/delete all coexist on one page
+  assert.ok(modal.querySelector("[data-pool-enabled]").checked);
+  assert.match(modal.querySelector("[data-pool-next]").textContent, /主号 \(Alex\)/);
+  assert.match(modal.querySelector("[data-pool-next]").textContent, /额外优先池/);
+  assert.equal(modal.querySelector('[data-pool-group="priority"] [data-record-id="a"]') != null, true);
+  assert.equal(modal.querySelector('[data-pool-group="auto"] [data-record-id="b"]') != null, true);
+  assert.equal(modal.querySelector('[data-pool-group="other"] [data-record-id="c"]') != null, true);
+  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-rename-start="c"]'));
+  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-switch="c"]'));
+  assert.ok(modal.querySelector('[data-record-id="c"] [data-cp-delete="c"]'));
+
+  // Inline rename on the same page updates both the row and pool display
+  modal.querySelector('[data-cp-rename-start="c"]').click();
   await flush();
-  modal.querySelector('[data-cp-account-tab="accounts"]').click();
-  await flush(8);
+  const renameInput = modal.querySelector('[data-cp-rename-input="c"]');
+  renameInput.value = "备用号";
+  renameInput.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  modal.querySelector('[data-cp-rename-save="c"]').click();
+  await flush(6);
+  assert.equal(renames.length, 1);
+  assert.equal(renames[0].alias, "备用号");
+  assert.match(modal.querySelector('[data-record-id="c"] .cp-account-name-line').textContent, /备用号/);
+
+  // Check account "c" into pool, then promote "b" to priority and move "b" above "a" with Shift+Up
+  const checkC = modal.querySelector('[data-pool-account="c"]');
+  checkC.checked = true;
+  checkC.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  await flush(4);
+  assert.equal(modal.querySelector('[data-pool-group="auto"] [data-record-id="c"]') != null, true);
+
+  modal.querySelector('[data-pool-priority-toggle="b"]').click();
+  await flush(4);
+  assert.equal(modal.querySelector('[data-pool-group="priority"] [data-record-id="b"]') != null, true);
+
+  const upB = modal.querySelector('[data-pool-up="b"]');
+  upB.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, shiftKey: true }));
+  await flush(4);
+
+  // Set reserve on "a", open temporary join on "c" with 5h preset, then close modal -> flushes autosave!
+  const reserveA = modal.querySelector('[data-pool-reserve="shortTermPercent"][data-pool-reserve-account="a"]');
+  reserveA.value = "15";
+  reserveA.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  modal.querySelector('[data-pool-temp-toggle="c"]').click();
+  await flush(4);
+  modal.querySelector('[data-pool-temp-preset="short"][data-pool-temp-account="c"]').click();
+  await flush(4);
+
+  modal.querySelector(".cp-account-close").click();
+  await dom.window.__codexPlusAccounts.flushSaves();
+  await flush(6);
   assert.ok(saves.length >= 1);
-  assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
-  assert.ok(modal.querySelector('[data-record-id="a"]'));
+  const last = saves.at(-1);
+  assert.deepEqual(last.accountOrder, ["a", "b", "c"]);
+  assert.deepEqual(last.accountPriority, ["b", "a"]);
+  assert.equal(last.accountReserves.a.shortTermPercent, 15);
+  assert.equal(last.accountTemporary.c.untilReset, "short");
   dom.window.close();
 });
 
