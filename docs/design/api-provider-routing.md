@@ -49,6 +49,8 @@ broker 从请求的 `model` 读取 routeId，加载对应 provider 与真实 mod
 
 ## 原生模型目录与路由
 
+登录或切换账户后，桌面端可能在同一窗口替换本地请求客户端。连续两次原生目录探测失败后，心跳会重新查找本地客户端，每分钟最多触发一次这种查找。找到新客户端后立即重新读取原生模型列表，验证成功前继续保留待同步状态。
+
 2026-10-29 手机 Remote 可见性研究见 [mobile-remote-providers.md](mobile-remote-providers.md)。
 当前内嵌 CLI `0.165.0-alpha.1.2` 的隔离实测表明，下文历史设计中的 `modelProviders:null`
 实际只选默认 provider，`[]` 才表示全部；0.3.8 已修正，并增加原生目录与统一 openai 网关。

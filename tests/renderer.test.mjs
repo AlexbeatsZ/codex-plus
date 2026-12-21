@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 32);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 33);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -1859,6 +1859,43 @@ test("native heartbeat skips discovery without a legacy manager and preserves pr
     entries.set("late", { value: { requestClient: client, clearPrewarmedThreads() {}, forkConversationFromLatest() {} } });
     assert.equal(await routing.install(), true);
     assert.equal(routing.health().managerReady, true);
+  } finally { dom.window.close(); }
+});
+
+test("failed model probes rediscover a replaced local client without trusting cached routes", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  try {
+    const w = dom.window;
+    const model = { routeId: "cp-pool-test", nativeProviderId: "openai" };
+    w.codexPlusInvoke = async () => ({ models: [model] });
+    let reads = 0;
+    const client = (ok) => ({
+      hostId: "local", requestPromises: new w.Map(),
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+      async enqueueRequest(method) {
+        assert.equal(method, "model/list");
+        if (!ok) throw Error("Timeout");
+        return { data: [{ model: model.routeId }] };
+      },
+    });
+    let active = client(false);
+    const entries = new w.Map([["client", { value: { latest() { reads++; return active; } } }]]);
+    const familyBindings = new w.Map([[{}, entries]]);
+    w.document.getElementById("root").__reactContainer$test = { memoizedProps: { value: { familyBindings } } };
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(routing.health().ready, false);
+    assert.equal(routing.pendingModels().length, 1);
+    active = client(true);
+    await routing.loadCatalog(true);
+    assert.equal(routing.pendingModels().length, 1);
+    assert.equal(await routing.install(), true);
+    assert.equal(routing.requestClient(), active);
+    assert.equal(routing.pendingModels().length, 0);
+    await routing.install();
+    assert.equal(reads, 2);
   } finally { dom.window.close(); }
 });
 
