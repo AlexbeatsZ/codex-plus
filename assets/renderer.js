@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 28;
+  const VERSION = 29;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -49,6 +49,8 @@
     popoverError: "",
     popoverTab: "",
     popoverHoverId: "",
+    popoverPresenceTimer: null,
+    popoverPresenceBusy: null,
     generation: 0,
     loading: false,
     switching: "",
@@ -465,6 +467,10 @@
       .cp-pop-name-cell { display:flex; align-items:center; gap:6px; min-width:0; }
       .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
       .cp-pop-dot[data-active="true"] { background:#339cff; }
+      .cp-pop-dot[data-in-use="true"] { background:#f59e0b; }
+      .cp-pop-dot[data-active="true"][data-in-use="true"] { background:linear-gradient(135deg,#339cff 0 50%,#f59e0b 50% 100%); }
+      .cp-pop-legend { display:flex; align-items:center; gap:10px; padding:2px 8px 5px; font-size:10px; opacity:.58; }
+      .cp-pop-legend-item { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
       .cp-pop-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; line-height:17px; }
       .cp-pop-row[data-active="true"] .cp-pop-name { font-weight:600; }
       .cp-pop-metric { display:grid; gap:3px; }
@@ -783,6 +789,11 @@
   function closeUsagePopover() {
     if (!state.popover) return;
     state.popoverGeneration += 1;
+    if (state.popoverPresenceTimer != null) {
+      window.clearInterval(state.popoverPresenceTimer);
+      state.popoverPresenceTimer = null;
+    }
+    state.popoverPresenceBusy = null;
     state.popoverLoading = false;
     state.popoverHoverId = "";
     state.popover = null;
@@ -833,6 +844,9 @@
     state.popoverError = "";
     renderUsagePopover();
     void loadPopoverAccounts({ force: false });
+    state.popoverPresenceTimer = window.setInterval(() => {
+      void refreshPopoverPresence();
+    }, 1500);
   }
 
   function scanMenus() {
@@ -1158,13 +1172,14 @@
       : state.popoverError
         ? state.popoverError
         : `平均 5h ${meanText(shortVals)} · 周 ${meanText(longVals)}`;
+    const pendingCount = accounts.filter((account) => state.usage.get(String(account?.recordId || ""))?.status === "loading").length;
     const summaryRight = accounts.length
-      ? (readyCount ? `${available}/${accounts.length} 可用` : (pending ? "读取中…" : `${accounts.length} 个账户`))
+      ? (readyCount ? `${available}/${accounts.length} 可用${pendingCount ? ` · ${pendingCount} 个读取中` : ""}` : (pending ? `读取中 ${pendingCount || accounts.length}/${accounts.length}` : `${accounts.length} 个账户`))
       : "";
     const renderMetric = (win, loading, errored) => {
       const rem = win?.remaining;
       const tone = quotaTone(rem);
-      const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "…" : errored ? "—" : "—");
+      const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "读取中" : errored ? "失败" : "—");
       const width = rem != null ? rem : 0;
       const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, nowMs, { compact: true }) : "—";
       return `<div class="cp-pop-metric"><div class="cp-pop-pct" data-tone="${tone}">${escapeHtml(label)}</div><div class="cp-pop-reset">${escapeHtml(reset)}</div><div class="cp-pop-bar"><span class="cp-pop-bar-fill" data-tone="${tone}" style="width:${width}%"></span></div></div>`;
@@ -1173,13 +1188,16 @@
       ? accounts.map((account) => {
         const id = String(account?.recordId || "");
         const active = account?.active === true;
+        const inUse = account?.quotaInUse === true;
         const { displayName } = accountDisplay(account);
         const entry = state.usage.get(id);
         const loading = !entry || (entry.status === "loading" && !entry.usage);
         const errored = entry?.status === "error" && !entry?.usage;
         const pair = entry?.usage ? accountWindowPair(entry.usage) : { short: null, long: null };
         const tip = popoverDetailText(account, entry, nowMs);
-        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" title="${escapeHtml(tip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
+        const markerTip = [active ? "当前登录" : "", inUse ? "正在使用额度" : ""].filter(Boolean).join("、");
+        const rowTip = markerTip ? `${markerTip} · ${tip}` : tip;
+        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" data-in-use="${inUse}" title="${escapeHtml(rowTip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}" data-in-use="${inUse}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
       }).join("")
       : `<div class="cp-pop-empty">${escapeHtml(state.popoverLoading ? "正在读取本地账户…" : (state.popoverError || "暂无已保存账户"))}</div>`;
     const hovered = state.popoverHoverId
@@ -1190,7 +1208,8 @@
     const manageBtn = popover.manageItem
       ? '<button type="button" class="cp-pop-footer-btn" data-secondary="true" data-cp-pop-manage-usage>管理用量</button>'
       : "";
-    popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
+    const legend = accounts.length ? '<div class="cp-pop-legend"><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-active="true"></span>当前登录</span><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-in-use="true"></span>正在使用额度</span></div>' : "";
+    popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}${legend}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
     const detailEl = popover.allPanel.querySelector("[data-cp-pop-detail]");
     popover.allPanel.querySelectorAll("[data-cp-pop-row]").forEach((row) => {
       row.addEventListener("mouseenter", () => {
@@ -1220,6 +1239,30 @@
 
   function popoverIsCurrent(generation) {
     return generation === state.popoverGeneration && !!state.popover?.root?.isConnected;
+  }
+
+  async function refreshPopoverPresence() {
+    const generation = state.popoverGeneration;
+    if (!popoverIsCurrent(generation) || state.popoverPresenceBusy != null || state.popoverLoading) return;
+    state.popoverPresenceBusy = generation;
+    try {
+      // The full account list also snapshots credentials. Poll only in-memory activity.
+      const result = await invoke("/accounts/activity", {});
+      if (!popoverIsCurrent(generation) || !Array.isArray(result?.recordIds)) return;
+      const busy = new Set(result.recordIds);
+      let changed = false;
+      state.popoverAccounts = state.popoverAccounts.map((account) => {
+        const quotaInUse = busy.has(account.recordId) || (result.official === true && account.active === true);
+        if (account.quotaInUse === quotaInUse) return account;
+        changed = true;
+        return { ...account, quotaInUse };
+      });
+      if (changed) renderUsagePopover();
+    } catch {
+      // Presence is an optional visual hint. Keep the last known marker on transient bridge errors.
+    } finally {
+      if (state.popoverPresenceBusy === generation) state.popoverPresenceBusy = null;
+    }
   }
 
   async function loadPopoverAccounts({ force = false } = {}) {
@@ -1257,10 +1300,12 @@
         if (force) return true;
         if (!entry || entry.status === "error") return true;
         if (entry.status === "ok" && entry.updatedAt && now - entry.updatedAt < POPOVER_USAGE_TTL_MS) return false;
-        return entry.status !== "loading";
+        // A previous popover may have closed before its queue drained. Its
+        // generation can no longer publish results, so requeue those rows.
+        return entry.status !== "loading" || entry.popoverOwner != null;
       });
     for (const id of queue) {
-      state.usage.set(id, { ...state.usage.get(id), status: "loading" });
+      state.usage.set(id, { ...state.usage.get(id), status: "loading", popoverOwner: generation });
     }
     if (queue.length) renderUsagePopover();
     async function worker() {
@@ -1281,7 +1326,7 @@
         if (state.modal && state.view === "accounts") syncUsageSlot(recordId);
       }
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 
@@ -1401,7 +1446,7 @@
   function normalizePoolConfig(config, accounts = []) {
     const validIds = new Set((accounts || []).map((account) => String(account.recordId)));
     const filterMap = (map) => Object.fromEntries(Object.entries(map || {}).filter(([id]) => validIds.has(id)));
-    const rawOrder = Array.isArray(config?.accountOrder) ? config.accountOrder.map(String).filter((id) => validIds.has(id)) : [];
+    const rawOrder = Array.isArray(config?.accountOrder) ? [...new Set(config.accountOrder.map(String).filter((id) => validIds.has(id)))] : [];
     const rawPriority = Array.isArray(config?.accountPriority) ? config.accountPriority.map(String).filter((id) => rawOrder.includes(id)) : [];
     const slots = [];
     const seenAccounts = new Set();
@@ -2087,7 +2132,7 @@
     async function worker() {
       while (queue.length && viewIsCurrent(generation)) await loadUsage(queue.shift(), generation);
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 
@@ -2967,7 +3012,7 @@
     async function worker() {
       while (queue.length && viewIsCurrent(generation)) await loadUsage(queue.shift(), generation);
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 

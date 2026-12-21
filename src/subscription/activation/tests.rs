@@ -290,10 +290,22 @@ async fn recent_and_inflight_pool_accounts_are_not_activated() {
     fixture.config.save(&fixture.api.paths).unwrap();
     let busy = fixture.api.begin_foreground(&fixture.ids[1]);
     let recent = fixture.api.begin_foreground(&fixture.ids[2]);
+    assert_eq!(
+        fixture.api.quota_activity(),
+        (
+            HashSet::from([fixture.ids[1].clone(), fixture.ids[2].clone()]),
+            false
+        )
+    );
     drop(recent);
+    assert_eq!(
+        fixture.api.quota_activity().0,
+        HashSet::from([fixture.ids[1].clone()])
+    );
     fixture.api.activate_idle_accounts().await.unwrap();
     assert!(fixture.server.received_requests().await.unwrap().is_empty());
     drop(busy);
+    assert!(fixture.api.quota_activity().0.is_empty());
     assert!(!fixture.api.activation_idle(&fixture.ids[2]).unwrap());
     for at in fixture.api.activity.lock().unwrap().recent.values_mut() {
         *at -= POLL_INTERVAL;
@@ -501,9 +513,11 @@ async fn selected_login_starts_both_once_after_official_stream_closes() {
         .api
         .with_official_activity(async { Response::new(Body::from("ok")) })
         .await;
+    assert_eq!(f.api.quota_activity(), (HashSet::new(), true));
     f.api.activate_idle_accounts().await.unwrap();
     assert!(f.server.received_requests().await.unwrap().is_empty());
     drop(stream);
+    assert_eq!(f.api.quota_activity(), (HashSet::new(), false));
     f.api.activate_idle_accounts().await.unwrap();
     f.api.activate_idle_accounts().await.unwrap();
     assert_eq!(posts(&f).await, 1);

@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 31;
+  const VERSION = 32;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
@@ -328,12 +328,48 @@
   function normalizeSubscriptionConfig(config, accounts = []) {
     const validIds = new Set((accounts || []).map((account) => String(account.recordId)));
     const filterMap = (map) => Object.fromEntries(Object.entries(map || {}).filter(([id]) => validIds.has(id)));
+    const uniqueValid = (values) => {
+      const seen = new Set();
+      return (Array.isArray(values) ? values : []).map(String).filter((id) => {
+        if (!validIds.has(id) || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    };
+    const accountOrder = uniqueValid(config?.accountOrder);
+    const orderSet = new Set(accountOrder);
+    const accountPriority = uniqueValid(config?.accountPriority).filter((id) => orderSet.has(id));
+    const poolSlots = [];
+    const seenAccounts = new Set();
+    const seenGroups = new Set();
+    for (const raw of Array.isArray(config?.poolSlots) ? config.poolSlots : []) {
+      if (raw?.kind === "account") {
+        const id = String(raw.recordId || "");
+        if (validIds.has(id) && !seenAccounts.has(id)) {
+          seenAccounts.add(id);
+          poolSlots.push({ kind: "account", recordId: id });
+        }
+      } else if (raw?.kind === "group") {
+        const id = String(raw.id || "").trim();
+        if (!id || seenGroups.has(id)) continue;
+        seenGroups.add(id);
+        const members = [];
+        for (const member of Array.isArray(raw.members) ? raw.members : []) {
+          const memberId = String(member);
+          if (validIds.has(memberId) && !seenAccounts.has(memberId)) {
+            seenAccounts.add(memberId);
+            members.push(memberId);
+          }
+        }
+        poolSlots.push({ kind: "group", id, name: String(raw.name || "自动分配组").trim() || "自动分配组", members });
+      }
+    }
     return {
       enabled: config?.enabled === true,
       autoActivate: config?.autoActivate === true,
-      accountOrder: Array.isArray(config?.accountOrder) ? config.accountOrder.slice() : [],
-      accountPriority: Array.isArray(config?.accountPriority) ? config.accountPriority.slice() : [],
-      poolSlots: Array.isArray(config?.poolSlots) ? config.poolSlots : [],
+      accountOrder,
+      accountPriority,
+      poolSlots,
       accountPriorityExit: filterMap(config?.accountPriorityExit),
       forcePriority: config?.forcePriority === true,
       models: (config?.models || []).map((model) => ({ ...model })),
@@ -592,7 +628,7 @@
         await loadSingleUsage(queue.shift(), generation);
       }
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     await Promise.all(Array.from({ length: workers }, () => worker()));
   }
 

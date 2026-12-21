@@ -351,6 +351,17 @@ impl AccountVault {
 
     fn snapshot_live_unlocked(&self) -> Result<()> {
         if let Some(current) = read_live_chatgpt(&self.paths.live_auth())? {
+            // During a Codex restart the live auth file can briefly contain an
+            // expired access token while the saved snapshot still has a valid
+            // token and refresh token. Do not replace the only recoverable
+            // snapshot with that transient state.
+            let now = credentials::unix_now();
+            if token_expiry(&current.access_token).is_some_and(|exp| exp <= now)
+                && let Ok(existing) = self.load_unlocked(&current.record_id)
+                && token_expiry(&existing.access_token).is_some_and(|exp| exp > now)
+            {
+                return Ok(());
+            }
             self.store_unlocked(&current)?;
         }
         Ok(())
@@ -689,6 +700,10 @@ fn parse_jwt_claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&decoded).ok()
 }
 
+fn token_expiry(token: &str) -> Option<u64> {
+    parse_jwt_claims(token).and_then(|claims| claims.get("exp").and_then(Value::as_u64))
+}
+
 fn account_record_id(account_id: &str, seat_identity: Option<&str>) -> String {
     let Some(seat_identity) = seat_identity else {
         return format!("{:x}", Sha256::digest(account_id.as_bytes()));
@@ -775,6 +790,12 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    fn access_token_with_exp(exp: u64) -> String {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&json!({"exp": exp})).unwrap());
+        format!("header.{payload}.signature")
     }
 
     fn auth_for_seat(account_id: &str, seat_id: &str, email: &str) -> Vec<u8> {
@@ -970,6 +991,33 @@ mod tests {
         vault.switch_after_shutdown(&old.record_id).unwrap();
         assert!(fs::read(vault.paths().live_auth()).unwrap() == live);
         assert!(vault.load_unlocked(&old.record_id).unwrap().raw == live);
+    }
+
+    #[test]
+    fn restart_snapshot_does_not_replace_valid_saved_credentials_with_expired_live_auth() {
+        let (_temp, vault) = fixture();
+        let valid = access_token_with_exp(credentials::unix_now() + 3600);
+        let expired = access_token_with_exp(1);
+        let saved = vault
+            .import_auth(&auth("a", &valid, "a@example.com"))
+            .unwrap();
+        atomic_write(
+            &vault.paths().live_auth(),
+            &auth("a", &expired, "a@example.com"),
+        )
+        .unwrap();
+
+        vault.switch_after_shutdown(&saved.record_id).unwrap();
+
+        let stored = fs::read(
+            vault
+                .paths()
+                .accounts_dir()
+                .join(account_filename(&saved.record_id)),
+        )
+        .unwrap();
+        let document = parse_auth(&stored).unwrap();
+        assert_eq!(document.access_token, valid);
     }
 
     #[test]

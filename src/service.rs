@@ -29,6 +29,10 @@ impl BridgeService {
     pub async fn handle(&self, path: &str, payload: Value) -> Value {
         let result = match path {
             "/accounts/list" => self.list().await,
+            "/accounts/activity" => {
+                let (ids, official) = self.apis.subscription.quota_activity();
+                Ok(json!({"status": "ok", "recordIds": ids, "official": official}))
+            }
             "/accounts/usage" => self.usage(payload).await,
             "/accounts/reset-credits" => self.reset_credits(payload).await,
             "/accounts/reset-credits/consume" => self.consume_reset_credit(payload).await,
@@ -88,6 +92,17 @@ impl BridgeService {
         })
         .await
         .context("账户读取任务失败")??;
+        let (quota_in_use, official) = self.apis.subscription.quota_activity();
+        let accounts: Vec<Value> = accounts
+            .into_iter()
+            .map(|account| {
+                let busy =
+                    quota_in_use.contains(&account.record_id) || (official && account.active);
+                let mut value = serde_json::to_value(account)?;
+                value["quotaInUse"] = Value::Bool(busy);
+                Ok(value)
+            })
+            .collect::<serde_json::Result<_>>()?;
         let rules = self.apis.automation.list_rules();
         let subscription = self.apis.subscription.pool_snapshot().ok();
         Ok(json!({

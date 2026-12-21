@@ -70,12 +70,14 @@ test("API overview reflects poolSlots groups and standalone order and routes con
   const resetSec = Math.floor(Date.UTC(2026, 10, 19, 10, 31, 0) / 1000);
   const config = {
     enabled: true,
-    accountOrder: ["e", "d", "c", "a"],
-    accountPriority: ["e", "d"],
+    accountOrder: ["e", "deleted", "d", "c", "a", "a"],
+    accountPriority: ["deleted", "e", "e", "d"],
     poolSlots: [
+      { kind: "account", recordId: "deleted" },
+      { kind: "account", recordId: "e" },
       { kind: "account", recordId: "e" },
       { kind: "account", recordId: "d" },
-      { kind: "group", id: "daily", name: "日常组", members: ["c", "a"] },
+      { kind: "group", id: "daily", name: "日常组", members: ["c", "deleted", "a", "a", "e"] },
     ],
     models: [],
     proxyUrl: "",
@@ -105,6 +107,10 @@ test("API overview reflects poolSlots groups and standalone order and routes con
     const { document } = dom.window;
     const overview = document.querySelector("[data-api-sub-overview]");
     assert.ok(overview);
+    const normalized = dom.window.__codexPlusApi.state.subscription;
+    assert.deepEqual(Array.from(normalized.accountOrder), ["e", "d", "c", "a"]);
+    assert.deepEqual(Array.from(normalized.accountPriority), ["e", "d"]);
+    assert.deepEqual(Array.from(normalized.poolSlots[2].members), ["c", "a"]);
     assert.doesNotMatch(overview.textContent, /共享|UTC\+8/);
     assert.match(overview.textContent, /11月19日 18:31/);
     const cards = Array.from(document.querySelectorAll(".cp-api-sub-card"), card => [

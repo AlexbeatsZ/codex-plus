@@ -751,13 +751,18 @@ test("renames an account inline with pencil button, preserves email, and Escape 
 test("enhances bottom-left native usage popover with segmented all-account quotas and remembers selected tab", async () => {
   const calls = [];
   let manageUsageClicks = 0;
+  let pollActivity;
+  const interrupted = deferred();
+  let interruptNext = false;
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
+    if (path === "/accounts/activity") return { status: "ok", recordIds: [], official: true };
+    if (path === "/accounts/usage" && interruptNext) return interrupted.promise;
     if (path === "/accounts/list") return {
       status: "ok",
       accounts: [
-        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true },
-        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false },
+        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true, quotaInUse: false },
+        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false, quotaInUse: true },
       ],
     };
     if (path === "/accounts/usage") return {
@@ -795,6 +800,11 @@ test("enhances bottom-left native usage popover with segmented all-account quota
     return menu;
   }
 
+  const originalInterval = dom.window.setInterval.bind(dom.window);
+  dom.window.setInterval = (fn, ms) => {
+    if (ms === 1500) pollActivity = fn;
+    return originalInterval(fn, ms);
+  };
   const menu = mountNativePopover();
   await flush(10);
 
@@ -812,8 +822,22 @@ test("enhances bottom-left native usage popover with segmented all-account quota
 
   // Hovering a row updates the detail strip with full alias (realName) and reset times.
   const rowTwo = menu.querySelector('[data-cp-pop-row="two"]');
+  assert.equal(rowTwo.dataset.inUse, "true");
+  assert.equal(rowTwo.querySelector(".cp-pop-dot").dataset.inUse, "true");
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /当前登录/);
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /正在使用额度/);
   rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
   assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.inUse, "true");
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "false");
+  assert.equal(calls.filter(call => call.path === "/accounts/list").length, 1);
+  interruptNext = true;
+  menu.querySelector("[data-cp-pop-refresh]").click();
+  await flush();
+  assert.ok(menu.querySelector("[data-cp-pop-refresh]").disabled);
 
   // Clicking "管理用量" delegates to the native menuitem.
   menu.querySelector("[data-cp-pop-manage-usage]").click();
@@ -825,6 +849,7 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   menu.remove();
   await flush();
 
+  interruptNext = false;
   const menu2 = mountNativePopover();
   await flush(6);
   assert.equal(menu2.getAttribute("data-cp-usage-tab"), "current");
@@ -832,6 +857,11 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   // Switching back to "all" and clicking "管理账户" opens the account management modal.
   menu2.querySelector('[data-cp-pop-tab="all"]').click();
   await flush();
+  interrupted.resolve({ status: "ok", usage: {} });
+  await flush();
+  assert.equal(menu2.querySelector("[data-cp-pop-refresh]").disabled, false);
+  assert.match(menu2.querySelector('[data-cp-pop-row="one"]').textContent, /63%/);
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 6);
   menu2.querySelector("[data-cp-pop-open-accounts]").click();
   await flush(6);
   assert.ok(dom.window.document.getElementById("codex-plus-account-modal"));
@@ -993,8 +1023,8 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
           enabled: true,
           autoActivate: false,
           forcePriority: false,
-          accountOrder: ["a", "b"],
-          accountPriority: ["a"],
+          accountOrder: ["a", "b", "b", "deleted"],
+          accountPriority: ["a", "a", "deleted"],
           poolSlots: [],
           accountPriorityExit: {},
           accountTemporary: {},

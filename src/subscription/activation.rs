@@ -111,6 +111,16 @@ impl SubscriptionApi {
         self.try_begin_foreground(id, None).unwrap().unwrap()
     }
 
+    // Only foreground requests count. The official route holds a separate
+    // guard until its response body is dropped, even for streaming responses.
+    pub fn quota_activity(&self) -> (HashSet<String>, bool) {
+        let activity = self.activity.lock().unwrap();
+        (
+            activity.busy.keys().cloned().collect(),
+            Arc::strong_count(&activity.official) > 1,
+        )
+    }
+
     pub(super) fn is_foreground_busy(&self, id: &str) -> bool {
         self.activity.lock().unwrap().busy.contains_key(id)
     }
