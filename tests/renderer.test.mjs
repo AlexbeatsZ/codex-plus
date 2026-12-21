@@ -752,11 +752,12 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   const calls = [];
   let manageUsageClicks = 0;
   let pollActivity;
+  let activity = { status: "ok", recordIds: [], official: true };
   const interrupted = deferred();
   let interruptNext = false;
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
-    if (path === "/accounts/activity") return { status: "ok", recordIds: [], official: true };
+    if (path === "/accounts/activity") return activity;
     if (path === "/accounts/usage" && interruptNext) return interrupted.promise;
     if (path === "/accounts/list") return {
       status: "ok",
@@ -829,15 +830,44 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
   assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
 
+  const list = menu.querySelector(".cp-pop-list");
+  const refresh = menu.querySelector("[data-cp-pop-refresh]");
+  list.scrollTop = 61;
+  const originalDot = rowTwo.querySelector(".cp-pop-dot");
   pollActivity();
   await flush();
   assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.inUse, "true");
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "true");
+  assert.ok(rowTwo === menu.querySelector('[data-cp-pop-row="two"]'));
+  assert.ok(originalDot === rowTwo.querySelector(".cp-pop-dot"));
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  // A short gap between two tool calls must not blink the marker.
+  activity = { recordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  activity = { recordIds: [], official: true };
+  for (let i = 0; i < 2; i++) {
+    pollActivity();
+    await flush();
+    assert.equal(originalDot.dataset.inUse, "true");
+  }
+  pollActivity();
+  await flush();
   assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "false");
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.doesNotMatch(rowTwo.title, /正在使用额度/);
+  assert.ok(refresh === menu.querySelector("[data-cp-pop-refresh]"));
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.active, "true");
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 2);
   assert.equal(calls.filter(call => call.path === "/accounts/list").length, 1);
   interruptNext = true;
   menu.querySelector("[data-cp-pop-refresh]").click();
   await flush();
   assert.ok(menu.querySelector("[data-cp-pop-refresh]").disabled);
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
 
   // Clicking "管理用量" delegates to the native menuitem.
   menu.querySelector("[data-cp-pop-manage-usage]").click();
