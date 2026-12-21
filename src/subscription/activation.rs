@@ -26,7 +26,7 @@ impl Drop for ForegroundGuard {
     fn drop(&mut self) {
         let mut activity = self.activity.lock().unwrap();
         if let Some(quota) = &self.refresh {
-            quota.expire_snapshot(&self.id);
+            quota.finish_debit(&self.id);
         }
         if let Some(count) = activity.busy.get_mut(&self.id) {
             *count -= 1;
@@ -131,11 +131,11 @@ impl SubscriptionApi {
         reserve: Option<&config::AccountReserve>,
     ) -> Result<Option<ForegroundGuard>, quota::ReserveStatus> {
         let mut activity = self.activity.lock().unwrap();
-        let near = reserve
+        let exclusive = reserve
             .map(|r| self.quota.admission(id, r))
             .transpose()?
             .unwrap_or(false);
-        if near && activity.busy.contains_key(id) {
+        if exclusive && activity.busy.contains_key(id) {
             return Ok(None);
         }
         activity.recent.retain(|_, at| at.elapsed() < POLL_INTERVAL);
@@ -143,7 +143,7 @@ impl SubscriptionApi {
         *activity.busy.entry(id.into()).or_default() += 1;
         self.foreground.notify_waiters();
         Ok(Some(ForegroundGuard {
-            refresh: near.then(|| self.quota.clone()),
+            refresh: exclusive.then(|| self.quota.clone()),
             activity: self.activity.clone(),
             id: id.into(),
         }))

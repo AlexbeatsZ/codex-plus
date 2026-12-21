@@ -249,6 +249,12 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 距保留/周目标 5 个百分点以内缩短为 3 秒。查询未知不授权调用。响应头与标准 SSE 额度事件
 持续更新缓存；迟到较低用量和部分窗口不覆盖并发较新观测。
 
+短期保留比例大于 0 时，同一账户一次只接收一个池内前台请求，即使余量还很高。
+请求完成或取消后，下一次分配和自动继续都需要用结束后发起的额度查询重新核对。
+较早发起的查询和零散事件不能解除这个限制。同一窗口的首次复查会保留较高的已用量。
+短期保留为 0 或未设置时不增加此限制，长期保留仍在离阈值 5 个百分点以内限制并发。
+保留值用于决定是否接收下一次请求，单次请求的实际扣量、服务端记账延迟及池外使用仍可能使余量低于保留值。
+
 0.3.31 将「额外优先池」与「临时加入」彻底拆分为两个正交维度（API 页 v22）：
 
 - **额外优先池**（`accountPriority` + 独立退出条件 `accountPriorityExit`，进度账本 `.codex-plus/subscription-priority-exit.json`）：决定已参与账户的手动优先顺序，可不设退出条件（保持优先直到手动移除），也可组合设 `weeklyRemainingPercent`（周剩余 ≤ 0–100%）、`durationMinutes`（1–43200 分钟）或 `untilReset: "long"`（周重置）。任一条件满足只移除 `accountPriority` 及 `accountPriorityExit`，保留 `accountOrder`、reserve、会话绑定与正交的 `accountTemporary`（恢复自动分配）。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。完成日志写入 `subscription.priority_exit.completed`。
