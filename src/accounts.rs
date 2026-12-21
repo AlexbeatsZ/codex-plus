@@ -322,8 +322,9 @@ impl AccountVault {
         validate_credential_storage(&self.paths.codex_config())?;
         let _credential_guard = self.credential_lock(record_id)?;
         let _guard = self.lock_vault()?;
-        let target = self.load_unlocked(record_id)?;
         self.snapshot_live_unlocked()?;
+        // The selected seat may already be live with a newer login.
+        let target = self.load_unlocked(record_id)?;
         atomic_write(&self.paths.live_auth(), &target.raw)?;
         Ok(target.summary(true))
     }
@@ -956,6 +957,19 @@ mod tests {
         assert!(vault.import_auth(b"not-json").is_err());
         assert!(vault.import_auth(br#"{"auth_mode":"apikey"}"#).is_err());
         assert!(vault.list_accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn reselecting_live_seat_preserves_newer_login() {
+        let (_temp, vault) = fixture();
+        let old = vault
+            .import_auth(&auth("a", "old", "a@example.test"))
+            .unwrap();
+        let live = auth("a", "new", "a@example.test");
+        atomic_write(&vault.paths().live_auth(), &live).unwrap();
+        vault.switch_after_shutdown(&old.record_id).unwrap();
+        assert!(fs::read(vault.paths().live_auth()).unwrap() == live);
+        assert!(vault.load_unlocked(&old.record_id).unwrap().raw == live);
     }
 
     #[test]

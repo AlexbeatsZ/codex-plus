@@ -1323,7 +1323,10 @@ impl SubscriptionApi {
                 if let Ok(Err(error)) = &result
                     && matches!(
                         error.downcast_ref::<CredentialFailure>(),
-                        Some(CredentialFailure::Rejected(_))
+                        Some(
+                            CredentialFailure::Rejected(_)
+                                | CredentialFailure::RefreshUnavailable(_)
+                        )
                     )
                 {
                     self.credential_failed(id, error);

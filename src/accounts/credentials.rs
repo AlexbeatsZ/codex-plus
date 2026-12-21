@@ -13,6 +13,8 @@ pub(crate) enum CredentialFailure {
     Rejected(String),
     #[error("当前登录会话等待官方客户端更新凭据")]
     LiveExpired,
+    #[error("账户续期未成功（HTTP {0}），请稍后重试")]
+    RefreshUnavailable(u16),
 }
 
 // Deliberately no Debug/Serialize: credentials never cross the renderer bridge.
@@ -69,7 +71,7 @@ impl AccountVault {
         let id = record_id.to_string();
         // A separate lock serializes renewals without holding the CRUD vault lock
         // during network IO. Acquire blocking filesystem locks off the async worker.
-        let (auth, live, _refresh_guard) =
+        let (auth, live, refresh_guard) =
             tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 let vault = Self::new(paths);
                 let guard = vault.credential_lock(&id)?;
@@ -98,7 +100,7 @@ impl AccountVault {
         if live {
             return Err(CredentialFailure::LiveExpired.into());
         }
-        let mut raw: Value = serde_json::from_slice(&auth.raw)?;
+        let raw: Value = serde_json::from_slice(&auth.raw)?;
         let old_refresh = raw["tokens"]["refresh_token"]
             .as_str()
             .unwrap_or("")
@@ -108,9 +110,34 @@ impl AccountVault {
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .ok_or_else(|| CredentialFailure::Rejected(revision.clone()))?;
-        let response = client.post(refresh_endpoint).timeout(Duration::from_secs(20))
-            .json(&serde_json::json!({"grant_type":"refresh_token", "refresh_token":old_refresh, "client_id":client_id}))
-            .send().await.map_err(|_| anyhow::anyhow!("账户凭据续期网络请求失败"))?;
+        let request = client.post(refresh_endpoint).timeout(Duration::from_secs(20))
+            .json(&serde_json::json!({"grant_type":"refresh_token", "refresh_token":old_refresh, "client_id":client_id}));
+        // A usage deadline or disconnected caller must not drop an in-flight
+        // rotation after the issuer has consumed the old token. Only the bounded
+        // refresh and commit outlive the caller, never the original API request.
+        tokio::spawn(Self::finish_refresh(
+            request,
+            self.paths.clone(),
+            auth.record_id,
+            revision,
+            raw,
+            refresh_guard,
+        ))
+        .await?
+    }
+
+    async fn finish_refresh(
+        request: reqwest::RequestBuilder,
+        paths: AccountPaths,
+        record_id: String,
+        revision: String,
+        mut raw: Value,
+        refresh_guard: File,
+    ) -> anyhow::Result<AccountCredential> {
+        let response = request
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("账户凭据续期网络请求失败"))?;
         if !response.status().is_success() {
             let status = response.status();
             let value = response.json::<Value>().await.unwrap_or(Value::Null);
@@ -118,20 +145,20 @@ impl AccountVault {
                 .as_str()
                 .or_else(|| value.pointer("/error/code").and_then(Value::as_str))
                 .unwrap_or("");
-            if status == reqwest::StatusCode::UNAUTHORIZED
-                || matches!(
+            if matches!(status.as_u16(), 400 | 401 | 403)
+                && matches!(
                     code,
                     "invalid_grant"
-                        | "invalid_client"
                         | "invalid_refresh_token"
                         | "refresh_token_expired"
+                        | "refresh_token_revoked"
                         | "refresh_token_reused"
                         | "refresh_token_invalidated"
                 )
             {
                 return Err(CredentialFailure::Rejected(revision).into());
             }
-            anyhow::bail!("账户凭据续期失败（HTTP {}），请重新登录", status.as_u16());
+            return Err(CredentialFailure::RefreshUnavailable(status.as_u16()).into());
         }
         let renewed: Value = response
             .json()
@@ -151,8 +178,8 @@ impl AccountVault {
         if updated.record_id != record_id {
             anyhow::bail!("账户续期返回了不同席位，已拒绝替换凭据");
         }
-        let paths = self.paths.clone();
         tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let _refresh_guard = refresh_guard;
             let vault = Self::new(paths);
             let _guard = vault.lock_vault()?;
             if read_live_chatgpt(&vault.paths.live_auth())?
@@ -161,8 +188,7 @@ impl AccountVault {
                 anyhow::bail!("账户在续期期间成为当前登录账户，已停止写入");
             }
             let existing = vault.load_unlocked(&updated.record_id)?;
-            let previous: Value = serde_json::from_slice(&existing.raw)?;
-            if previous["tokens"]["refresh_token"].as_str() != Some(&old_refresh) {
+            if credential_revision(&existing) != revision {
                 anyhow::bail!("账户凭据已在其他进程更新，请重试");
             }
             vault.store_unlocked(&updated)?;
