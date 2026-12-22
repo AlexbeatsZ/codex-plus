@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 28;
+  const VERSION = 32;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -16,6 +16,7 @@
   const POPOVER_ALL_ATTR = "data-cp-usage-popover-all";
   const POPOVER_TAB_STORAGE_KEY = "codex-plus:usage-popover-tab";
   const POPOVER_USAGE_TTL_MS = 60_000;
+  const POPOVER_IDLE_POLLS = 3;
 
   if (window.__codexPlusAccounts?.version === VERSION) {
     window.__codexPlusAccounts.install();
@@ -49,6 +50,8 @@
     popoverError: "",
     popoverTab: "",
     popoverHoverId: "",
+    popoverPresenceTimer: null,
+    popoverPresenceBusy: null,
     generation: 0,
     loading: false,
     switching: "",
@@ -463,8 +466,14 @@
       .cp-pop-row { display:grid; grid-template-columns:minmax(0,1fr) 74px 78px; align-items:center; gap:8px; padding:6px 6px; border-radius:7px; cursor:default; transition:background-color .1s ease; }
       .cp-pop-row:hover { background:rgba(255,255,255,.06); }
       .cp-pop-name-cell { display:flex; align-items:center; gap:6px; min-width:0; }
+      .cp-pop-tasks { flex:none; color:#d97706; font-size:10px; white-space:nowrap; }
+      @media (prefers-color-scheme:dark) { .cp-pop-tasks { color:#fbbf24; } }
       .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
       .cp-pop-dot[data-active="true"] { background:#339cff; }
+      .cp-pop-dot[data-in-use="true"] { background:#f59e0b; }
+      .cp-pop-dot[data-active="true"][data-in-use="true"] { background:linear-gradient(135deg,#339cff 0 50%,#f59e0b 50% 100%); }
+      .cp-pop-legend { display:flex; align-items:center; gap:10px; padding:2px 8px 5px; font-size:10px; opacity:.58; }
+      .cp-pop-legend-item { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
       .cp-pop-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; line-height:17px; }
       .cp-pop-row[data-active="true"] .cp-pop-name { font-weight:600; }
       .cp-pop-metric { display:grid; gap:3px; }
@@ -783,8 +792,15 @@
   function closeUsagePopover() {
     if (!state.popover) return;
     state.popoverGeneration += 1;
+    if (state.popoverPresenceTimer != null) {
+      window.clearInterval(state.popoverPresenceTimer);
+      state.popoverPresenceTimer = null;
+    }
+    state.popoverPresenceBusy = null;
     state.popoverLoading = false;
     state.popoverHoverId = "";
+    // Keep the quota cache but never paint a previous opening's activity.
+    state.popoverAccounts = [];
     state.popover = null;
   }
 
@@ -828,11 +844,13 @@
       isolatePopoverEvents(allPanel);
       head.insertAdjacentElement("afterend", allPanel);
     }
-    state.popover = { root, container, trigger, manageItem, head, allPanel };
+    state.popover = { root, container, trigger, manageItem, head, allPanel, idlePolls: new Map() };
     state.popoverHoverId = "";
     state.popoverError = "";
-    renderUsagePopover();
     void loadPopoverAccounts({ force: false });
+    state.popoverPresenceTimer = window.setInterval(() => {
+      void refreshPopoverPresence();
+    }, 1500);
   }
 
   function scanMenus() {
@@ -1104,14 +1122,19 @@
     return parts.join(" · ");
   }
 
-  function renderUsagePopover() {
-    const popover = state.popover;
-    if (!popover?.root?.isConnected) return;
-    const tab = readSavedPopoverTab();
+  function renderPopoverHead(popover, tab, accounts, pending) {
+    const key = tab + "/" + accounts.length;
+    if (popover.headKey === key) {
+      const refresh = popover.head.querySelector("[data-cp-pop-refresh]");
+      if (refresh && refresh.disabled !== pending) {
+        refresh.disabled = pending;
+        refresh.dataset.spinning = String(pending);
+      }
+      return;
+    }
+    popover.headKey = key;
     popover.root.setAttribute("data-cp-usage-tab", tab);
     popover.container.setAttribute("data-cp-usage-tab", tab);
-    const accounts = state.popoverAccounts;
-    const pending = state.popoverLoading || accounts.some((a) => state.usage.get(String(a?.recordId || ""))?.status === "loading");
     const countSuffix = accounts.length ? ` · ${accounts.length}` : "";
     popover.head.innerHTML = `<div class="cp-pop-seg" role="tablist" aria-label="额度视图"><button type="button" class="cp-pop-seg-btn" role="tab" aria-selected="${tab === "current"}" data-cp-pop-tab="current" data-active="${tab === "current"}">当前</button><button type="button" class="cp-pop-seg-btn" role="tab" aria-selected="${tab === "all"}" data-cp-pop-tab="all" data-active="${tab === "all"}">全部${escapeHtml(countSuffix)}</button></div>${tab === "all" ? `<button type="button" class="cp-pop-icon-btn" data-cp-pop-refresh data-spinning="${pending}" ${pending ? "disabled" : ""} title="刷新全部账号额度" aria-label="刷新全部账号额度">${refreshIcon()}</button>` : ""}`;
     popover.head.querySelectorAll("[data-cp-pop-tab]").forEach((btn) => {
@@ -1133,6 +1156,27 @@
       event.stopPropagation();
       void loadPopoverAccounts({ force: true });
     });
+  }
+
+  function popoverRowTitle(account, entry, nowMs) {
+    const flags = account.active ? ["当前登录"] : [];
+    if (account.activeTasks) flags.push(`任务 ×${account.activeTasks}`);
+    return [...flags, popoverDetailText(account, entry, nowMs)].join(" · ");
+  }
+
+  function activitySummary() {
+    const tasks = state.popoverAccounts.filter(a => a.activeTasks > 0)
+      .map(a => accountDisplay(a).displayName + " ×" + a.activeTasks);
+    return tasks.length ? "任务中 · " + tasks.join("、") : "悬停账号查看真名与完整详情";
+  }
+
+  function renderUsagePopover() {
+    const popover = state.popover;
+    if (!popover?.root?.isConnected) return;
+    const tab = readSavedPopoverTab();
+    const accounts = state.popoverAccounts;
+    const pending = state.popoverLoading || accounts.some((a) => state.usage.get(String(a?.recordId || ""))?.status === "loading");
+    renderPopoverHead(popover, tab, accounts, pending);
     if (tab !== "all") return;
     const nowMs = Date.now();
     const shortVals = [];
@@ -1158,41 +1202,79 @@
       : state.popoverError
         ? state.popoverError
         : `平均 5h ${meanText(shortVals)} · 周 ${meanText(longVals)}`;
+    const pendingCount = accounts.filter((account) => state.usage.get(String(account?.recordId || ""))?.status === "loading").length;
     const summaryRight = accounts.length
-      ? (readyCount ? `${available}/${accounts.length} 可用` : (pending ? "读取中…" : `${accounts.length} 个账户`))
+      ? (readyCount ? `${available}/${accounts.length} 可用${pendingCount ? ` · ${pendingCount} 个读取中` : ""}` : (pending ? `读取中 ${pendingCount || accounts.length}/${accounts.length}` : `${accounts.length} 个账户`))
       : "";
-    const renderMetric = (win, loading, errored) => {
+    const renderMetric = (win, loading, errored, metric) => {
       const rem = win?.remaining;
       const tone = quotaTone(rem);
-      const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "…" : errored ? "—" : "—");
+      const label = rem != null ? `${rem.toFixed(0)}%` : (loading ? "读取中" : errored ? "失败" : "—");
       const width = rem != null ? rem : 0;
       const reset = win?.resetAt ? core.formatUtc8Reset(win.resetAt, nowMs, { compact: true }) : "—";
+      if (metric) {
+        const pct = metric.querySelector(".cp-pop-pct");
+        const time = metric.querySelector(".cp-pop-reset");
+        const bar = metric.querySelector(".cp-pop-bar-fill");
+        if (pct.textContent !== label) pct.textContent = label;
+        if (time.textContent !== reset) time.textContent = reset;
+        if (pct.dataset.tone !== tone) pct.dataset.tone = bar.dataset.tone = tone;
+        if (bar.style.width !== width + "%") bar.style.width = width + "%";
+        return "";
+      }
       return `<div class="cp-pop-metric"><div class="cp-pop-pct" data-tone="${tone}">${escapeHtml(label)}</div><div class="cp-pop-reset">${escapeHtml(reset)}</div><div class="cp-pop-bar"><span class="cp-pop-bar-fill" data-tone="${tone}" style="width:${width}%"></span></div></div>`;
     };
+    // Preserve the scrolling element, focus and hover while quota replies arrive.
+    const layout = JSON.stringify([!!popover.manageItem, accounts.map(a => [a.recordId, a.active, accountDisplay(a).displayName])]);
+    const reuse = accounts.length > 0 && popover.layout === layout;
     const rowsMarkup = accounts.length
       ? accounts.map((account) => {
         const id = String(account?.recordId || "");
         const active = account?.active === true;
+        const inUse = account.activeTasks > 0;
         const { displayName } = accountDisplay(account);
         const entry = state.usage.get(id);
         const loading = !entry || (entry.status === "loading" && !entry.usage);
         const errored = entry?.status === "error" && !entry?.usage;
         const pair = entry?.usage ? accountWindowPair(entry.usage) : { short: null, long: null };
-        const tip = popoverDetailText(account, entry, nowMs);
-        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" title="${escapeHtml(tip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
+        const rowTip = popoverRowTitle(account, entry, nowMs);
+        const row = reuse && popover.rows.get(id);
+        if (row) {
+          if (row.title !== rowTip) row.title = rowTip;
+          setPopoverMarker(row, account.activeTasks);
+          const metrics = row.querySelectorAll(".cp-pop-metric");
+          renderMetric(pair.short, loading, errored, metrics[0]);
+          renderMetric(pair.long, loading, errored, metrics[1]);
+          return "";
+        }
+        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" data-in-use="${inUse}" title="${escapeHtml(rowTip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}" data-in-use="${inUse}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
       }).join("")
       : `<div class="cp-pop-empty">${escapeHtml(state.popoverLoading ? "正在读取本地账户…" : (state.popoverError || "暂无已保存账户"))}</div>`;
     const hovered = state.popoverHoverId
       ? accounts.find((a) => String(a?.recordId || "") === state.popoverHoverId)
       : null;
-    const defaultDetail = accounts.length ? "悬停账号查看真名与完整详情" : "";
+    const defaultDetail = accounts.length ? activitySummary() : "";
     const detailText = hovered ? popoverDetailText(hovered, state.usage.get(String(hovered.recordId || "")), nowMs) : defaultDetail;
+    if (reuse) {
+      const [left, right] = popover.allPanel.querySelectorAll(".cp-pop-summary span");
+      const detail = popover.allPanel.querySelector("[data-cp-pop-detail]");
+      if (left.textContent !== summaryLeft) left.textContent = summaryLeft;
+      if (right.textContent !== summaryRight) right.textContent = summaryRight;
+      if (detail && detail.textContent !== detailText) detail.textContent = detailText;
+      return;
+    }
+    popover.layout = layout;
+    popover.rows = new Map();
     const manageBtn = popover.manageItem
       ? '<button type="button" class="cp-pop-footer-btn" data-secondary="true" data-cp-pop-manage-usage>管理用量</button>'
       : "";
-    popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
+    const legend = accounts.length ? '<div class="cp-pop-legend"><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-active="true"></span>当前登录</span><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-in-use="true"></span>任务进行中</span></div>' : "";
+    popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}${legend}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
     const detailEl = popover.allPanel.querySelector("[data-cp-pop-detail]");
     popover.allPanel.querySelectorAll("[data-cp-pop-row]").forEach((row) => {
+      popover.rows.set(row.dataset.cpPopRow, row);
+      const account = accounts.find(a => a.recordId === row.dataset.cpPopRow);
+      if (account?.activeTasks) setPopoverTasks(row, account.activeTasks);
       row.addEventListener("mouseenter", () => {
         const id = row.dataset.cpPopRow;
         state.popoverHoverId = id;
@@ -1202,7 +1284,7 @@
     });
     popover.allPanel.querySelector(".cp-pop-list")?.addEventListener("mouseleave", () => {
       state.popoverHoverId = "";
-      if (detailEl) detailEl.textContent = defaultDetail;
+      if (detailEl) detailEl.textContent = activitySummary();
     });
     popover.allPanel.querySelector("[data-cp-pop-open-accounts]")?.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1222,6 +1304,111 @@
     return generation === state.popoverGeneration && !!state.popover?.root?.isConnected;
   }
 
+  function setPopoverTasks(row, count) {
+    let badge = row.querySelector(".cp-pop-tasks");
+    if (!count) { badge?.remove(); return; }
+    if (!badge) {
+      badge = document.createElement("span");
+      badge.className = "cp-pop-tasks";
+      badge.title = "包含正在请求的任务和执行工具中的池对话，任务数不代表实时扣量";
+      row.querySelector(".cp-pop-name-cell").appendChild(badge);
+    }
+    const text = "任务 ×" + count;
+    if (badge.textContent !== text) badge.textContent = text;
+  }
+
+  function setPopoverMarker(row, tasks) {
+    const inUse = tasks > 0;
+    const dot = row.querySelector(".cp-pop-dot");
+    if (row.dataset.inUse !== String(inUse)) {
+      row.dataset.inUse = String(inUse);
+      dot.dataset.inUse = String(inUse);
+    }
+    setPopoverTasks(row, tasks);
+  }
+
+  // Tool calls often leave short gaps between streams. Require several
+  // successful idle observations, scoped to this popover and this account.
+  function stablePopoverActivity(id, count, previous) {
+    const idle = state.popover.idlePolls;
+    if (!count && previous) {
+      const misses = (idle.get(id) || 0) + 1;
+      if (misses < POPOVER_IDLE_POLLS) {
+        idle.set(id, misses);
+        return previous;
+      }
+    }
+    idle.delete(id);
+    return count;
+  }
+
+  function taskCount(value, busy) {
+    return Number.isSafeInteger(value) && value > 0 ? value : busy ? 1 : 0;
+  }
+
+  // Only while the popover is open. Never load turns, messages or attachments.
+  // Keep this independent of the fast broker poll, including on slow clients.
+  async function refreshPopoverTasks(popover) {
+    const client = window.__codexPlusModelRouting?.requestClient?.("local");
+    if (!client?.sendRequest || popover.taskPending || Date.now() < popover.nextTaskRead) return;
+    popover.taskPending = true;
+    popover.nextTaskRead = Date.now() + 6000;
+    try {
+      const list = await client.sendRequest("thread/list", {
+        limit: 50, sortKey: "updated_at", archived: false, modelProviders: [], useStateDbOnly: true,
+      }, { priority: "background", timeoutMs: 4000 });
+      if (state.popover !== popover || !Array.isArray(list?.data)) return;
+      popover.activeThreads = list.data.filter(t => t?.status?.type === "active"
+        && typeof t.id === "string" && t.model?.startsWith?.("cp-pool-")).map(t => t.id);
+      popover.tasksUntil = Date.now() + 12000;
+      void refreshPopoverPresence();
+    } catch {
+      // Older clients can still show in-flight tasks.
+    } finally {
+      popover.taskPending = false;
+    }
+  }
+
+  async function refreshPopoverPresence() {
+    const generation = state.popoverGeneration;
+    if (!popoverIsCurrent(generation) || state.popoverPresenceBusy != null || state.popoverLoading) return;
+    state.popoverPresenceBusy = generation;
+    try {
+      // The full account list also snapshots credentials. Poll only in-memory activity.
+      const popover = state.popover;
+      void refreshPopoverTasks(popover);
+      const activeThreads = Date.now() < popover.tasksUntil ? popover.activeThreads : [];
+      const result = await invoke("/accounts/activity", { activeThreads });
+      if (!popoverIsCurrent(generation) || !Array.isArray(result?.recordIds)) return;
+      const busy = new Set(result.recordIds);
+      const hasTasks = busy.size || result.official || Object.values(result.activeTasks || {}).some(n => n > 0);
+      let changed = false;
+      for (const account of state.popoverAccounts) {
+        const id = account.recordId;
+        const pool = taskCount(result.activeTasks?.[id], busy.has(id));
+        const direct = account.active ? taskCount(result.officialTasks, result.official === true) : 0;
+        // Never retain the previous account when a task moves to another row.
+        const count = stablePopoverActivity(id, pool + direct, hasTasks ? 0 : account.activeTasks);
+        if (account.activeTasks === count) continue;
+        changed = true;
+        account.activeTasks = count;
+        const row = state.popover.rows?.get(id);
+        if (row) {
+          setPopoverMarker(row, count);
+          row.title = popoverRowTitle(account, state.usage.get(id), Date.now());
+        }
+      }
+      if (changed && !state.popoverHoverId) {
+        const detail = state.popover.allPanel.querySelector("[data-cp-pop-detail]");
+        if (detail) detail.textContent = activitySummary();
+      }
+    } catch {
+      // Presence is an optional visual hint. Keep the last known marker on transient bridge errors.
+    } finally {
+      if (state.popoverPresenceBusy === generation) state.popoverPresenceBusy = null;
+    }
+  }
+
   async function loadPopoverAccounts({ force = false } = {}) {
     if (!state.popover?.root?.isConnected) return;
     const generation = ++state.popoverGeneration;
@@ -1231,7 +1418,10 @@
     try {
       const result = await invoke("/accounts/list", {});
       if (!popoverIsCurrent(generation)) return;
-      state.popoverAccounts = Array.isArray(result?.accounts) ? result.accounts : [];
+      const previous = new Map(force ? state.popoverAccounts.map(a => [a.recordId, a]) : []);
+      state.popoverAccounts = (Array.isArray(result?.accounts) ? result.accounts : []).map(a => ({
+        ...a, activeTasks: taskCount(a.activeTasks, a.quotaInUse) || previous.get(a.recordId)?.activeTasks || 0,
+      }));
       const validIds = new Set(state.popoverAccounts.map((a) => String(a?.recordId || "")));
       for (const id of state.usage.keys()) {
         if (!validIds.has(id) && !state.accounts.some((a) => String(a?.recordId || "") === id)) {
@@ -1248,6 +1438,7 @@
       }
     }
     if (!popoverIsCurrent(generation)) return;
+    void refreshPopoverTasks(state.popover);
     const now = Date.now();
     const queue = state.popoverAccounts
       .map((a) => String(a?.recordId || ""))
@@ -1257,10 +1448,12 @@
         if (force) return true;
         if (!entry || entry.status === "error") return true;
         if (entry.status === "ok" && entry.updatedAt && now - entry.updatedAt < POPOVER_USAGE_TTL_MS) return false;
-        return entry.status !== "loading";
+        // A previous popover may have closed before its queue drained. Its
+        // generation can no longer publish results, so requeue those rows.
+        return entry.status !== "loading" || entry.popoverOwner != null;
       });
     for (const id of queue) {
-      state.usage.set(id, { ...state.usage.get(id), status: "loading" });
+      state.usage.set(id, { ...state.usage.get(id), status: "loading", popoverOwner: generation });
     }
     if (queue.length) renderUsagePopover();
     async function worker() {
@@ -1281,7 +1474,7 @@
         if (state.modal && state.view === "accounts") syncUsageSlot(recordId);
       }
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 
@@ -1401,7 +1594,7 @@
   function normalizePoolConfig(config, accounts = []) {
     const validIds = new Set((accounts || []).map((account) => String(account.recordId)));
     const filterMap = (map) => Object.fromEntries(Object.entries(map || {}).filter(([id]) => validIds.has(id)));
-    const rawOrder = Array.isArray(config?.accountOrder) ? config.accountOrder.map(String).filter((id) => validIds.has(id)) : [];
+    const rawOrder = Array.isArray(config?.accountOrder) ? [...new Set(config.accountOrder.map(String).filter((id) => validIds.has(id)))] : [];
     const rawPriority = Array.isArray(config?.accountPriority) ? config.accountPriority.map(String).filter((id) => rawOrder.includes(id)) : [];
     const slots = [];
     const seenAccounts = new Set();
@@ -2087,7 +2280,7 @@
     async function worker() {
       while (queue.length && viewIsCurrent(generation)) await loadUsage(queue.shift(), generation);
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 
@@ -2967,7 +3160,7 @@
     async function worker() {
       while (queue.length && viewIsCurrent(generation)) await loadUsage(queue.shift(), generation);
     }
-    const workers = Math.min(3, queue.length);
+    const workers = Math.min(5, queue.length);
     for (let index = 0; index < workers; index += 1) void worker();
   }
 

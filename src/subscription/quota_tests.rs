@@ -1253,6 +1253,88 @@ async fn review_repeated_exit_must_keep_account_in_automatic_pool() {
 }
 
 #[tokio::test]
+async fn short_reserve_serializes_before_the_near_band_and_rechecks_after_drop() {
+    let mut f = fixture().await;
+    f.config.account_order.truncate(1);
+    f.config.account_reserves.insert(
+        f.ids[0].clone(),
+        AccountReserve {
+            short_term_percent: Some(10),
+            long_term_percent: None,
+        },
+    );
+    f.config.save(&f.router.paths).unwrap();
+    // Several conversations see 20% remaining. After one debit only 10% remains.
+    f.router.quota.record(&f.ids[0], Some(usage(80., 0.)));
+    mount_usage(&f, 200, serde_json::to_value(usage(90., 0.)).unwrap()).await;
+    mount_response(&f, "a", success()).await;
+    let first = f
+        .router
+        .responses(
+            HeaderMap::new(),
+            json!({"model":route_id("gpt-test"),"stream":true,"input":[]}),
+            false,
+        )
+        .await;
+    assert_eq!(first.status(), StatusCode::OK);
+    let (second, third) = tokio::join!(send(&f), send(&f));
+    for result in [second, third] {
+        assert!(
+            result.2.contains("subscription_reserve_busy"),
+            "{}",
+            result.2
+        );
+    }
+    assert!(!f.router.pool_has_available_account().await);
+    drop(first);
+    assert!(!f.router.pool_has_available_account().await);
+    assert!(send(&f).await.2.contains("subscription_reserve_reached"));
+    let calls = f.server.received_requests().await.unwrap();
+    assert_eq!(calls.iter().filter(|r| r.method == "GET").count(), 1);
+    assert_eq!(calls.iter().filter(|r| r.method == "POST").count(), 1);
+}
+
+#[test]
+fn delayed_usage_cannot_settle_a_protected_debit_or_erase_the_final_event() {
+    let tracker = QuotaTracker::default();
+    let reserve = review_short_50();
+    let before = usage(20., 0.);
+    let started = Instant::now() - Duration::from_secs(1);
+    tracker.record("a", Some(before.clone()));
+    tracker.finish_debit("a");
+    tracker.observe("a", Some(before.clone()), Some(started));
+    assert!(tracker.cached("a", &reserve).is_none());
+    assert!(tracker.admission("a", &reserve).is_err());
+    let mut last = before.clone();
+    last.rate_limit
+        .as_mut()
+        .unwrap()
+        .primary_window
+        .as_mut()
+        .unwrap()
+        .used_percent = Some(52.);
+    tracker.observe_event("a", Some(last));
+    assert!(tracker.cached("a", &reserve).is_none());
+    tracker.observe("a", Some(before.clone()), Some(Instant::now()));
+    assert!(matches!(
+        tracker.cached("a", &reserve),
+        Some(ReserveStatus::Reserved(_))
+    ));
+    tracker.finish_debit("a");
+    let mut reset = before;
+    reset
+        .rate_limit
+        .as_mut()
+        .unwrap()
+        .primary_window
+        .as_mut()
+        .unwrap()
+        .reset_at = Some(unix_now() as i64 + 18000);
+    tracker.observe("a", Some(reset), Some(Instant::now()));
+    assert_eq!(tracker.cached("a", &reserve), Some(ReserveStatus::Ready));
+}
+
+#[tokio::test]
 async fn near_reserve_blocks_parallel_debits_and_refreshes_after_stream_drop() {
     let mut f = fixture().await;
     f.config

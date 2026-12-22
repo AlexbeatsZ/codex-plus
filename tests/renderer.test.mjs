@@ -311,7 +311,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 32);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 33);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -751,13 +751,20 @@ test("renames an account inline with pencil button, preserves email, and Escape 
 test("enhances bottom-left native usage popover with segmented all-account quotas and remembers selected tab", async () => {
   const calls = [];
   let manageUsageClicks = 0;
+  let pollActivity;
+  let reopenIdle = false;
+  let activity = { status: "ok", recordIds: [], official: true };
+  const interrupted = deferred();
+  let interruptNext = false;
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
+    if (path === "/accounts/activity") return activity;
+    if (path === "/accounts/usage" && interruptNext) return interrupted.promise;
     if (path === "/accounts/list") return {
       status: "ok",
       accounts: [
-        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true },
-        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false },
+        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true, quotaInUse: false },
+        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false, quotaInUse: !reopenIdle },
       ],
     };
     if (path === "/accounts/usage") return {
@@ -795,6 +802,11 @@ test("enhances bottom-left native usage popover with segmented all-account quota
     return menu;
   }
 
+  const originalInterval = dom.window.setInterval.bind(dom.window);
+  dom.window.setInterval = (fn, ms) => {
+    if (ms === 1500) pollActivity = fn;
+    return originalInterval(fn, ms);
+  };
   const menu = mountNativePopover();
   await flush(10);
 
@@ -812,8 +824,71 @@ test("enhances bottom-left native usage popover with segmented all-account quota
 
   // Hovering a row updates the detail strip with full alias (realName) and reset times.
   const rowTwo = menu.querySelector('[data-cp-pop-row="two"]');
+  assert.equal(rowTwo.dataset.inUse, "true");
+  assert.equal(rowTwo.querySelector(".cp-pop-dot").dataset.inUse, "true");
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /当前登录/);
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /任务进行中/);
+  assert.doesNotMatch(menu.textContent, /近 30 秒/);
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 研究池 ×1/);
   rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
   assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+
+  const list = menu.querySelector(".cp-pop-list");
+  const refresh = menu.querySelector("[data-cp-pop-refresh]");
+  list.scrollTop = 61;
+  const originalDot = rowTwo.querySelector(".cp-pop-dot");
+  // An official request and a different pool task between requests.
+  activity = { recordIds: [], official: true, officialTasks: 1, activeTasks: { two: 1 } };
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.inUse, "true");
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"] .cp-pop-tasks').textContent, "任务 ×1");
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "true");
+  assert.ok(rowTwo === menu.querySelector('[data-cp-pop-row="two"]'));
+  assert.ok(originalDot === rowTwo.querySelector(".cp-pop-dot"));
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  // A short gap between two tool calls must not blink the marker.
+  activity = { recordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  activity = { recordIds: [], official: false };
+  for (let i = 0; i < 2; i++) {
+    pollActivity();
+    await flush();
+    assert.equal(originalDot.dataset.inUse, "true");
+    assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  }
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "false");
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks"), null);
+  // Ignore the obsolete recent field during a rolling update.
+  activity = { recordIds: [], recentRecordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector("[data-recent]"), null);
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.doesNotMatch(rowTwo.title, /近 30 秒/);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+  list.dispatchEvent(new dom.window.MouseEvent("mouseleave"));
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 工作主号 ×1/);
+  assert.doesNotMatch(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  assert.equal(list.scrollTop, 61);
+  assert.ok(refresh === menu.querySelector("[data-cp-pop-refresh]"));
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.active, "true");
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 2);
+  assert.equal(calls.filter(call => call.path === "/accounts/list").length, 1);
+  interruptNext = true;
+  menu.querySelector("[data-cp-pop-refresh]").click();
+  await flush();
+  assert.ok(menu.querySelector("[data-cp-pop-refresh]").disabled);
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
 
   // Clicking "管理用量" delegates to the native menuitem.
   menu.querySelector("[data-cp-pop-manage-usage]").click();
@@ -825,6 +900,8 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   menu.remove();
   await flush();
 
+  interruptNext = false;
+  reopenIdle = true;
   const menu2 = mountNativePopover();
   await flush(6);
   assert.equal(menu2.getAttribute("data-cp-usage-tab"), "current");
@@ -832,6 +909,55 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   // Switching back to "all" and clicking "管理账户" opens the account management modal.
   menu2.querySelector('[data-cp-pop-tab="all"]').click();
   await flush();
+  interrupted.resolve({ status: "ok", usage: {} });
+  await flush();
+  assert.equal(menu2.querySelector("[data-cp-pop-refresh]").disabled, false);
+  assert.match(menu2.querySelector('[data-cp-pop-row="one"]').textContent, /63%/);
+  assert.equal(menu2.querySelector(".cp-pop-tasks"), null);
+  activity = { recordIds: ["two"], official: false };
+  pollActivity();
+  await flush();
+  const liveDot = menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-dot');
+  assert.equal(liveDot.dataset.inUse, "true");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks').textContent, "任务 ×1");
+  // Long tool work outlasts the SSE.
+  let taskReads = 0;
+  dom.window.__codexPlusModelRouting = { requestClient: () => ({
+    async sendRequest(method, params) {
+      assert.equal(method, "thread/list");
+      assert.equal(params.useStateDbOnly, true);
+      taskReads++;
+      return { data: [
+        { id: "a", model: "cp-pool-a", status: { type: "active" } },
+        { id: "b", model: "cp-pool-b", status: { type: "active" } },
+        { id: "idle", model: "cp-pool-c", status: { type: "idle" } },
+        { id: "official", model: "gpt-test", status: { type: "active" } },
+      ] };
+    },
+  }) };
+  activity = { recordIds: [], activeTasks: { two: 2 } };
+  for (let n = 0; n < 4; n++) {
+    pollActivity();
+    await flush();
+  }
+  assert.equal(taskReads, 1);
+  assert.deepEqual(Array.from(calls.filter(c => c.path === "/accounts/activity").at(-1).payload.activeThreads), ["a", "b"]);
+  assert.equal(liveDot.dataset.inUse, "true");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks').textContent, "任务 ×2");
+  assert.match(menu2.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 研究池 ×2/);
+  activity = { recordIds: ["one"], activeTasks: { one: 1 } };
+  pollActivity();
+  await flush();
+  assert.equal(liveDot.dataset.inUse, "false");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks'), null);
+  assert.equal(menu2.querySelector('[data-cp-pop-row="one"] .cp-pop-tasks').textContent, "任务 ×1");
+  activity = { recordIds: [], activeTasks: {} };
+  for (let n = 0; n < 3; n++) {
+    pollActivity();
+    await flush();
+  }
+  assert.equal(menu2.querySelector(".cp-pop-tasks"), null);
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 6);
   menu2.querySelector("[data-cp-pop-open-accounts]").click();
   await flush(6);
   assert.ok(dom.window.document.getElementById("codex-plus-account-modal"));
@@ -993,8 +1119,8 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
           enabled: true,
           autoActivate: false,
           forcePriority: false,
-          accountOrder: ["a", "b"],
-          accountPriority: ["a"],
+          accountOrder: ["a", "b", "b", "deleted"],
+          accountPriority: ["a", "a", "deleted"],
           poolSlots: [],
           accountPriorityExit: {},
           accountTemporary: {},
@@ -1829,6 +1955,43 @@ test("native heartbeat skips discovery without a legacy manager and preserves pr
     entries.set("late", { value: { requestClient: client, clearPrewarmedThreads() {}, forkConversationFromLatest() {} } });
     assert.equal(await routing.install(), true);
     assert.equal(routing.health().managerReady, true);
+  } finally { dom.window.close(); }
+});
+
+test("failed model probes rediscover a replaced local client without trusting cached routes", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  try {
+    const w = dom.window;
+    const model = { routeId: "cp-pool-test", nativeProviderId: "openai" };
+    w.codexPlusInvoke = async () => ({ models: [model] });
+    let reads = 0;
+    const client = (ok) => ({
+      hostId: "local", requestPromises: new w.Map(),
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+      async enqueueRequest(method) {
+        assert.equal(method, "model/list");
+        if (!ok) throw Error("Timeout");
+        return { data: [{ model: model.routeId }] };
+      },
+    });
+    let active = client(false);
+    const entries = new w.Map([["client", { value: { latest() { reads++; return active; } } }]]);
+    const familyBindings = new w.Map([[{}, entries]]);
+    w.document.getElementById("root").__reactContainer$test = { memoizedProps: { value: { familyBindings } } };
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(routing.health().ready, false);
+    assert.equal(routing.pendingModels().length, 1);
+    active = client(true);
+    await routing.loadCatalog(true);
+    assert.equal(routing.pendingModels().length, 1);
+    assert.equal(await routing.install(), true);
+    assert.equal(routing.requestClient(), active);
+    assert.equal(routing.pendingModels().length, 0);
+    await routing.install();
+    assert.equal(reads, 2);
   } finally { dom.window.close(); }
 });
 

@@ -210,7 +210,12 @@ impl SubscriptionApi {
                 record_id == id && state.retry_at > unix_now() && state.reason == CoolReason::Quota
             })
         };
-        let usage = match self.quota.latest_unexpired_usage(id) {
+        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
+        let cached = match reserve {
+            Some(r) => self.quota.cached_entry(id, Some(r), None, None).flatten(),
+            None => self.quota.latest_unexpired_usage(id),
+        };
+        let usage = match cached {
             Some(u) if !quota_cooling => Some(u),
             _ => self.fetch_usage(id).await.ok(),
         };
@@ -220,7 +225,6 @@ impl SubscriptionApi {
         if !crate::automation::is_usage_available(&usage, now) {
             return false;
         }
-        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
         let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
         if let Some(temp) = temporary
             && self.check_temporary_time_only(id, temp).is_some()
@@ -234,11 +238,11 @@ impl SubscriptionApi {
                 return false;
             }
         }
-        if let Some(reserve) = reserve
-            && quota::near_reserve(&usage, reserve)
-            && self.is_foreground_busy(id)
-        {
-            return false;
+        if let Some(reserve) = reserve {
+            return self
+                .quota
+                .admission(id, reserve)
+                .is_ok_and(|exclusive| !exclusive || !self.is_foreground_busy(id));
         }
         true
     }
@@ -925,7 +929,7 @@ impl SubscriptionApi {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "subscription_reserve_busy",
-                "账户接近保留额度且仍有请求进行中，请稍后重试",
+                "设置了保留额度的账户仍有请求进行中，请等待本次用量核对后重试",
             );
         }
         if unknown > 0 {

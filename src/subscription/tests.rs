@@ -1322,6 +1322,80 @@ async fn discovery_renews_once_after_401_and_preserves_model_settings() {
 }
 
 #[tokio::test]
+async fn cancelling_usage_cannot_discard_a_rotated_credential() {
+    let f = fixture().await;
+    let vault = AccountVault::new(f.router.paths.clone());
+    vault.import_auth(&auth("a", true)).unwrap();
+    let token = jwt(json!({"sub":"a","exp":unix_now()+3600,"client_id":"native-client"}));
+    let received = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notified = received.clone();
+    let response = ResponseTemplate::new(200)
+        .set_delay(Duration::from_millis(250))
+        .set_body_json(json!({"access_token":token,"refresh_token":"rotated-a"}));
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            notified.notify_one();
+            response.clone()
+        })
+        .expect(1)
+        .mount(&f.server)
+        .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    {
+        let fetch = vault.fetch_usage_with_client(&f.ids[0], &client, &f.router.refresh_url);
+        tokio::select! {
+            _ = received.notified() => {}
+            _ = fetch => panic!("usage finished before cancellation"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no refresh"),
+        }
+    }
+    // A second lookup must wait for the original commit, never rotate twice.
+    let result = vault
+        .credential(&f.ids[0], &client, &f.router.refresh_url, None)
+        .await
+        .unwrap();
+    assert!(result.access_token == token);
+    assert_eq!(upstream_requests(&f).await.len(), 1);
+}
+
+#[tokio::test]
+async fn refresh_distinguishes_transient_failures_from_revocation() {
+    for (status, code, terminal) in [
+        (401, "temporarily_unavailable", false),
+        (503, "invalid_grant", false),
+        (400, "refresh_token_revoked", true),
+        (401, "refresh_token_reused", true),
+    ] {
+        let f = fixture().await;
+        let vault = AccountVault::new(f.router.paths.clone());
+        vault.import_auth(&auth("a", true)).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "error":{"code":code,"message":"private-response"}
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = vault
+            .credential(&f.ids[0], &client, &f.router.refresh_url, None)
+            .await
+            .err()
+            .expect("refresh must fail");
+        assert!(!error.to_string().contains("private-response"));
+        f.router.credential_failed(&f.ids[0], &error);
+        assert_eq!(
+            f.router.is_rejected_current(&f.ids[0]),
+            terminal,
+            "{status} {code}"
+        );
+        assert_eq!(f.router.cooling(&f.ids[0], "*"), !terminal);
+    }
+}
+
+#[tokio::test]
 async fn rejected_old_generation_cannot_block_a_concurrent_new_import() {
     let f = fixture().await;
     let vault = AccountVault::new(f.router.paths.clone());
