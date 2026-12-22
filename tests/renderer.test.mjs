@@ -114,6 +114,7 @@ test("model test menu opens a selectable API model fingerprint panel", async () 
     dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
     await flush(6);
     assert.equal(dom.window.document.querySelector("#codex-plus-model-test-modal h2").textContent, "模型测试");
+    dom.window.document.querySelector("[data-test-select-sources]").click();
     const models = dom.window.document.querySelectorAll("[data-test-model]");
     assert.equal(models.length, 2);
     assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /cp-model-test-model input\[type="checkbox"\].*appearance:auto!important/);
@@ -151,6 +152,7 @@ test("model test panel can select a saved account and its subscription model", a
     assert.deepEqual([...panel.querySelectorAll(".cp-model-test-source .cp-model-test-model-name")].map(n => n.textContent),
       ["主号 (Alex)", "Sam", "备用", "未命名账户"]);
     assert.doesNotMatch(panel.innerHTML, /@example/);
+    panel.querySelector("[data-test-select-sources]").click();
     const row = panel.querySelector("[data-test-model]").parentElement;
     assert.equal(row.querySelector(".cp-model-test-model-name").textContent, "GPT-6.3 Astra");
     assert.equal(row.querySelector(".cp-model-test-model-id").textContent, "gpt-6.3-astra");
@@ -162,6 +164,30 @@ test("model test panel can select a saved account and its subscription model", a
     assert.equal(run.payload.targets[0].recordId, "a".repeat(64));
     assert.equal(run.payload.targets[0].modelId, "gpt-6.3-astra");
     assert.equal(run.payload.targets[0].label, "主号 (Alex) · GPT-6.3 Astra");
+  } finally { dom.window.close(); }
+});
+
+test("model test panel leaves all accounts unselected until the user chooses them", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [{ recordId: "a".repeat(64), name: "Alex" }] };
+    if (path === "/model-test/run") return { status: "ok", results: [] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    const doc = dom.window.document;
+    assert.equal(doc.querySelectorAll("[data-test-source]:checked").length, 0);
+    assert.equal(doc.querySelector("[data-test-run]").disabled, true);
+    assert.equal(doc.querySelector("[data-test-status]").textContent, "");
+    doc.querySelector("[data-test-run]").click();
+    await flush();
+    assert.equal(calls.some((call) => call.path === "/model-test/run"), false);
   } finally { dom.window.close(); }
 });
 

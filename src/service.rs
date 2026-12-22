@@ -1,3 +1,4 @@
+use std::io::Read as _;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -723,6 +724,7 @@ fn target_result(
         .map(|probe| probe["sequenceHash"].as_str().unwrap_or_default())
         .collect::<Vec<_>>();
     let stable = hashes.len() >= 2 && hashes.windows(2).all(|pair| pair[0] == pair[1]);
+    let mut dubias_samples = Vec::new();
     let fingerprints = probes
         .iter_mut()
         .filter_map(|probe| {
@@ -732,12 +734,16 @@ fn target_result(
                 .filter_map(Value::as_u64)
                 .map(|value| value as u16)
                 .collect::<Vec<_>>();
+            if samples.len() >= 80 {
+                dubias_samples.push(samples.clone());
+            }
             let result = classify_model_fingerprint(&samples);
             probe.as_object_mut()?.remove("sampleNumbers");
             result
         })
         .collect::<Vec<_>>();
     let fingerprint = summarize_fingerprints(&fingerprints);
+    let dubias_fingerprint = summarize_dubias_fingerprint(&dubias_samples, &model_id);
     json!({
         "status":if ok == probes.len() { "ok" } else { "partial" },
         "key":key,
@@ -747,7 +753,232 @@ fn target_result(
         "successfulProbes":ok,
         "fingerprintStable":stable,
         "fingerprint":fingerprint,
+        "dubiasFingerprint":dubias_fingerprint,
         "probes":probes
+    })
+}
+
+fn dubias_bank() -> &'static Value {
+    static BANK: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    BANK.get_or_init(|| {
+        let mut decoder = flate2::read::GzDecoder::new(include_bytes!("data/dubias_unified_bank.json.gz").as_slice());
+        let mut bytes = Vec::new();
+        decoder
+            .read_to_end(&mut bytes)
+            .expect("bundled Dubias bank is readable");
+        serde_json::from_slice(&bytes).expect("bundled Dubias bank is valid JSON")
+    })
+}
+
+fn mean(values: &[f64]) -> f64 {
+    values.iter().sum::<f64>() / values.len().max(1) as f64
+}
+
+fn standardize(values: &[f64]) -> Vec<f64> {
+    let center = mean(values);
+    let variance = mean(&values.iter().map(|value| (value - center).powi(2)).collect::<Vec<_>>());
+    let scale = variance.sqrt().max(1e-12);
+    values.iter().map(|value| (value - center) / scale).collect()
+}
+
+fn dot(left: &[f64], right: &[f64]) -> f64 {
+    left.iter().zip(right).map(|(a, b)| a * b).sum()
+}
+
+fn normalize(values: &[f64]) -> Vec<f64> {
+    let scale = dot(values, values).sqrt().max(1e-12);
+    values.iter().map(|value| value / scale).collect()
+}
+
+fn subtract_basis(values: &[f64], basis: &[Vec<f64>]) -> Vec<f64> {
+    let coefficients = basis.iter().map(|row| dot(values, row)).collect::<Vec<_>>();
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                - basis
+                    .iter()
+                    .enumerate()
+                    .map(|(row, vector)| coefficients[row] * vector[index])
+                    .sum::<f64>()
+        })
+        .collect()
+}
+
+fn json_vector(value: &Value) -> Option<Vec<f64>> {
+    value
+        .as_array()?
+        .iter()
+        .map(Value::as_f64)
+        .collect::<Option<Vec<_>>>()
+}
+
+fn json_matrix(value: &Value) -> Option<Vec<Vec<f64>>> {
+    value
+        .as_array()?
+        .iter()
+        .map(json_vector)
+        .collect::<Option<Vec<_>>>()
+}
+
+fn json_tensor(value: &Value) -> Option<Vec<Vec<Vec<f64>>>> {
+    value
+        .as_array()?
+        .iter()
+        .map(json_matrix)
+        .collect::<Option<Vec<_>>>()
+}
+
+fn dubias_hellinger_feature(samples: &[u16]) -> Vec<f64> {
+    let mut counts = vec![0.5; 355];
+    for value in samples.iter().copied().filter(|value| (1..=355).contains(value)) {
+        counts[(value - 1) as usize] += 1.0;
+    }
+    let total = counts.iter().sum::<f64>();
+    counts.iter().map(|value| (value / total).sqrt()).collect()
+}
+
+fn dubias_ordered_block_feature(samples: &[u16]) -> Vec<f64> {
+    let base = samples.len() / 4;
+    let remainder = samples.len() % 4;
+    let mut pieces = Vec::with_capacity(74);
+    let mut start = 0;
+    for block in 0..4 {
+        let size = base + usize::from(block < remainder);
+        let mut bins = vec![0.5; 16];
+        for value in &samples[start..start + size] {
+            let index = ((((u32::from(*value) - 1) as f64 / 355.0) * 16.0).floor() as usize).min(15);
+            bins[index] += 1.0;
+        }
+        let total = bins.iter().sum::<f64>();
+        pieces.extend(bins.into_iter().map(|value| (value / total).sqrt()));
+        start += size;
+    }
+    let mut last_digits = vec![0.5; 10];
+    for value in samples {
+        last_digits[(*value as usize) % 10] += 1.0;
+    }
+    let total = last_digits.iter().sum::<f64>();
+    pieces.extend(last_digits.into_iter().map(|value| (value / total).sqrt()));
+    pieces
+}
+
+fn dubias_feature_scores(samples: &[u16]) -> Option<Vec<f64>> {
+    if samples.len() < 80 {
+        return None;
+    }
+    let robust = dubias_bank()["robust"].as_object()?;
+    let hellinger = robust.get("hellinger")?.as_object()?;
+    let ordered = robust.get("ordered_blocks")?.as_object()?;
+
+    let h_mean = json_vector(hellinger.get("feature_mean")?)?;
+    let h_scale = json_vector(hellinger.get("feature_scale")?)?;
+    let h_basis = json_matrix(hellinger.get("nuisance_basis")?)?;
+    let h_centroids = json_matrix(hellinger.get("centroids")?)?;
+    let h_feature = dubias_hellinger_feature(samples);
+    let h_centered = h_feature
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (value - h_mean[i]) / h_scale[i])
+        .collect::<Vec<_>>();
+    let h_unit = normalize(&subtract_basis(&h_centered, &h_basis));
+    let marginal = standardize(
+        &h_centroids
+            .iter()
+            .map(|centroid| dot(&h_unit, centroid))
+            .collect::<Vec<_>>(),
+    );
+
+    let o_mean = json_vector(ordered.get("feature_mean")?)?;
+    let o_scale = json_vector(ordered.get("feature_scale")?)?;
+    let o_basis = json_matrix(ordered.get("nuisance_basis")?)?;
+    let o_centroids = json_matrix(ordered.get("centroids")?)?;
+    let o_environment = json_tensor(ordered.get("environment_centroids")?)?;
+    let o_feature = dubias_ordered_block_feature(samples);
+    let o_centered = o_feature
+        .iter()
+        .enumerate()
+        .map(|(i, value)| (value - o_mean[i]) / o_scale[i])
+        .collect::<Vec<_>>();
+    let o_raw = normalize(&o_centered);
+    let environment_scores = o_environment
+        .iter()
+        .map(|centroids| centroids.iter().map(|centroid| dot(&o_raw, centroid)).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let template = standardize(
+        &(0..o_centroids.len())
+            .map(|model| {
+                environment_scores
+                    .iter()
+                    .map(|scores| scores[model])
+                    .fold(f64::NEG_INFINITY, f64::max)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let o_projected = normalize(&subtract_basis(&o_centered, &o_basis));
+    let nuisance = standardize(
+        &o_centroids
+            .iter()
+            .map(|centroid| dot(&o_projected, centroid))
+            .collect::<Vec<_>>(),
+    );
+    let ordered_scores = standardize(
+        &template
+            .iter()
+            .zip(&nuisance)
+            .map(|(template, nuisance)| 0.5 * template + 0.5 * nuisance)
+            .collect::<Vec<_>>(),
+    );
+    let weight = ordered.get("weight")?.as_f64().unwrap_or(0.0);
+    Some(
+        marginal
+            .iter()
+            .zip(&ordered_scores)
+            .map(|(marginal, ordered)| (1.0 - weight) * marginal + weight * ordered)
+            .collect(),
+    )
+}
+
+fn summarize_dubias_fingerprint(samples: &[Vec<u16>], expected_model: &str) -> Value {
+    if samples.is_empty() {
+        return json!({"status":"INSUFFICIENT", "validProbes":0});
+    }
+    let scores = samples
+        .iter()
+        .filter_map(|sample| dubias_feature_scores(sample))
+        .collect::<Vec<_>>();
+    if scores.is_empty() {
+        return json!({"status":"INSUFFICIENT", "validProbes":0});
+    }
+    let model_count = scores[0].len();
+    let aggregate = (0..model_count)
+        .map(|index| mean(&scores.iter().map(|row| row[index]).collect::<Vec<_>>()))
+        .collect::<Vec<_>>();
+    let mut order = (0..model_count).collect::<Vec<_>>();
+    order.sort_by(|left, right| aggregate[*right].total_cmp(&aggregate[*left]));
+    let models = dubias_bank()["models"].as_array().expect("Dubias model list is an array");
+    let candidates = order
+        .iter()
+        .take(5)
+        .filter_map(|index| {
+            Some(json!({
+                "model": models.get(*index)?.get("id")?.as_str()?,
+                "displayName": models.get(*index)?.get("display_name")?.as_str()?,
+                "score": aggregate[*index]
+            }))
+        })
+        .collect::<Vec<_>>();
+    let best = candidates.first().cloned().unwrap_or(Value::Null);
+    let model = best.get("model").and_then(Value::as_str);
+    json!({
+        "status":"RANKED",
+        "model":model,
+        "expectedModel":expected_model,
+        "expectedModelMatch":model == Some(expected_model),
+        "validProbes":scores.len(),
+        "candidates":candidates,
+        "method":"dubias-robust-bank-v1"
     })
 }
 
@@ -948,6 +1179,14 @@ fn required_provider_id(payload: &Value) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dubias_bank_contains_gpt_6_3_astra() {
+        let models = dubias_bank()["models"].as_array().expect("models array");
+        assert!(models.iter().any(|model| model["id"] == "gpt-6.3-astra"));
+        let samples = (1..=300).map(|value| value as u16).collect::<Vec<_>>();
+        assert_eq!(dubias_feature_scores(&samples).map(|scores| scores.len()), Some(models.len()));
+    }
 
     #[test]
     fn ids_are_strictly_validated() {

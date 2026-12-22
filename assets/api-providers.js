@@ -326,16 +326,15 @@
     const probes = Array.isArray(result?.probes) ? result.probes : [];
     const fingerprint = result?.fingerprint || {};
     const fingerprintText = fingerprint.status === "IDENTIFIED" ? `指纹识别：${fingerprint.model || "未知"}` : fingerprint.status === "UNKNOWN_MODEL" ? "指纹识别：未知模型" : fingerprint.status === "INCONCLUSIVE" ? `指纹识别：无法唯一确定${Array.isArray(fingerprint.candidates) && fingerprint.candidates.length ? `（候选 ${fingerprint.candidates.length} 个）` : ""}` : "指纹识别：未完成";
-    return `<article class="cp-model-test-result"><div class="cp-model-test-result-head"><div class="cp-model-test-result-title">${esc(result?.label || result?.modelId || "模型")}</div><span>${result?.status === "ok" ? "完成" : "部分完成"}</span></div><div class="cp-model-test-result-meta">${esc(result?.modelId || "")} · ${result?.successfulProbes || 0}/${probes.length} 条探针成功 · ${Number(result?.latencyMs || 0)} ms${result?.fingerprintStable ? " · 序列稳定" : ""}</div><div class="cp-model-test-result-meta">${esc(fingerprintText)}</div>${probes.map((probe, index) => probe?.status === "ok" ? `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span>${probe.validNumbers || 0}/${probe.totalNumbers || 0} 个有效数字 · ${probe.uniqueNumbers || 0} 个不同数字 · ${Number(probe.latencyMs || 0)} ms<div class="cp-model-test-hash" title="${esc(probe.histogramHash || "")}">分布指纹 ${esc((probe.histogramHash || "").slice(0, 20))}…</div><div class="cp-model-test-hash" title="${esc(probe.sequenceHash || "")}">序列指纹 ${esc((probe.sequenceHash || "").slice(0, 20))}…</div></span></div>` : `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span class="cp-model-test-status" data-error="true">${esc(probe?.message || "测试失败")}</span></div>`).join("")}</article>`;
+    const dubias = result?.dubiasFingerprint || {};
+    const dubiasText = dubias.status === "RANKED" ? `Dubias 比对：${dubias.model || "未知"}${dubias.expectedModelMatch === true ? " · 命中所测模型" : dubias.expectedModelMatch === false ? " · 未命中所测模型" : ""}` : dubias.status === "INSUFFICIENT" ? `Dubias 比对：样本不足（${dubias.validProbes || 0}/3）` : "Dubias 比对：未完成";
+    return `<article class="cp-model-test-result"><div class="cp-model-test-result-head"><div class="cp-model-test-result-title">${esc(result?.label || result?.modelId || "模型")}</div><span>${result?.status === "ok" ? "完成" : "部分完成"}</span></div><div class="cp-model-test-result-meta">${esc(result?.modelId || "")} · ${result?.successfulProbes || 0}/${probes.length} 条探针成功 · ${Number(result?.latencyMs || 0)} ms${result?.fingerprintStable ? " · 序列稳定" : ""}</div><div class="cp-model-test-result-meta">${esc(fingerprintText)}</div><div class="cp-model-test-result-meta">${esc(dubiasText)}</div>${probes.map((probe, index) => probe?.status === "ok" ? `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span>${probe.validNumbers || 0}/${probe.totalNumbers || 0} 个有效数字 · ${probe.uniqueNumbers || 0} 个不同数字 · ${Number(probe.latencyMs || 0)} ms<div class="cp-model-test-hash" title="${esc(probe.histogramHash || "")}">分布指纹 ${esc((probe.histogramHash || "").slice(0, 20))}…</div><div class="cp-model-test-hash" title="${esc(probe.sequenceHash || "")}">序列指纹 ${esc((probe.sequenceHash || "").slice(0, 20))}…</div></span></div>` : `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span class="cp-model-test-status" data-error="true">${esc(probe?.message || "测试失败")}</span></div>`).join("")}</article>`;
   }
 
   function renderModelTestBody() {
     const root = document.querySelector(`#${TEST_ROOT_ID} [data-model-test-body]`);
     if (!root) return;
     const sources = modelTestSources();
-    if (!modelTestState.loading && !modelTestState.selectedSources.size && sources.length) {
-      modelTestState.selectedSources.add(sources[0].key);
-    }
     const commonModels = modelTestCommonModels();
     const commonKeys = new Set(commonModels.map((model) => model.key));
     for (const key of [...modelTestState.selectedModels]) {
@@ -403,7 +402,19 @@
   async function runModelTest() {
     const sources = modelTestSources().filter((source) => modelTestState.selectedSources.has(source.key));
     const models = modelTestCommonModels().filter((model) => modelTestState.selectedModels.has(model.key));
-    if (!sources.length || !models.length || modelTestState.running) return;
+    if (modelTestState.running) return;
+    if (!sources.length) {
+      modelTestState.error = true;
+      modelTestState.status = "请至少选择一个账户或 API 来源。";
+      renderModelTestBody();
+      return;
+    }
+    if (!models.length) {
+      modelTestState.error = true;
+      modelTestState.status = "请至少选择一个共同模型。";
+      renderModelTestBody();
+      return;
+    }
     modelTestState.running = true;
     modelTestState.results = [];
     modelTestState.error = false;
@@ -425,7 +436,7 @@
       }
     }
     try {
-      const result = await invoke("/model-test/run", { targets, probeCount: 3 });
+      const result = await invoke("/model-test/run", { targets, probeCount: 3 }, { timeoutMs: 120000 });
       modelTestState.results = result.results || [];
       modelTestState.status = `测试完成，共返回 ${modelTestState.results.length} 个来源 × 模型结果。`;
     } catch (error) {
