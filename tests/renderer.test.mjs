@@ -66,8 +66,10 @@ test("inserts Cable API item above one UsersRound account item", async () => {
   await flush();
   const menu = dom.window.document.getElementById("profile-menu");
   const labels = [...menu.children].map((node) => node.textContent.trim());
-  assert.deepEqual(labels, ["设置", "API 接入", "切换账户", "退出登录"]);
+  assert.deepEqual(labels, ["设置", "API 接入", "模型测试", "切换账户", "退出登录"]);
   const apiItem = menu.querySelector("[data-codex-plus-api-item]");
+  const modelTestItem = menu.querySelector("[data-codex-plus-model-test-item]");
+  assert.equal(modelTestItem.previousElementSibling, apiItem);
   assert.equal(apiItem.querySelector("svg")?.querySelectorAll("path").length, 2);
   assert.equal(apiItem.querySelector("svg")?.querySelectorAll("line").length, 1);
   assert.equal(apiItem.querySelector("svg")?.getAttribute("width"), "16");
@@ -91,7 +93,154 @@ test("does not inject account or API items into the application Edit menu", asyn
   const editMenu = dom.window.document.getElementById("edit-menu");
   assert.equal(editMenu.querySelector("[data-codex-plus-account-item]"), null);
   assert.equal(editMenu.querySelector("[data-codex-plus-api-item]"), null);
+  assert.equal(editMenu.querySelector("[data-codex-plus-model-test-item]"), null);
   assert.deepEqual([...editMenu.children].map((node) => node.textContent.trim()), ["撤销", "设置 Ctrl+,"]);
+});
+
+test("model test menu opens a selectable API model fingerprint panel", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/api-providers/list") {
+      return { status: "ok", providers: [{ id: "api-a", kind: "external", name: "测试 API", models: [{ modelId: "model-a", displayName: "模型 A", visible: true }, { modelId: "model-b", displayName: "模型 B", visible: true }] }] };
+    }
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [] };
+    if (path === "/model-test/run") return { status: "ok", results: [{ status: "ok", label: "测试 API · 模型 A", modelId: "model-a", successfulProbes: 3, probes: [] }] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    assert.equal(dom.window.document.querySelector("#codex-plus-model-test-modal h2").textContent, "模型测试");
+    const models = dom.window.document.querySelectorAll("[data-test-model]");
+    assert.equal(models.length, 2);
+    assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /cp-model-test-model input\[type="checkbox"\].*appearance:auto!important/);
+    dom.window.document.querySelector("[data-test-select-all]").click();
+    await flush();
+    dom.window.document.querySelector("[data-test-run]").click();
+    await flush(6);
+    const run = calls.find((call) => call.path === "/model-test/run");
+    assert.equal(run.payload.targets.length, 2);
+    assert.deepEqual([...run.payload.targets.map((target) => target.modelId)], ["model-a", "model-b"]);
+    assert.equal(dom.window.document.querySelectorAll(".cp-model-test-result").length, 1);
+  } finally { dom.window.close(); }
+});
+
+test("model test panel can select a saved account and its subscription model", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [
+      { recordId: "a".repeat(64), alias: "主号", name: "Alex", email: "saved@example.com" },
+      { recordId: "b".repeat(64), name: "Sam", email: "sam@example.com" },
+      { recordId: "c".repeat(64), alias: "备用", email: "backup@example.com" },
+      { recordId: "d".repeat(64), name: "Unknown@example.com", email: "unknown@example.com" },
+    ] };
+    if (path === "/model-test/run") return { status: "ok", results: [] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    const panel = dom.window.document.querySelector("#codex-plus-model-test-modal");
+    assert.deepEqual([...panel.querySelectorAll(".cp-model-test-source .cp-model-test-model-name")].map(n => n.textContent),
+      ["主号 (Alex)", "Sam", "备用", "未命名账户"]);
+    assert.doesNotMatch(panel.innerHTML, /@example/);
+    const row = panel.querySelector("[data-test-model]").parentElement;
+    assert.equal(row.querySelector(".cp-model-test-model-name").textContent, "GPT-6.3 Astra");
+    assert.equal(row.querySelector(".cp-model-test-model-id").textContent, "gpt-6.3-astra");
+    dom.window.document.querySelector("[data-test-select-all]").click();
+    dom.window.document.querySelector("[data-test-run]").click();
+    await flush(6);
+    const run = calls.find((call) => call.path === "/model-test/run");
+    assert.equal(run.payload.targets[0].kind, "account");
+    assert.equal(run.payload.targets[0].recordId, "a".repeat(64));
+    assert.equal(run.payload.targets[0].modelId, "gpt-6.3-astra");
+    assert.equal(run.payload.targets[0].label, "主号 (Alex) · GPT-6.3 Astra");
+  } finally { dom.window.close(); }
+});
+
+
+test("mixed model tests show the subscription alias and retain each source ID", async () => {
+  let targets;
+  const dom = setup(async (path, payload) => {
+    if (path === "/api-providers/list") return { providers: [{ id: "ext", name: "API", models: [{ modelId: "vendor-sol", displayName: "gpt-6.2-sol" }] }] };
+    if (path === "/api-providers/subscription/get") return { config: { models: [{ modelId: "gpt-6.2-sol", displayName: "快速模型" }] } };
+    if (path === "/accounts/list") return { accounts: [{ recordId: "seat", name: "Alex" }] };
+    if (path === "/model-test/run") targets = payload.targets;
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    const doc = dom.window.document;
+    doc.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    doc.querySelector("[data-test-select-sources]").click();
+    assert.match(doc.querySelector("[data-test-model]").parentElement.textContent, /快速模型gpt-6.2-sol/);
+    doc.querySelector("[data-test-select-all]").click();
+    doc.querySelector("[data-test-run]").click();
+    await flush();
+    assert.deepEqual([...targets].map(t => t.modelId), ["vendor-sol", "gpt-6.2-sol"]);
+  } finally { dom.window.close(); }
+});
+
+test("model test intersects selected sources by default or custom model name", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/api-providers/list") {
+      return { status: "ok", providers: [
+        { id: "api-a", kind: "external", name: "API A", models: [{ modelId: "gpt-6.3-astra", displayName: "我的 Astra", visible: true }] },
+        { id: "api-b", kind: "external", name: "API B", models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] },
+      ] };
+    }
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [] };
+    if (path === "/model-test/run") return { status: "ok", results: [] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    dom.window.document.querySelector("[data-test-select-sources]").click();
+    await flush();
+    assert.equal(dom.window.document.querySelectorAll("[data-test-source]:checked").length, 2);
+    assert.equal(dom.window.document.querySelectorAll("[data-test-model]").length, 1);
+    assert.match(dom.window.document.querySelector("[data-test-model]").parentElement.textContent, /我的 Astra/);
+    dom.window.document.querySelector("[data-test-select-all]").click();
+    dom.window.document.querySelector("[data-test-run]").click();
+    await flush(6);
+    const run = calls.find((call) => call.path === "/model-test/run");
+    assert.equal(run.payload.targets.length, 2);
+    assert.deepEqual([...run.payload.targets.map((target) => target.providerId)], ["api-a", "api-b"]);
+  } finally { dom.window.close(); }
+});
+
+
+test("model test keeps dotted model versions distinct while ignoring hyphens and spaces", async () => {
+  const dom = setup(async (path) => {
+    if (path === "/api-providers/list") return { status: "ok", providers: [
+      { id: "api-a", kind: "external", name: "API A", models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] },
+      { id: "api-b", kind: "external", name: "API B", models: [{ modelId: "gpt-6.2-astra", displayName: "GPT 6.2 Astra", visible: true }] },
+    ] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [] };
+    return { status: "ok", results: [] };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    dom.window.document.querySelector("[data-test-select-sources]").click();
+    await flush();
+    assert.equal(dom.window.document.querySelectorAll("[data-test-model]").length, 0);
+  } finally { dom.window.close(); }
 });
 
 test("menu observers ignore unrelated DOM churn and react to a new profile menu", async () => {
@@ -124,7 +273,7 @@ test("menu observers ignore unrelated DOM churn and react to a new profile menu"
   assert.ok(fullMenuScans >= 2);
   assert.deepEqual(
     [...profile.children].map((node) => node.textContent.trim()),
-    ["设置", "API 接入", "切换账户", "退出登录"],
+    ["设置", "API 接入", "模型测试", "切换账户", "退出登录"],
   );
 });
 
@@ -311,7 +460,7 @@ test("installs with a non-extensible Electron bridge and keeps API bridge usable
   dom.window.document.querySelector("[data-codex-plus-api-item]").click();
   await flush();
   assert.ok(calls.includes("/api-providers/list"));
-  assert.equal(dom.window.__codexPlusModelRouting.version, 32);
+  assert.equal(dom.window.__codexPlusModelRouting.version, 33);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /color-scheme:dark/);
   assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /\.cp-api-select option \{ color:var\(--cp-text\); background:var\(--cp-bg\); \}/);
 });
@@ -751,13 +900,20 @@ test("renames an account inline with pencil button, preserves email, and Escape 
 test("enhances bottom-left native usage popover with segmented all-account quotas and remembers selected tab", async () => {
   const calls = [];
   let manageUsageClicks = 0;
+  let pollActivity;
+  let reopenIdle = false;
+  let activity = { status: "ok", recordIds: [], official: true };
+  const interrupted = deferred();
+  let interruptNext = false;
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
+    if (path === "/accounts/activity") return activity;
+    if (path === "/accounts/usage" && interruptNext) return interrupted.promise;
     if (path === "/accounts/list") return {
       status: "ok",
       accounts: [
-        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true },
-        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false },
+        { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true, quotaInUse: false },
+        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false, quotaInUse: !reopenIdle },
       ],
     };
     if (path === "/accounts/usage") return {
@@ -795,6 +951,11 @@ test("enhances bottom-left native usage popover with segmented all-account quota
     return menu;
   }
 
+  const originalInterval = dom.window.setInterval.bind(dom.window);
+  dom.window.setInterval = (fn, ms) => {
+    if (ms === 1500) pollActivity = fn;
+    return originalInterval(fn, ms);
+  };
   const menu = mountNativePopover();
   await flush(10);
 
@@ -812,8 +973,71 @@ test("enhances bottom-left native usage popover with segmented all-account quota
 
   // Hovering a row updates the detail strip with full alias (realName) and reset times.
   const rowTwo = menu.querySelector('[data-cp-pop-row="two"]');
+  assert.equal(rowTwo.dataset.inUse, "true");
+  assert.equal(rowTwo.querySelector(".cp-pop-dot").dataset.inUse, "true");
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /当前登录/);
+  assert.match(menu.querySelector(".cp-pop-legend").textContent, /任务进行中/);
+  assert.doesNotMatch(menu.textContent, /近 30 秒/);
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 研究池 ×1/);
   rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
   assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+
+  const list = menu.querySelector(".cp-pop-list");
+  const refresh = menu.querySelector("[data-cp-pop-refresh]");
+  list.scrollTop = 61;
+  const originalDot = rowTwo.querySelector(".cp-pop-dot");
+  // An official request and a different pool task between requests.
+  activity = { recordIds: [], official: true, officialTasks: 1, activeTasks: { two: 1 } };
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.inUse, "true");
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"] .cp-pop-tasks').textContent, "任务 ×1");
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "true");
+  assert.ok(rowTwo === menu.querySelector('[data-cp-pop-row="two"]'));
+  assert.ok(originalDot === rowTwo.querySelector(".cp-pop-dot"));
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  // A short gap between two tool calls must not blink the marker.
+  activity = { recordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  activity = { recordIds: [], official: false };
+  for (let i = 0; i < 2; i++) {
+    pollActivity();
+    await flush();
+    assert.equal(originalDot.dataset.inUse, "true");
+    assert.equal(rowTwo.querySelector(".cp-pop-tasks").textContent, "任务 ×1");
+  }
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "false");
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.equal(rowTwo.querySelector(".cp-pop-tasks"), null);
+  // Ignore the obsolete recent field during a rolling update.
+  activity = { recordIds: [], recentRecordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  assert.equal(menu.querySelector("[data-recent]"), null);
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.doesNotMatch(rowTwo.title, /近 30 秒/);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+  list.dispatchEvent(new dom.window.MouseEvent("mouseleave"));
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 工作主号 ×1/);
+  assert.doesNotMatch(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  assert.equal(list.scrollTop, 61);
+  assert.ok(refresh === menu.querySelector("[data-cp-pop-refresh]"));
+  assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.active, "true");
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 2);
+  assert.equal(calls.filter(call => call.path === "/accounts/list").length, 1);
+  interruptNext = true;
+  menu.querySelector("[data-cp-pop-refresh]").click();
+  await flush();
+  assert.ok(menu.querySelector("[data-cp-pop-refresh]").disabled);
+  assert.ok(list === menu.querySelector(".cp-pop-list"));
+  assert.equal(list.scrollTop, 61);
 
   // Clicking "管理用量" delegates to the native menuitem.
   menu.querySelector("[data-cp-pop-manage-usage]").click();
@@ -825,6 +1049,8 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   menu.remove();
   await flush();
 
+  interruptNext = false;
+  reopenIdle = true;
   const menu2 = mountNativePopover();
   await flush(6);
   assert.equal(menu2.getAttribute("data-cp-usage-tab"), "current");
@@ -832,6 +1058,55 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   // Switching back to "all" and clicking "管理账户" opens the account management modal.
   menu2.querySelector('[data-cp-pop-tab="all"]').click();
   await flush();
+  interrupted.resolve({ status: "ok", usage: {} });
+  await flush();
+  assert.equal(menu2.querySelector("[data-cp-pop-refresh]").disabled, false);
+  assert.match(menu2.querySelector('[data-cp-pop-row="one"]').textContent, /63%/);
+  assert.equal(menu2.querySelector(".cp-pop-tasks"), null);
+  activity = { recordIds: ["two"], official: false };
+  pollActivity();
+  await flush();
+  const liveDot = menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-dot');
+  assert.equal(liveDot.dataset.inUse, "true");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks').textContent, "任务 ×1");
+  // Long tool work outlasts the SSE.
+  let taskReads = 0;
+  dom.window.__codexPlusModelRouting = { requestClient: () => ({
+    async sendRequest(method, params) {
+      assert.equal(method, "thread/list");
+      assert.equal(params.useStateDbOnly, true);
+      taskReads++;
+      return { data: [
+        { id: "a", model: "cp-pool-a", status: { type: "active" } },
+        { id: "b", model: "cp-pool-b", status: { type: "active" } },
+        { id: "idle", model: "cp-pool-c", status: { type: "idle" } },
+        { id: "official", model: "gpt-test", status: { type: "active" } },
+      ] };
+    },
+  }) };
+  activity = { recordIds: [], activeTasks: { two: 2 } };
+  for (let n = 0; n < 4; n++) {
+    pollActivity();
+    await flush();
+  }
+  assert.equal(taskReads, 1);
+  assert.deepEqual(Array.from(calls.filter(c => c.path === "/accounts/activity").at(-1).payload.activeThreads), ["a", "b"]);
+  assert.equal(liveDot.dataset.inUse, "true");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks').textContent, "任务 ×2");
+  assert.match(menu2.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 研究池 ×2/);
+  activity = { recordIds: ["one"], activeTasks: { one: 1 } };
+  pollActivity();
+  await flush();
+  assert.equal(liveDot.dataset.inUse, "false");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks'), null);
+  assert.equal(menu2.querySelector('[data-cp-pop-row="one"] .cp-pop-tasks').textContent, "任务 ×1");
+  activity = { recordIds: [], activeTasks: {} };
+  for (let n = 0; n < 3; n++) {
+    pollActivity();
+    await flush();
+  }
+  assert.equal(menu2.querySelector(".cp-pop-tasks"), null);
+  assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 6);
   menu2.querySelector("[data-cp-pop-open-accounts]").click();
   await flush(6);
   assert.ok(dom.window.document.getElementById("codex-plus-account-modal"));
@@ -993,8 +1268,8 @@ test("account management modal unifies pencil rename, schedule groups, fallback 
           enabled: true,
           autoActivate: false,
           forcePriority: false,
-          accountOrder: ["a", "b"],
-          accountPriority: ["a"],
+          accountOrder: ["a", "b", "b", "deleted"],
+          accountPriority: ["a", "a", "deleted"],
           poolSlots: [],
           accountPriorityExit: {},
           accountTemporary: {},
@@ -1386,7 +1661,7 @@ test("re-injecting the bridge fails requests left over from the dead connection"
 
 test("fixed subscription API redirects to unified Account Management and saves order & models without switching login", async () => {
   const a="a".repeat(64), b="b".repeat(64), calls=[];
-  const models=[{modelId:"gpt-test",displayName:"My model",visible:true}];
+  const models=[{modelId:"gpt-6.2-sol",displayName:"GPT-6.2 Sol",visible:true}];
   const fixed={id:"chatgpt-subscription",kind:"subscription",fixed:true,name:"ChatGPT 订阅",enabled:false,models};
   const subSnapshot={config:{enabled:false,accountOrder:[a,b],accountPriority:[a,b],models,proxyUrl:""},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}]};
   const dom=setup(async(path,payload)=>{
@@ -1395,20 +1670,21 @@ test("fixed subscription API redirects to unified Account Management and saves o
     if(path==="/api-providers/subscription/get")return {status:"ok",...subSnapshot};
     if(path==="/accounts/list")return {status:"ok",accounts:subSnapshot.accounts,subscription:{config:subSnapshot.config,quotaStates:[],schedulingStates:[],accountStates:[],blockedAccounts:[]}};
     if(path==="/accounts/usage")return {status:"ok",usage:{}};
-    if(path==="/api-providers/subscription/save")return {status:"ok",config:payload};
+    if(path==="/api-providers/subscription/save")return {status:"ok",config:{...payload,models:payload.models.map(m=>({...m,displayName:m.displayName || "GPT-6.2 Sol"}))}};
     return {status:"ok",models:[]};
   });
   dom.window.__codexPlusApi.open();await flush();
   assert.equal(dom.window.document.querySelector('[data-api-delete="chatgpt-subscription"]'),null);
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
-  // Redirects directly to unified Account Management modal and closes API modal
-  assert.equal(dom.window.document.getElementById("codex-plus-api-modal"),null);
+  assert.doesNotMatch(dom.window.document.querySelector("[data-api-body]").textContent, /ChatGPT 订阅/);
+  dom.window.__codexPlusAccounts.open();await flush(10);
   const modal=dom.window.document.getElementById("codex-plus-account-modal");
   assert.ok(modal);
   assert.equal(modal.querySelector('input[name="apiKey"]'),null);
   assert.equal(modal.querySelector('input[name="baseUrl"]'),null);
   modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
-  modal.querySelector('[data-pool-model-name="0"]').value="Custom name";
+  const aliasInput = () => modal.querySelector('[data-pool-model-name="0"]');
+  assert.equal(aliasInput().value,"GPT-6.2 Sol");
+  aliasInput().value="Custom name";
   modal.querySelector(`[data-drag-account="${b}"]`).dispatchEvent(new dom.window.Event("dragstart",{bubbles:true}));
   modal.querySelector('[data-insert="0"]').dispatchEvent(new dom.window.Event("drop",{bubbles:true,cancelable:true}));
   await flush(4);
@@ -1420,6 +1696,10 @@ test("fixed subscription API redirects to unified Account Management and saves o
   assert.equal(calls.some(c=>c.path==="/accounts/switch"),false);
   assert.ok(dom.window.document.querySelector('[data-codex-plus-account-item]'));
   assert.match(modal.textContent,/已自动保存/);
+  aliasInput().value = "";
+  aliasInput().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  await dom.window.__codexPlusAccounts.flushSaves();await flush(6);
+  assert.equal(aliasInput().value, "GPT-6.2 Sol");
   dom.window.close();
 });
 
@@ -1438,7 +1718,7 @@ test("subscription account opt-out and failed saves preserve the complete API dr
     return {status:"ok",models:[]};
   });
   dom.window.__codexPlusApi.open();await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
+  dom.window.__codexPlusAccounts.open();await flush(10);
   const modal=dom.window.document.getElementById("codex-plus-account-modal");
   modal.querySelector(`[data-cp-row-toggle="${a}"]`).click();await flush(4);
   assert.match(modal.textContent,/凭据失效/);
@@ -1470,7 +1750,7 @@ test("subscription controls survive the native input reset and enable discovery 
   reset.textContent = 'input,textarea,select,optgroup { appearance:none; background-color:transparent; border-radius:0; }';
   dom.window.document.head.append(reset);
   dom.window.__codexPlusApi.open(); await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush(10);
+  dom.window.__codexPlusAccounts.open(); await flush(10);
   const document = dom.window.document;
   const modal = document.getElementById("codex-plus-account-modal");
   modal.querySelector("[data-pool-advanced-toggle]").click(); await flush(4);
@@ -1829,6 +2109,43 @@ test("native heartbeat skips discovery without a legacy manager and preserves pr
     entries.set("late", { value: { requestClient: client, clearPrewarmedThreads() {}, forkConversationFromLatest() {} } });
     assert.equal(await routing.install(), true);
     assert.equal(routing.health().managerReady, true);
+  } finally { dom.window.close(); }
+});
+
+test("failed model probes rediscover a replaced local client without trusting cached routes", async () => {
+  const dom = new JSDOM('<div id="root"></div>', { runScripts: "dangerously", url: "app://-/index.html" });
+  try {
+    const w = dom.window;
+    const model = { routeId: "cp-pool-test", nativeProviderId: "openai" };
+    w.codexPlusInvoke = async () => ({ models: [model] });
+    let reads = 0;
+    const client = (ok) => ({
+      hostId: "local", requestPromises: new w.Map(),
+      sendRequest(...args) { return this.enqueueRequest(...args); },
+      async enqueueRequest(method) {
+        assert.equal(method, "model/list");
+        if (!ok) throw Error("Timeout");
+        return { data: [{ model: model.routeId }] };
+      },
+    });
+    let active = client(false);
+    const entries = new w.Map([["client", { value: { latest() { reads++; return active; } } }]]);
+    const familyBindings = new w.Map([[{}, entries]]);
+    w.document.getElementById("root").__reactContainer$test = { memoizedProps: { value: { familyBindings } } };
+    w.eval(coreScript);
+    w.eval(routingScript);
+    const routing = w.__codexPlusModelRouting;
+    await routing.install();
+    assert.equal(routing.health().ready, false);
+    assert.equal(routing.pendingModels().length, 1);
+    active = client(true);
+    await routing.loadCatalog(true);
+    assert.equal(routing.pendingModels().length, 1);
+    assert.equal(await routing.install(), true);
+    assert.equal(routing.requestClient(), active);
+    assert.equal(routing.pendingModels().length, 0);
+    await routing.install();
+    assert.equal(reads, 2);
   } finally { dom.window.close(); }
 });
 

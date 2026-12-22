@@ -21,6 +21,7 @@ const MODEL_ROUTING_SCRIPT: &str = include_str!("../assets/model-routing.js");
 const QUOTA_ROUTING_SCRIPT: &str = include_str!("../assets/quota-routing.js");
 const AUTO_CONTINUE_SCRIPT: &str = include_str!("../assets/auto-continue.js");
 const CONTEXT_USAGE_SCRIPT: &str = include_str!("../assets/context-usage.js");
+const ANSWER_META_SCRIPT: &str = include_str!("../assets/answer-meta.js");
 
 /// 心跳保持 15 秒一次：健康检查只做一次极轻量 evaluate，不应变成固定频率的 DOM 扫描。
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
@@ -342,6 +343,7 @@ async fn run_target_session_with_tuning(
         QUOTA_ROUTING_SCRIPT,
         AUTO_CONTINUE_SCRIPT,
         CONTEXT_USAGE_SCRIPT,
+        ANSWER_META_SCRIPT,
     ] {
         command(
             &mut socket,
@@ -356,6 +358,7 @@ async fn run_target_session_with_tuning(
     evaluate(&mut socket, &mut next_id, RENDERER_SCRIPT).await?;
     evaluate(&mut socket, &mut next_id, API_PROVIDERS_SCRIPT).await?;
     evaluate(&mut socket, &mut next_id, CONTEXT_USAGE_SCRIPT).await?;
+    evaluate(&mut socket, &mut next_id, ANSWER_META_SCRIPT).await?;
     let health = evaluate(
         &mut socket,
         &mut next_id,
@@ -889,8 +892,8 @@ mod tests {
                     value.get("method").and_then(Value::as_str) == Some("Runtime.evaluate");
                 if is_evaluate {
                     evaluates += 1;
-                    // 前 6 次 evaluate 是注入脚本与注入健康检查，之后模拟渲染器停止回包。
-                    if evaluates > 6 {
+                    // 前 7 次 evaluate 是注入脚本与注入健康检查，之后模拟渲染器停止回包。
+                    if evaluates > 7 {
                         continue;
                     }
                 }

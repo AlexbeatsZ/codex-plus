@@ -53,6 +53,8 @@ struct Observation {
     observed_unix: Option<u64>,
     usage: Option<Usage>,
     at: Instant,
+    // A usage read started before a protected stream closed cannot settle it.
+    settled_after: Option<Instant>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -221,11 +223,32 @@ pub(super) fn sync_temporary_time_fields(
     }
 }
 
+fn utc8_minute_of_day(now: i64) -> u16 {
+    (((now + 8 * 60 * 60).rem_euclid(24 * 60 * 60)) / 60) as u16
+}
+
+fn in_temporary_time_ranges(temp: &AccountTemporary, now: i64) -> bool {
+    if temp.time_ranges.is_empty() {
+        return true;
+    }
+    let minute = utc8_minute_of_day(now);
+    temp.time_ranges.iter().any(|range| {
+        if range.start_minutes < range.end_minutes {
+            minute >= range.start_minutes && minute < range.end_minutes
+        } else {
+            minute >= range.start_minutes || minute < range.end_minutes
+        }
+    })
+}
+
 pub(super) fn evaluate_temporary_time(
     progress: &TemporaryProgress,
     temp: &AccountTemporary,
     now: i64,
 ) -> Option<String> {
+    if !in_temporary_time_ranges(temp, now) {
+        return Some("当前不在任何临时时间段内，已自动移出额度池".into());
+    }
     if let Some(mins) = temp.duration_minutes
         && progress.expires_at.is_some_and(|exp| now >= exp)
     {
@@ -412,7 +435,8 @@ impl QuotaTracker {
     pub(super) fn latest_unexpired_usage(&self, id: &str) -> Option<Usage> {
         let observations = self.observations.lock().unwrap();
         let observation = observations.get(id)?;
-        if observation.at.elapsed() >= Duration::from_secs(300)
+        if observation.settled_after.is_some()
+            || observation.at.elapsed() >= Duration::from_secs(300)
             || observation.usage.as_ref().is_some_and(|usage| {
                 windows(usage).any(|w| w.reset_at.is_some_and(|reset| reset <= unix_now() as i64))
             })
@@ -436,12 +460,28 @@ impl QuotaTracker {
             return Err(status);
         }
         let near = near_reserve(usage, reserve);
-        if entry.at.elapsed() >= if near { NEAR_LIMIT_TTL } else { CACHE_TTL }
+        if entry.settled_after.is_some()
+            || entry.at.elapsed() >= if near { NEAR_LIMIT_TTL } else { CACHE_TTL }
             || !scheduling::available(usage)
         {
             return Err(ReserveStatus::Unknown);
         }
-        Ok(near)
+        Ok(near || reserve.short_term_percent.is_some_and(|p| p > 0))
+    }
+
+    pub(super) fn finish_debit(&self, id: &str) {
+        let mut observations = self.observations.lock().unwrap();
+        let now = Instant::now();
+        // A settings save may have cleared the snapshot during the stream.
+        let entry = observations.entry(id.into()).or_insert(Observation {
+            usage: None,
+            at: now,
+            updated_at: now,
+            observed_unix: None,
+            settled_after: None,
+        });
+        entry.updated_at = now;
+        entry.settled_after = Some(now);
     }
 
     pub(super) fn expire_snapshot(&self, id: &str) {
@@ -450,6 +490,7 @@ impl QuotaTracker {
             entry.at = Instant::now() - CACHE_TTL;
             entry.updated_at = Instant::now();
             entry.observed_unix = None;
+            entry.settled_after = None;
         }
     }
 
@@ -528,7 +569,7 @@ impl QuotaTracker {
             || Self::near_policy(usage, priority_exit, &self.priority_exit, id)
     }
 
-    fn cached_entry(
+    pub(super) fn cached_entry(
         &self,
         id: &str,
         reserve: Option<&AccountReserve>,
@@ -547,7 +588,8 @@ impl QuotaTracker {
         } else {
             CACHE_TTL
         };
-        if observation.at.elapsed() >= ttl
+        if observation.settled_after.is_some()
+            || observation.at.elapsed() >= ttl
             || observation.usage.as_ref().is_some_and(|usage| {
                 windows(usage).any(|w| w.reset_at.is_some_and(|reset| reset <= unix_now() as i64))
             })
@@ -581,6 +623,7 @@ impl QuotaTracker {
             id.into(),
             Observation {
                 usage,
+                settled_after: None,
                 at: now,
                 updated_at: now,
                 observed_unix: Some(unix_now()),
@@ -647,6 +690,32 @@ impl QuotaTracker {
         let mut observations = self.observations.lock().unwrap();
         let now = Instant::now();
         let mut at = now;
+        let barrier = observations.get(id).and_then(|o| o.settled_after);
+        let settled_after = barrier.filter(|end| query_started.is_none_or(|start| start <= *end));
+        // An initial post-stream GET can lag behind the final SSE. Keep the
+        // higher debit only for matching, still-live windows. Never fill in
+        // missing windows in a fresh GET or carry a debit across a reset.
+        if barrier.is_some()
+            && settled_after.is_none()
+            && let Some(old) = observations.get(id).and_then(|o| o.usage.as_ref())
+            && let Some(rate) = &mut usage.rate_limit
+        {
+            for next in [&mut rate.primary_window, &mut rate.secondary_window]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(prev) = windows(old).find(|w| {
+                    w.limit_window_seconds == next.limit_window_seconds
+                        && matches!((w.reset_at, next.reset_at), (Some(a), Some(b))
+                            if a > unix_now() as i64 && a.abs_diff(b) <= 2)
+                }) && remaining(prev).is_some()
+                    && remaining(next).is_some()
+                    && prev.used_percent > next.used_percent
+                {
+                    next.used_percent = prev.used_percent;
+                }
+            }
+        }
         if let Some(old) = observations
             .get(id)
             .filter(|o| query_started.is_none_or(|started| o.updated_at > started))
@@ -715,6 +784,7 @@ impl QuotaTracker {
             id.into(),
             Observation {
                 usage: Some(usage),
+                settled_after,
                 at,
                 updated_at: now,
                 observed_unix: Some(unix_now()),
@@ -796,7 +866,7 @@ impl SubscriptionApi {
             .collect()
     }
 
-    fn save_temporary_ledger(
+    pub(super) fn save_temporary_ledger(
         &self,
         temporary: &HashMap<String, TemporaryProgress>,
     ) -> anyhow::Result<()> {
@@ -993,9 +1063,22 @@ impl SubscriptionApi {
         let Some(temp) = config.account_temporary.get(id).cloned() else {
             return Ok(false);
         };
-        let fallback = temp.fallback.unwrap_or(FallbackTarget::Leave);
-        let (left_pool, dest_label) = config.move_account_to_fallback(id, &fallback);
-        let final_reason = if matches!(fallback, FallbackTarget::Leave) {
+        let fallback = temp.fallback.clone().unwrap_or(FallbackTarget::Leave);
+        let (left_pool, dest_label) = if temp.auto_join {
+            config.remove_from_slots(id);
+            config
+                .account_temporary
+                .insert(id.to_string(), temp.clone());
+            (
+                true,
+                "已自动移出额度池，等待条件重新满足后自动加入".to_string(),
+            )
+        } else {
+            config.move_account_to_fallback(id, &fallback)
+        };
+        let final_reason = if temp.auto_join {
+            format!("{reason}，已自动移出额度池，等待条件重新满足后自动加入")
+        } else if matches!(fallback, FallbackTarget::Leave) {
             if reason.contains("移出额度池") {
                 reason
             } else {
@@ -1323,7 +1406,10 @@ impl SubscriptionApi {
                 if let Ok(Err(error)) = &result
                     && matches!(
                         error.downcast_ref::<CredentialFailure>(),
-                        Some(CredentialFailure::Rejected(_))
+                        Some(
+                            CredentialFailure::Rejected(_)
+                                | CredentialFailure::RefreshUnavailable(_)
+                        )
                     )
                 {
                     self.credential_failed(id, error);

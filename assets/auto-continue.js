@@ -2,7 +2,7 @@
   "use strict";
   const core = window.__codexPlusCore;
   const String = window.String;
-  const VERSION = 6;
+  const VERSION = 7;
   if (window.__codexPlusAutoContinue?.version === VERSION) return;
   window.__codexPlusAutoContinue?.destroy?.();
 
@@ -915,6 +915,9 @@
     }
     for (const picker of candidates) {
       if (!isModelPickerButton(picker, modelNames)) continue;
+      // Chat has its own composer lifecycle and does not expose the
+      // auto-continue control. Keep this feature available for Codex only.
+      if (isChat(picker)) continue;
       const composer = hasComposerSibling(picker);
       if (!composer || seenComposers.has(composer)) continue;
       seenComposers.add(composer);

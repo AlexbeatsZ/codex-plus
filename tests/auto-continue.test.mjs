@@ -393,7 +393,7 @@ test("retries 503 subscription_reserve_busy failures via thread/read and nudges 
   }
 });
 
-test("Chat keeps reasoning and toggle in one row, uses its own quota and protects drafts", async () => {
+test("Chat keeps its composer free of the auto-continue toggle", async () => {
   const dom = new JSDOM(`<form data-chatgpt-composer>
     <div contenteditable="true"></div><div class="flex min-w-0 items-center" id="row">
       <div data-composer-model-picker><span class="max-w-full">
@@ -403,55 +403,18 @@ test("Chat keeps reasoning and toggle in one row, uses its own quota and protect
   const { window } = dom;
   const picker = window.document.querySelector("button");
   picker.getClientRects = () => [{}];
-  let text = "";
-  const sent = [], rpc = [];
   const props = {
     conversationId: "chat-a", isStreaming: false, rateLimitSendBlocked: false,
     selectedModel: { slug: "chat-model" },
-    composerController: {
-      getText: () => text, hasText: () => !!text, setText: value => { text = value; },
-      requestSubmitWhenReady(check) { if (check()) sent.push(text); },
-    },
+    composerController: {},
   };
   picker.__reactFiber$test = { memoizedProps: props };
   window.codexPlusInvoke = async () => ({ status: "ok" });
-  window.__codexPlusModelRouting = { requestClient: () => ({ sendRequest: m => rpc.push(m) }) };
   window.eval(coreScript);
   window.eval(script);
   const ctrl = window.__codexPlusAutoContinue;
-  try {
-    const toggle = window.document.querySelector("[data-codex-plus-auto-continue]");
-    assert.equal(toggle.parentElement.id, "row");
-    assert.ok(toggle.previousElementSibling.hasAttribute("data-composer-model-picker"));
-    toggle.click();
-    await flush();
-    const change = fields => { Object.assign(props, fields); ctrl.scan(); };
-    const interrupt = () => {
-      change({ isStreaming: true });
-      change({ isStreaming: false, rateLimitSendBlocked: true });
-    };
-    interrupt();
-    assert.equal(toggle.dataset.waiting, "true");
-    change({ rateLimitSendBlocked: false });
-    ctrl.scan();
-    assert.deepEqual(sent, [ctrl.CONTINUE_PROMPT]);
-    text = "";
-    interrupt();
-    text = "unsent draft";
-    change({ rateLimitSendBlocked: false });
-    assert.equal(text, "unsent draft");
-    text = "";
-    interrupt();
-    change({ rateLimitSendBlocked: false, attachments: [{}] });
-    assert.equal(text, "");
-    change({ attachments: [] });
-    interrupt();
-    change({ conversationId: "chat-b", rateLimitSendBlocked: false });
-    change({ conversationId: "chat-a" });
-    await ctrl.pollOnce();
-    assert.equal(sent.length, 1);
-    assert.deepEqual(rpc, []);
-  } finally { ctrl.destroy(); window.close(); }
+  try { assert.equal(window.document.querySelector("[data-codex-plus-auto-continue]"), null); }
+  finally { ctrl.destroy(); window.close(); }
 });
 
 test("paged latest turn prevents stale, unreadable and duplicate auto-dispatch", async () => {
