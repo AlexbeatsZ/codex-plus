@@ -490,7 +490,7 @@
   }
 
   function queueScan(records) {
-    if (records && !mutationMayContainMenu(records) || state.scanQueued) return;
+    if ((records && !mutationMayContainMenu(records)) || state.scanQueued) return;
     state.scanQueued = true;
     queueMicrotask(() => {
       state.scanQueued = false;
