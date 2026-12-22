@@ -12,7 +12,7 @@ const flush = async () => {
 
 test("shows the account display name next to an assistant answer timestamp", async () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
-    <article data-message-author-role="assistant"><div class="actions"><time>19:54</time></div></article>
+    <article data-message-author-role="assistant"><div class="actions"><button>copy</button><button>like</button><time>19:54</time></div></article>
   </body></html>`, { runScripts: "dangerously", url: "app://-/index.html" });
   const answer = dom.window.document.querySelector("article");
   answer.__reactFiber$test = { memoizedProps: { conversationId: "11111111-1111-1111-1111-111111111111" }, return: null };
@@ -33,7 +33,7 @@ test("shows the account display name next to an assistant answer timestamp", asy
 
 test("keeps a response without an account unchanged and uses the cache", async () => {
   const dom = new JSDOM(`<!doctype html><html><head></head><body>
-    <article data-message-author-role="assistant"><div><time>09:03</time></div></article>
+    <article data-message-author-role="assistant"><div class="actions"><button>copy</button><button>like</button><time>09:03</time></div></article>
   </body></html>`, { runScripts: "dangerously", url: "app://-/index.html" });
   const answer = dom.window.document.querySelector("article");
   answer.__reactFiber$test = { memoizedProps: { threadId: "22222222-2222-2222-2222-222222222222" }, return: null };
@@ -45,4 +45,25 @@ test("keeps a response without an account unchanged and uses the cache", async (
   await flush();
   assert.equal(answer.querySelector(".cp-answer-account-meta"), null);
   assert.equal(calls, 1);
+});
+
+test("only decorates the action-row timestamp, never a timestamp in the answer body", async () => {
+  const dom = new JSDOM(`<!doctype html><html><head></head><body>
+    <article data-message-author-role="assistant">
+      <pre><code>19:54</code></pre>
+      <div class="actions">
+        <button>copy</button><button>like</button><button>more</button><span>20:35</span>
+      </div>
+    </article>
+  </body></html>`, { runScripts: "dangerously", url: "app://-/index.html" });
+  const answer = dom.window.document.querySelector("article");
+  answer.__reactFiber$test = { memoizedProps: { conversationId: "33333333-3333-3333-3333-333333333333" }, return: null };
+  dom.window.__codexPlusCore = {
+    invoke: async () => ({ status: "ok", accounts: ["工作主号 (Beats Alex)"] }),
+  };
+  dom.window.eval(script);
+  answer.querySelector(".actions span").dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }));
+  await flush();
+  assert.equal(answer.querySelector("pre .cp-answer-account-meta"), null);
+  assert.equal(answer.querySelector(".actions .cp-answer-account-meta")?.textContent, "工作主号 (Beats Alex)");
 });

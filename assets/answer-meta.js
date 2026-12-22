@@ -47,8 +47,19 @@
   function isTimestamp(element) {
     if (!element || element.closest?.(`[${ATTR}]`)) return false;
     const text = String(element.textContent || "").trim();
-    return text.length <= 12 && TIME_RE.test(text)
-      && (element.tagName === "TIME" || element.children.length === 0);
+    if (text.length > 12 || !TIME_RE.test(text)
+      || (element.tagName !== "TIME" && element.children.length > 0)) return false;
+    return actionRowFor(element) !== null;
+  }
+
+  function actionRowFor(element) {
+    let current = element?.parentElement;
+    for (let depth = 0; current && depth < 5; current = current.parentElement, depth += 1) {
+      if (current.querySelector("pre, code")) continue;
+      const controls = current.querySelectorAll("button, [role=button]");
+      if (controls.length >= 2) return current;
+    }
+    return null;
   }
 
   function timestamps(answer) {
