@@ -105,30 +105,10 @@ test("API overview reflects poolSlots groups and standalone order and routes con
     dom.window.__codexPlusApi.open();
     await flush(10);
     const { document } = dom.window;
-    const overview = document.querySelector("[data-api-sub-overview]");
-    assert.ok(overview);
-    const normalized = dom.window.__codexPlusApi.state.subscription;
-    assert.deepEqual(Array.from(normalized.accountOrder), ["e", "d", "c", "a"]);
-    assert.deepEqual(Array.from(normalized.accountPriority), ["e", "d"]);
-    assert.deepEqual(Array.from(normalized.poolSlots[2].members), ["c", "a"]);
-    assert.doesNotMatch(overview.textContent, /共享|UTC\+8/);
-    assert.match(overview.textContent, /11月19日 18:31/);
-    const cards = Array.from(document.querySelectorAll(".cp-api-sub-card"), card => [
-      card.querySelector("[data-sub-usage-account]").dataset.subUsageAccount,
-      card.querySelector(".cp-sub-badge").textContent,
-    ]);
-    assert.deepEqual(cards, [
-      ["e", "顺位 #1"],
-      ["d", "顺位 #2"],
-      ["c", "日常组 · #3"],
-      ["a", "日常组 · #3"],
-      ["b", "未参与"],
-    ]);
-
-    // Clicking the subscription edit button closes API modal and opens unified Account Management
-    document.querySelector('[data-api-edit="chatgpt-subscription"]').click();
+    assert.equal(document.querySelector("[data-api-sub-overview]"), null);
+    assert.doesNotMatch(document.querySelector("[data-api-body]").textContent, /ChatGPT 订阅/);
+    dom.window.__codexPlusAccounts.open();
     await flush(10);
-    assert.equal(document.getElementById("codex-plus-api-modal"), null);
     assert.ok(document.getElementById("codex-plus-account-modal"));
   } finally { dom.window.close(); }
 });

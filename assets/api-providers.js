@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 33;
+  const VERSION = 34;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const TEST_ITEM_ATTR = "data-codex-plus-model-test-item";
@@ -221,6 +221,10 @@
   const esc = core.escapeHtml;
   const invoke = core.invoke;
   const mutationMayContainMenu = core.mutationMayContainMenu;
+
+  function realApiProviders(providers) {
+    return (Array.isArray(providers) ? providers : []).filter((provider) => provider?.kind !== "subscription");
+  }
 
   const modelTestState = {
     apiProviders: [],
@@ -486,7 +490,7 @@
   }
 
   function queueScan(records) {
-    if (!mutationMayContainMenu(records) || state.scanQueued) return;
+    if (records && !mutationMayContainMenu(records) || state.scanQueued) return;
     state.scanQueued = true;
     queueMicrotask(() => {
       state.scanQueued = false;
@@ -1057,7 +1061,7 @@
       const result = await invoke("/api-providers/save", { ...draft, models: state.models.map((m) => ({ ...m })) });
       void window.__codexPlusModelRouting?.loadCatalog?.(true);
       if (!current()) return;
-      state.providers = result.providers || [];
+      state.providers = realApiProviders(result.providers);
       if (!editing.id) {
         const created = state.providers.filter(p => !before.has(p.id) && p.kind !== "subscription");
         editing.id = result.providerId || (created.length === 1 && created[0].id);
@@ -1085,7 +1089,7 @@
       const result = await invoke("/api-providers/delete", { providerId: id });
       void window.__codexPlusModelRouting?.loadCatalog?.(true);
       if (!current()) return;
-      state.providers = result.providers || [];
+      state.providers = realApiProviders(result.providers);
       state.message = "API 配置已删除。";
       state.error = false;
     } catch (error) {
@@ -1117,13 +1121,11 @@
     try {
       const result = await invoke("/api-providers/list", {});
       if (!current()) return;
-      state.providers = result.providers || [];
+      state.providers = realApiProviders(result.providers);
     } catch (e) { if (!current()) return; state.message = e.message; state.error = true; }
     state.loading = false;
     if (state.view === "list") renderList();
-    if (state.view === "list" && state.providers.some(p => p.kind === "subscription")) {
-      void loadSubscriptionSnapshot();
-    }
+    // GPT subscription accounts are managed in the account UI. API 接入 only lists real API providers.
   }
 
   function close() {
@@ -1147,7 +1149,7 @@
     });
     document.body.appendChild(overlay); updateModelStatus(); void load();
   }
-  function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
+  function install() { installStyle(); scan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
   function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}],[${TEST_ITEM_ATTR}]`).forEach((node) => node.remove()); close(); closeModelTest(); document.getElementById(STYLE_ID)?.remove(); }
   async function flushSaves() { await providerAutosave.flush(); }
   window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };

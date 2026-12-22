@@ -1639,9 +1639,8 @@ test("fixed subscription API redirects to unified Account Management and saves o
   });
   dom.window.__codexPlusApi.open();await flush();
   assert.equal(dom.window.document.querySelector('[data-api-delete="chatgpt-subscription"]'),null);
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
-  // Redirects directly to unified Account Management modal and closes API modal
-  assert.equal(dom.window.document.getElementById("codex-plus-api-modal"),null);
+  assert.doesNotMatch(dom.window.document.querySelector("[data-api-body]").textContent, /ChatGPT 订阅/);
+  dom.window.__codexPlusAccounts.open();await flush(10);
   const modal=dom.window.document.getElementById("codex-plus-account-modal");
   assert.ok(modal);
   assert.equal(modal.querySelector('input[name="apiKey"]'),null);
@@ -1677,7 +1676,7 @@ test("subscription account opt-out and failed saves preserve the complete API dr
     return {status:"ok",models:[]};
   });
   dom.window.__codexPlusApi.open();await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click();await flush(10);
+  dom.window.__codexPlusAccounts.open();await flush(10);
   const modal=dom.window.document.getElementById("codex-plus-account-modal");
   modal.querySelector(`[data-cp-row-toggle="${a}"]`).click();await flush(4);
   assert.match(modal.textContent,/凭据失效/);
@@ -1709,7 +1708,7 @@ test("subscription controls survive the native input reset and enable discovery 
   reset.textContent = 'input,textarea,select,optgroup { appearance:none; background-color:transparent; border-radius:0; }';
   dom.window.document.head.append(reset);
   dom.window.__codexPlusApi.open(); await flush();
-  dom.window.document.querySelector('[data-api-edit="chatgpt-subscription"]').click(); await flush(10);
+  dom.window.__codexPlusAccounts.open(); await flush(10);
   const document = dom.window.document;
   const modal = document.getElementById("codex-plus-account-modal");
   modal.querySelector("[data-pool-advanced-toggle]").click(); await flush(4);
