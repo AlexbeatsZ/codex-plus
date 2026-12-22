@@ -4,7 +4,7 @@
   const String = window.String;
   const functionToString = (() => {}).toString;
   const core = window.__codexPlusCore;
-  const VERSION = 32;
+  const VERSION = 33;
   const PROVIDER = "codex-plus-api";
   const POOL_PROVIDER = "codex-plus-account-pool";
   const SELECTED_KEY = "codex-plus:selected-model";
@@ -70,6 +70,8 @@
   const probes = new WeakMap();
   let retryTimer = null;
   let retryDelay = 1000;
+  let failedLocalProbes = 0;
+  let nextRediscovery = 0;
   let loadSequence = 0;
   const localClient = () => clientsByHost.get("local");
   const managed = model => model?.nativeProviderId === "openai";
@@ -118,6 +120,7 @@
       }
       if (client === localClient()) {
         state.modelProbe = nativeLists.has(client);
+        failedLocalProbes = state.modelProbe ? 0 : failedLocalProbes + 1;
         refreshNativeModelQueries();
         scheduleRetry();
         window.__codexPlusApi?.updateModelStatus?.();
@@ -671,6 +674,7 @@
     };
     if (String(client.hostId || "local") === "local") {
       state.modelProbe = false;
+      failedLocalProbes = 0;
       if (retryTimer) window.clearTimeout(retryTimer);
       retryTimer = null;
     }
@@ -856,7 +860,18 @@
     if (installing) return installing;
     installing = (async () => {
       try {
-        if ((!localClient() || needsManager()) && !await discoverRuntime()) return false;
+        // Account changes can replace the local request client without a page
+        // reload. Retrying a detached client's model/list never recovers.
+        const previous = localClient();
+        const rediscover = failedLocalProbes >= 2 && Date.now() >= nextRediscovery;
+        if (rediscover) nextRediscovery = Date.now() + 60_000;
+        if ((!previous || needsManager() || rediscover) && !await discoverRuntime()) return false;
+        if (rediscover && previous !== localClient()) {
+          diagnostic("local-client-replaced");
+          if (retryTimer) window.clearTimeout(retryTimer);
+          retryTimer = null;
+          retryDelay = 1000;
+        }
         await loadCatalog();
         if (!state.modelProbe) {
           if (state.catalog.some(managed)) {

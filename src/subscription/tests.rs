@@ -454,7 +454,11 @@ async fn native_mcp_auto_review_preserves_allow_and_deny_for_pool_and_external_a
     let Some(binary) = std::env::var_os("CODEX_PLUS_NATIVE_BIN") else {
         return;
     };
-    let f = fixture().await;
+    let mut f = fixture().await;
+    // This test asserts a specific seat across independent tasks. Give it
+    // explicit priority so active-session balancing cannot rotate the seat.
+    f.config.account_priority = vec![f.ids[0].clone()];
+    f.config.save(&f.router.paths).unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
@@ -1285,6 +1289,45 @@ async fn terminal_refresh_failure_is_account_wide_and_does_not_repeat() {
 }
 
 #[tokio::test]
+async fn subscription_discovery_and_reset_share_default_aliases() {
+    let f = fixture().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
+            {"slug":"gpt-6.3-astra"}, {"slug":"gpt-6.2-sol"}, {"slug":"gpt-6-luna"}, {"slug":"other-model"}
+        ]})))
+        .mount(&f.server)
+        .await;
+    let mut draft = f.config.clone();
+    draft.models.clear();
+    let discovered = f.router.discover(draft.clone()).await.unwrap();
+    let mut models = discovered["models"].clone();
+    for (i, name) in ["GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6 Luna", "other-model"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(models[i]["displayName"], *name);
+        assert_eq!(models[i]["visible"], true);
+    }
+    models[0]["displayName"] = json!("  ");
+    models[1]["displayName"] = json!("我的 Sol");
+    models[1]["visible"] = json!(false);
+    models[2]["displayName"] = models[2]["modelId"].clone();
+    let mut payload = json!(draft);
+    payload["enabled"] = json!(false);
+    payload["models"] = models;
+    let config: SubscriptionConfig = serde_json::from_value(payload).unwrap();
+    let saved = f.router.save(config.clone()).unwrap();
+    let result = &saved["config"]["models"];
+    assert_eq!(result[0]["displayName"], "GPT-6.3 Astra");
+    assert_eq!(result[0]["modelId"], "gpt-6.3-astra");
+    assert_eq!(result[1]["displayName"], "我的 Sol");
+    assert_eq!(result[1]["visible"], false);
+    assert_eq!(result[2]["displayName"], "GPT-6 Luna");
+    assert_eq!(&f.router.discover(config).await.unwrap()["models"], result);
+}
+
+#[tokio::test]
 async fn discovery_renews_once_after_401_and_preserves_model_settings() {
     let mut f = fixture().await;
     let token =
@@ -1319,6 +1362,80 @@ async fn discovery_renews_once_after_401_and_preserves_model_settings() {
     assert_eq!(view["models"][0]["displayName"], "My alias");
     assert_eq!(view["models"][0]["visible"], false);
     assert_eq!(upstream_requests(&f).await.len(), 3);
+}
+
+#[tokio::test]
+async fn cancelling_usage_cannot_discard_a_rotated_credential() {
+    let f = fixture().await;
+    let vault = AccountVault::new(f.router.paths.clone());
+    vault.import_auth(&auth("a", true)).unwrap();
+    let token = jwt(json!({"sub":"a","exp":unix_now()+3600,"client_id":"native-client"}));
+    let received = std::sync::Arc::new(tokio::sync::Notify::new());
+    let notified = received.clone();
+    let response = ResponseTemplate::new(200)
+        .set_delay(Duration::from_millis(250))
+        .set_body_json(json!({"access_token":token,"refresh_token":"rotated-a"}));
+    Mock::given(method("POST"))
+        .and(path("/oauth/token"))
+        .respond_with(move |_: &wiremock::Request| {
+            notified.notify_one();
+            response.clone()
+        })
+        .expect(1)
+        .mount(&f.server)
+        .await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    {
+        let fetch = vault.fetch_usage_with_client(&f.ids[0], &client, &f.router.refresh_url);
+        tokio::select! {
+            _ = received.notified() => {}
+            _ = fetch => panic!("usage finished before cancellation"),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => panic!("no refresh"),
+        }
+    }
+    // A second lookup must wait for the original commit, never rotate twice.
+    let result = vault
+        .credential(&f.ids[0], &client, &f.router.refresh_url, None)
+        .await
+        .unwrap();
+    assert!(result.access_token == token);
+    assert_eq!(upstream_requests(&f).await.len(), 1);
+}
+
+#[tokio::test]
+async fn refresh_distinguishes_transient_failures_from_revocation() {
+    for (status, code, terminal) in [
+        (401, "temporarily_unavailable", false),
+        (503, "invalid_grant", false),
+        (400, "refresh_token_revoked", true),
+        (401, "refresh_token_reused", true),
+    ] {
+        let f = fixture().await;
+        let vault = AccountVault::new(f.router.paths.clone());
+        vault.import_auth(&auth("a", true)).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/oauth/token"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "error":{"code":code,"message":"private-response"}
+            })))
+            .expect(1)
+            .mount(&f.server)
+            .await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let error = vault
+            .credential(&f.ids[0], &client, &f.router.refresh_url, None)
+            .await
+            .err()
+            .expect("refresh must fail");
+        assert!(!error.to_string().contains("private-response"));
+        f.router.credential_failed(&f.ids[0], &error);
+        assert_eq!(
+            f.router.is_rejected_current(&f.ids[0]),
+            terminal,
+            "{status} {code}"
+        );
+        assert_eq!(f.router.cooling(&f.ids[0], "*"), !terminal);
+    }
 }
 
 #[tokio::test]

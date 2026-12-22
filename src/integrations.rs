@@ -95,13 +95,12 @@ impl ApiIntegrations {
             if native {
                 model.native_provider_id = "openai".into();
             }
-            let source = if model.provider_id == SUBSCRIPTION_ID {
-                "Codex"
+            model.display_name = if model.provider_id == SUBSCRIPTION_ID {
+                format!("Codex/{}", model.display_name)
             } else {
-                &model.provider_name
+                let name = crate::providers::model_label(&model.display_name);
+                format!("{}/{name}", model.provider_name)
             };
-            let name = crate::providers::model_label(&model.display_name);
-            model.display_name = format!("{source}/{name}");
         }
     }
 

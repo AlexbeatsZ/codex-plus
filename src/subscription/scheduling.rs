@@ -156,6 +156,49 @@ impl SubscriptionApi {
         counts
     }
 
+    // An in-flight thread takes precedence over its last saved binding. Include
+    // tool gaps only when the desktop still reports the thread as active.
+    pub(crate) fn active_task_counts(
+        &self,
+        threads: &Value,
+        busy: &HashSet<String>,
+    ) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        let mut seen = HashSet::new();
+        {
+            let pending = self.session_load.lock().unwrap();
+            for ((account, key), requests) in pending.iter() {
+                if !busy.contains(account) {
+                    continue;
+                }
+                *counts.entry(account.clone()).or_default() +=
+                    if key.is_empty() { *requests } else { 1 };
+                if let Some(id) = key.strip_prefix("thread-id:") {
+                    seen.insert(id.to_owned());
+                }
+            }
+        }
+        for account in busy {
+            counts.entry(account.clone()).or_insert(1);
+        }
+        let Some(ids) = threads.as_array() else {
+            return counts;
+        };
+        let bindings = self.affinity.lock().unwrap();
+        let now = unix_now();
+        for id in ids.iter().take(50).filter_map(Value::as_str) {
+            if id.is_empty() || id.len() > 512 || !seen.insert(id.to_owned()) {
+                continue;
+            }
+            if let Some(binding) = bindings.get(&format!("thread-id:{id}"))
+                && now.saturating_sub(binding.touched_at) < 3600
+            {
+                *counts.entry(binding.record_id.clone()).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     pub(super) fn bound_account(&self, key: Option<&str>) -> Option<String> {
         self.affinity
             .lock()
@@ -163,6 +206,15 @@ impl SubscriptionApi {
             .get(key?)
             .filter(|b| unix_now().saturating_sub(b.touched_at) < AFFINITY_TTL)
             .map(|b| b.record_id.clone())
+    }
+
+    pub(crate) fn account_for_thread(&self, thread_id: &str) -> Option<String> {
+        if thread_id.is_empty() || thread_id.len() > 256 || thread_id.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let key = format!("thread-id:{thread_id}");
+        self.bound_account(Some(&key))
     }
 
     pub(super) fn bind_session(&self, key: Option<&str>, id: &str) {

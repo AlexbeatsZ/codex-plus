@@ -24,6 +24,7 @@ const ROUTE_PREFIX: &str = "cp-pool-";
 pub const AUTO_REVIEW_MODEL: &str = "codex-auto-review";
 
 mod config;
+use config::FallbackTarget;
 pub use config::SubscriptionConfig;
 mod activation;
 mod cache;
@@ -97,6 +98,12 @@ struct AccountState {
 }
 
 impl SubscriptionApi {
+    fn reset_temporary_progress(&self, id: &str) {
+        let mut ledger = self.quota.temporary.lock().unwrap();
+        ledger.remove(id);
+        let _ = self.save_temporary_ledger(&ledger);
+    }
+
     pub fn new(paths: AccountPaths) -> Self {
         let rejected = std::fs::read(paths.state_dir.join("subscription-rejected.json"))
             .ok()
@@ -130,6 +137,75 @@ impl SubscriptionApi {
         self.usage_observed.clone()
     }
 
+    /// Runs the model-test probe with one explicitly selected saved account.
+    /// This intentionally bypasses pool scheduling so the result is tied to the
+    /// account chosen in the model-test panel.
+    pub async fn model_test_account(
+        &self,
+        record_id: &str,
+        model_id: &str,
+        prompt: &str,
+    ) -> anyhow::Result<String> {
+        let config = SubscriptionConfig::load(&self.paths).unwrap_or_default();
+        let client = config.client()?;
+        let endpoint = format!("{}/responses", self.native_base);
+        let body = json!({
+            "model": model_id,
+            "input": [{"role":"user", "content":prompt}],
+            "stream": true,
+            "store": false,
+            "instructions": ""
+        });
+        let response = self
+            .authenticated_request(record_id, &client, &endpoint, Some(&body), None)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("账户凭据不可用，请重新登录或导入 auth.json"))?;
+        let status = response.status();
+        let bytes = transport::read_bounded(response, 8 * 1024 * 1024).await?;
+        if !status.is_success() {
+            let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let message = value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .or_else(|| value.get("message").and_then(Value::as_str))
+                .unwrap_or("账户 API 拒绝了模型测试请求");
+            bail!("HTTP {}：{}", status.as_u16(), message);
+        }
+        let raw = String::from_utf8_lossy(&bytes);
+        let mut output = String::new();
+        for line in raw.lines() {
+            let Some(data) = line.trim().strip_prefix("data:").map(str::trim) else {
+                continue;
+            };
+            if data == "[DONE]" {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            match value["type"].as_str().unwrap_or_default() {
+                "response.output_text.delta" => {
+                    output.push_str(value["delta"].as_str().unwrap_or_default());
+                }
+                "response.output_text.done" if output.is_empty() => {
+                    output.push_str(value["text"].as_str().unwrap_or_default());
+                }
+                _ => {}
+            }
+        }
+        if output.is_empty()
+            && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+        {
+            if let Some(text) = value.get("output_text").and_then(Value::as_str) {
+                output = text.to_string();
+            }
+        }
+        if output.is_empty() {
+            bail!("账户 API 返回中没有可解析的文本输出");
+        }
+        Ok(output)
+    }
+
     pub fn latest_usage(&self, id: &str) -> Option<crate::accounts::Usage> {
         self.quota.latest_unexpired_usage(id)
     }
@@ -156,11 +232,30 @@ impl SubscriptionApi {
             let _guard = self.config_lock.lock().unwrap();
             config = SubscriptionConfig::load(&self.paths)?;
             for (id, rule) in config.account_temporary.clone() {
-                if !config.account_order.contains(&id)
-                    && rule.can_return()
-                    && let Some(reason) = self.check_temporary_time_only(&id, &rule)
-                {
-                    self.retire_temporary_unlocked(&mut config, &id, reason)?;
+                if !config.account_order.contains(&id) {
+                    if rule.auto_join {
+                        let outside_time = self.check_temporary_time_only(&id, &rule).is_some();
+                        let eligible = !outside_time
+                            && (!rule.needs_usage()
+                                || self.quota.latest_unexpired_usage(&id).is_some_and(|usage| {
+                                    self.evaluate_temporary_usage(&id, &usage, &rule)
+                                        == quota::ReserveStatus::Ready
+                                }));
+                        if eligible {
+                            let fallback = match rule.fallback.clone() {
+                                Some(FallbackTarget::Leave) | None => FallbackTarget::Auto,
+                                Some(value) => value,
+                            };
+                            let _ = config.move_account_to_fallback(&id, &fallback);
+                            config.account_temporary.insert(id.clone(), rule);
+                            config.write_unchecked(&self.paths)?;
+                            self.reset_temporary_progress(&id);
+                        }
+                    } else if rule.can_return()
+                        && let Some(reason) = self.check_temporary_time_only(&id, &rule)
+                    {
+                        self.retire_temporary_unlocked(&mut config, &id, reason)?;
+                    }
                 }
             }
         }
@@ -210,7 +305,12 @@ impl SubscriptionApi {
                 record_id == id && state.retry_at > unix_now() && state.reason == CoolReason::Quota
             })
         };
-        let usage = match self.quota.latest_unexpired_usage(id) {
+        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
+        let cached = match reserve {
+            Some(r) => self.quota.cached_entry(id, Some(r), None, None).flatten(),
+            None => self.quota.latest_unexpired_usage(id),
+        };
+        let usage = match cached {
             Some(u) if !quota_cooling => Some(u),
             _ => self.fetch_usage(id).await.ok(),
         };
@@ -220,7 +320,6 @@ impl SubscriptionApi {
         if !crate::automation::is_usage_available(&usage, now) {
             return false;
         }
-        let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
         let temporary = config.account_temporary.get(id).filter(|t| t.enabled());
         if let Some(temp) = temporary
             && self.check_temporary_time_only(id, temp).is_some()
@@ -234,11 +333,11 @@ impl SubscriptionApi {
                 return false;
             }
         }
-        if let Some(reserve) = reserve
-            && quota::near_reserve(&usage, reserve)
-            && self.is_foreground_busy(id)
-        {
-            return false;
+        if let Some(reserve) = reserve {
+            return self
+                .quota
+                .admission(id, reserve)
+                .is_ok_and(|exclusive| !exclusive || !self.is_foreground_busy(id));
         }
         true
     }
@@ -249,6 +348,31 @@ impl SubscriptionApi {
             let mut config = SubscriptionConfig::load(&self.paths)?;
             let temp_ids: Vec<_> = config.account_temporary.keys().cloned().collect();
             for id in temp_ids {
+                if !config.account_order.contains(&id) {
+                    let Some(rule) = config.account_temporary.get(&id).cloned() else {
+                        continue;
+                    };
+                    if rule.auto_join {
+                        let outside_time = self.check_temporary_time_only(&id, &rule).is_some();
+                        let eligible = !outside_time
+                            && (!rule.needs_usage()
+                                || self.quota.latest_unexpired_usage(&id).is_some_and(|usage| {
+                                    self.evaluate_temporary_usage(&id, &usage, &rule)
+                                        == quota::ReserveStatus::Ready
+                                }));
+                        if eligible {
+                            let fallback = match rule.fallback.clone() {
+                                Some(FallbackTarget::Leave) | None => FallbackTarget::Auto,
+                                Some(value) => value,
+                            };
+                            let _ = config.move_account_to_fallback(&id, &fallback);
+                            config.account_temporary.insert(id.clone(), rule);
+                            let _ = config.write_unchecked(&self.paths);
+                            self.reset_temporary_progress(&id);
+                        }
+                    }
+                    continue;
+                }
                 let Some(temp) = config
                     .account_temporary
                     .get(&id)
@@ -565,9 +689,9 @@ impl SubscriptionApi {
             } else {
                 Some(draft.models.as_slice())
             };
-            return Ok(
-                json!({"status":"ok", "models":crate::providers::rediscover_settings(previous,models)}),
-            );
+            let mut models = crate::providers::rediscover_settings(previous, models);
+            config::apply_model_defaults(&mut models);
+            return Ok(json!({"status":"ok", "models":models}));
         }
         bail!("参与账户均缺少有效凭据，请重新登录或导入最新 auth.json")
     }
@@ -925,7 +1049,7 @@ impl SubscriptionApi {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "subscription_reserve_busy",
-                "账户接近保留额度且仍有请求进行中，请稍后重试",
+                "设置了保留额度的账户仍有请求进行中，请等待本次用量核对后重试",
             );
         }
         if unknown > 0 {

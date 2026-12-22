@@ -149,9 +149,12 @@ pub struct CatalogModel {
     pub protocol: Option<ProviderProtocol>,
 }
 
-// Keep route IDs, user aliases and non-GPT product spelling separate from
-// the picker label. Only format numeric GPT releases and simple suffixes.
 pub(crate) fn model_label(name: &str) -> String {
+    default_gpt_label(name).unwrap_or_else(|| name.to_owned())
+}
+
+// Derive defaults only from numeric GPT releases with simple suffixes.
+pub(crate) fn default_gpt_label(name: &str) -> Option<String> {
     let mut parts = name.split(['-', ' ']);
     let family = parts.next().unwrap_or_default();
     let version = parts.next().unwrap_or_default();
@@ -160,18 +163,18 @@ pub(crate) fn model_label(name: &str) -> String {
             .split('.')
             .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     {
-        return name.to_owned();
+        return None;
     }
     let mut label = format!("GPT-{version}");
     for part in parts {
         if part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return name.to_owned();
+            return None;
         }
         label.push(' ');
         label.push_str(&part[..1].to_ascii_uppercase());
         label.push_str(&part[1..].to_ascii_lowercase());
     }
-    label
+    Some(label)
 }
 
 impl ProviderStore {

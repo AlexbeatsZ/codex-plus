@@ -93,7 +93,7 @@ test("an old modal request cannot overwrite a newer usage result", async () => {
   } finally { dom.window.close(); }
 });
 
-test("opening the account list limits simultaneous quota requests to three", async () => {
+test("opening the account list limits simultaneous quota requests to five", async () => {
   const dom = setup(async () => new Promise(() => {}));
   let calls = 0;
   dom.window.codexPlusInvoke = async (path) => {
@@ -102,7 +102,7 @@ test("opening the account list limits simultaneous quota requests to three", asy
   };
   try {
     dom.window.__codexPlusAccounts.open(); await flush();
-    assert.equal(calls, 3);
+    assert.equal(calls, 5);
     assert.equal(dom.window.document.querySelectorAll(".cp-account-row").length, 6);
   } finally { dom.window.close(); }
 });
@@ -228,10 +228,10 @@ test("removing an expanded menu stops its remaining queued quota requests", asyn
   const { dom } = await setupSummary({ accounts, order: accounts.map((value) => value.recordId), query: () => new Promise((resolve) => replies.push(resolve)) });
   try {
     dom.window.document.querySelector("[data-codex-plus-usage-item]").click(); await flush();
-    assert.equal(replies.length, 3);
+    assert.equal(replies.length, 5);
     dom.window.document.querySelector('[role="menu"]').remove();
     replies.forEach((resolve) => resolve({ usage: quota(20) })); await flush();
-    assert.equal(replies.length, 3);
+    assert.equal(replies.length, 5);
     assert.equal(dom.window.document.querySelector(".cp-account-overlay"), null);
   } finally { dom.window.close(); }
 });
