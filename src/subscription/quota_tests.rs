@@ -1578,3 +1578,53 @@ fn temporary_leave_removes_the_last_slot_and_clears_legacy_order() {
     assert!(config.effective_slots().is_empty());
     assert!(config.account_priority.is_empty());
 }
+
+#[tokio::test]
+#[ignore = "requires desktop CLI and CODEX_PLUS_TEST_CATALOG"]
+async fn model_test_cli_checks_each_probe_and_never_rotates_accounts() -> anyhow::Result<()> {
+    let mut f = fixture().await;
+    let paths = &f.router.paths;
+    std::fs::copy(
+        std::env::var("CODEX_PLUS_TEST_CATALOG")?,
+        paths.state_dir.join("official-models.json"),
+    )?;
+    let model = "gpt-6.3-astra";
+    f.config.models[0].model_id = model.into();
+    f.config.save(paths)?;
+    mount_usage(&f, 200, serde_json::to_value(usage(100.0, 20.0))?).await;
+    let answer = json!({"type":"response.completed","response":{"status":"completed","model":model,"output_text":"1 2 3"}});
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(header("chatgpt-account-id", "b"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(format!("data: {answer}\n\n")))
+        .expect(3)
+        .mount(&f.server)
+        .await;
+    let mut service = crate::service::BridgeService::new(paths.clone());
+    service.apis.subscription = f.router;
+    let targets = f
+        .ids
+        .iter()
+        .map(|id| json!({"kind":"account","recordId":id,"modelId":model}))
+        .collect::<Vec<_>>();
+    let result = service
+        .handle("/model-test/run", json!({"targets":targets}))
+        .await;
+    let rows = &result["results"];
+    assert_eq!(rows[0]["status"], "skipped", "{rows}");
+    assert_eq!(rows[1]["probes"][2]["reportedModel"], model, "{rows}");
+    let requests = f.server.received_requests().await.unwrap();
+    assert_eq!(
+        requests.iter().filter(|r| r.url.path() == "/usage").count(),
+        4
+    );
+    for req in requests.iter().filter(|r| r.url.path() == "/responses") {
+        assert_eq!(req.headers["chatgpt-account-id"], "b");
+        let body: Value = req.body_json()?;
+        assert_eq!(body["reasoning"]["effort"], "high");
+        assert_eq!(body["model"], model);
+        assert_eq!(body["store"], false);
+    }
+    f.server.verify().await;
+    Ok(())
+}

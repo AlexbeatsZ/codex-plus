@@ -1,6 +1,6 @@
 [package]
 name = "codex-plus"
-version = "0.3.53-omen"
+version = "0.3.54-omen"
 edition = "2024"
 license = "MIT"
 description = "A Windows launcher for OpenAI Codex with account, provider, and local MCP tools"
@@ -33,10 +33,10 @@ uuid = { version = "1", features = ["v4"] }
 zstd = "0.13"
 brotli-decompressor = "5"
 flate2 = "1"
+tempfile = "3"
 
 [dev-dependencies]
 brotli = "8"
-tempfile = "3"
 wiremock = "0.6"
 
 [build-dependencies]

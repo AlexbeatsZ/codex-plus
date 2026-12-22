@@ -136,9 +136,9 @@
       .replaceAll("'", "&#39;");
   }
 
-  async function invoke(path, payload = {}) {
+  async function invoke(path, payload = {}, options = {}) {
     if (typeof window.codexPlusInvoke !== "function") throw new Error("codex-plus bridge 尚未就绪");
-    const result = await window.codexPlusInvoke(path, payload);
+    const result = await window.codexPlusInvoke(path, payload, options);
     if (["failed", "error"].includes(String(result?.status || "").toLowerCase())) {
       throw new Error(result?.message || "操作失败");
     }
