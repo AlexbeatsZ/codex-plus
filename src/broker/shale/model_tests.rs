@@ -1,5 +1,5 @@
 // Shale gets only selectable handles and compact results, never the bridge,
-// vault identifiers, user-supplied labels, raw probe text or upstream errors.
+// vault identifiers, raw history labels, raw probe text or upstream errors.
 use super::*;
 use crate::BridgeService;
 
@@ -80,14 +80,13 @@ fn sources(s: &Tests) -> Vec<Source> {
             });
         }
     }
-    let ids = s.service.apis.subscription.display_account_ids();
-    let mut accounts: Vec<_> = ids
+    let seats = s.service.apis.subscription.display_accounts();
+    let mut accounts: Vec<_> = seats
         .into_iter()
-        .enumerate()
-        .map(|(i, id)| Source {
+        .map(|(id, label)| Source {
             id,
             kind: "account",
-            label: format!("订阅账号 {}", i + 1),
+            label,
             handle: String::new(),
             models: subscriptions.clone(),
         })

@@ -813,9 +813,8 @@ struct DisplayWindow {
 }
 
 impl SubscriptionApi {
-    /// Read the process's last observations without performing an account
-    /// refresh. Never expose identifiers, plan metadata or raw usage here.
-    pub(crate) fn display_account_ids(&self) -> Vec<String> {
+    /// Shared ordering and labels for Shale. IDs are internal only.
+    pub(crate) fn display_accounts(&self) -> Vec<(String, String)> {
         let mut ids = self.paths.saved_record_ids();
         let order: HashMap<_, _> = SubscriptionConfig::load(&self.paths)
             .unwrap_or_default()
@@ -826,17 +825,35 @@ impl SubscriptionApi {
             .collect();
         ids.sort_unstable();
         ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
-        ids
+        let aliases = crate::accounts::AccountVault::new(self.paths.clone()).display_aliases();
+        let mut labels = Vec::new();
+        let mut counts = HashMap::new();
+        for (index, id) in ids.into_iter().enumerate() {
+            let label = aliases
+                .get(&id)
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("订阅账号 {}", index + 1));
+            *counts.entry(label.clone()).or_insert(0) += 1;
+            labels.push((id, label));
+        }
+        for (index, (_, label)) in labels.iter_mut().enumerate() {
+            if counts[label] > 1 {
+                label.push_str(&format!(" · {}", index + 1));
+            }
+        }
+        labels
     }
 
     pub(crate) fn display_quotas(&self) -> Vec<DisplayQuota> {
-        let ids = self.display_account_ids();
+        let accounts = self.display_accounts();
         let now = unix_now() as i64;
         let cache = self.quota.observations.lock().unwrap();
-        ids.iter()
-            .enumerate()
-            .map(|(index, id)| {
-                let entry = cache.get(id);
+        accounts
+            .into_iter()
+            .map(|(id, label)| {
+                let entry = cache.get(&id);
                 let updated_at = entry.and_then(|e| e.observed_unix).map(|t| t * 1000);
                 let windows: Vec<_> = entry
                     .filter(|_| updated_at.is_some())
@@ -863,7 +880,7 @@ impl SubscriptionApi {
                     })
                     .collect();
                 DisplayQuota {
-                    label: format!("订阅账号 {}", index + 1),
+                    label,
                     updated_at: updated_at.filter(|_| !windows.is_empty()),
                     windows,
                 }
