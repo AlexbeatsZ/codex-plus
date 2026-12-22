@@ -16,6 +16,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct Study {
     apis: ApiIntegrations,
+    backoff: crate::subscription::StudyBackoff,
     secret: String,
 }
 
@@ -35,6 +36,7 @@ pub(super) fn routes(
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(Study {
             apis,
+            backoff: Default::default(),
             secret: secret.clone(),
         })
         .merge(model_tests::routes(service, secret)))
@@ -138,7 +140,7 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"modelTest":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true}),
     )
 }
 
@@ -201,6 +203,11 @@ enum Tool {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ToolItem {
+    Message {
+        role: String,
+        phase: String,
+        content: String,
+    },
     FunctionCall {
         call_id: String,
         name: String,
@@ -248,10 +255,27 @@ fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode
     }
     let mut seen = HashSet::new();
     let mut pending = HashSet::new();
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         match item {
+            ToolItem::Message {
+                role,
+                phase,
+                content,
+            } => {
+                if role != "assistant" || phase != "commentary" || content.trim().is_empty() {
+                    return Err(invalid);
+                }
+            }
             ToolItem::FunctionCall { call_id, name, .. } => {
-                if !names.contains(name) || call_id.trim().is_empty() || !seen.insert(call_id) {
+                // Unknown calls may be reported back only as rejected calls, never as successful results.
+                let rejected = matches!(items.get(index + 1),
+                    Some(ToolItem::FunctionCallOutput { call_id: id, output })
+                    if id == call_id && serde_json::from_str::<Value>(output).ok().is_some_and(|v|
+                        v.as_object().is_some_and(|o| o.len() == 1 && v["error"].is_string())));
+                if (!names.contains(name) && !rejected)
+                    || call_id.trim().is_empty()
+                    || !seen.insert(call_id)
+                {
                     return Err(invalid);
                 }
                 pending.insert(call_id);
@@ -389,7 +413,34 @@ async fn responses(State(s): State<Study>, request: Request) -> Response<Body> {
         Err(_) => return reject(StatusCode::SERVICE_UNAVAILABLE, "catalog"),
     };
     match s.apis.resolve(body["model"].as_str().unwrap_or_default()) {
-        Ok(ModelRoute::Subscription) => s.apis.subscription.responses(headers, body, false).await,
+        Ok(ModelRoute::Subscription) => {
+            let mut response = s
+                .apis
+                .subscription
+                .responses_with_backoff(headers, body, Some(&s.backoff))
+                .await;
+            // The scheduler binds the header to this exact response after failover.
+            // The label is local UI metadata, never part of a model request.
+            if let Some(record) = response.headers_mut().remove("x-codex-plus-account-record")
+                && let Ok(id) = record.to_str()
+            {
+                let paths = s.apis.paths().clone();
+                let key = mac(&s.secret, &format!("study:{id}"));
+                let id = id.to_owned();
+                if let Ok(Ok(Some(label))) = tokio::task::spawn_blocking(move || {
+                    crate::accounts::AccountVault::new(paths).study_label(&id)
+                })
+                .await
+                {
+                    let value =
+                        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(label.trim());
+                    if let Ok(encoded) = format!("{key}.{value}").parse() {
+                        response.headers_mut().insert("x-shale-account", encoded);
+                    }
+                }
+            }
+            response
+        }
         Ok(ModelRoute::External(profile, model)) => {
             super::external(profile, model, body, None, "/v1/responses").await
         }

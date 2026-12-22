@@ -44,6 +44,49 @@ pub fn route_id(model: &str) -> String {
     )
 }
 
+// Only the Shale endpoint owns this short-lived backoff. A dropped connection
+// says nothing about quota and must never cool an account for other clients.
+#[derive(Clone, Default)]
+pub(crate) struct StudyBackoff {
+    recent: Arc<Mutex<HashMap<(String, String), (std::time::Instant, StudyFailure)>>>,
+}
+
+#[derive(Clone, Copy)]
+enum StudyFailure {
+    Network,
+    Stream,
+}
+
+impl StudyFailure {
+    fn response(self) -> Response<Body> {
+        let (code, reason) = match self {
+            Self::Network => (
+                "pool_network_error",
+                "订阅 API 上游连接失败，请检查网络或代理",
+            ),
+            Self::Stream => ("pool_stream_error", "账户池上游在有效输出前中断"),
+        };
+        error(StatusCode::BAD_GATEWAY, code, reason)
+    }
+}
+
+impl StudyBackoff {
+    fn cooling(&self, id: &str, model: &str) -> Option<StudyFailure> {
+        let mut recent = self.recent.lock().unwrap();
+        recent.retain(|_, (until, _)| *until > std::time::Instant::now());
+        recent
+            .get(&(id.to_owned(), model.to_owned()))
+            .map(|(_, failure)| *failure)
+    }
+
+    fn record(&self, id: &str, model: &str, failure: StudyFailure) {
+        self.recent.lock().unwrap().insert(
+            (id.to_owned(), model.to_owned()),
+            (std::time::Instant::now() + Duration::from_secs(5), failure),
+        );
+    }
+}
+
 #[derive(Clone)]
 pub struct SubscriptionApi {
     paths: AccountPaths,
@@ -632,7 +675,7 @@ impl SubscriptionApi {
     pub async fn responses(
         &self,
         headers: HeaderMap,
-        mut body: Value,
+        body: Value,
         compact: bool,
     ) -> Response<Body> {
         if compact {
@@ -642,6 +685,15 @@ impl SubscriptionApi {
                 "账户池使用原生 Responses v2 压缩，请使用 codex-plus 账户池 provider",
             );
         }
+        self.responses_with_backoff(headers, body, None).await
+    }
+
+    pub(crate) async fn responses_with_backoff(
+        &self,
+        headers: HeaderMap,
+        mut body: Value,
+        study: Option<&StudyBackoff>,
+    ) -> Response<Body> {
         let config = match self.scheduled_config() {
             Ok(c) => c,
             Err(_) => {
@@ -709,7 +761,7 @@ impl SubscriptionApi {
             body["instructions"] = json!("");
         }
         let stream_requested = body["stream"] == true;
-        if !compact && !stream_requested {
+        if !stream_requested {
             return error(
                 StatusCode::BAD_REQUEST,
                 "pool_stream_required",
@@ -755,6 +807,10 @@ impl SubscriptionApi {
         let endpoint = format!("{}/responses", self.native_base);
         let mut tried = 0;
         let mut busy = false;
+        // This rejection only applies to this input. Do not cool text requests.
+        let mut audio_rejected = false;
+        let mut last_failure = None;
+        let mut retried_transport = false;
         let quota_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
         let (mut scheduled, mut reserved, mut unknown) =
             self.scheduled_accounts(&config, &model, &client).await;
@@ -777,6 +833,10 @@ impl SubscriptionApi {
                 || self.cooling(id, &model)
                 || self.is_rejected_current(id)
             {
+                continue;
+            }
+            if let Some(failure) = study.and_then(|backoff| backoff.cooling(id, &model)) {
+                last_failure.get_or_insert(failure);
                 continue;
             }
             let reserve = config.account_reserves.get(id).filter(|r| r.enabled());
@@ -850,11 +910,16 @@ impl SubscriptionApi {
                 Ok(Some(response)) => response,
                 Ok(None) => continue,
                 Err(_) => {
-                    return error(
-                        StatusCode::BAD_GATEWAY,
-                        "pool_network_error",
-                        "订阅 API 上游连接失败，请检查网络或代理",
-                    );
+                    let failure = StudyFailure::Network;
+                    if let Some(backoff) = study {
+                        backoff.record(id, &model, failure);
+                        if !retried_transport {
+                            retried_transport = true;
+                            last_failure = Some(failure);
+                            continue;
+                        }
+                    }
+                    return failure.response();
                 }
             };
             let status = response.status();
@@ -881,6 +946,10 @@ impl SubscriptionApi {
                     self.cool(id, &model, reason, until);
                     continue;
                 }
+                if status == StatusCode::BAD_REQUEST && unsupported_audio(&value, &body) {
+                    audio_rejected = true;
+                    continue;
+                }
                 return error(
                     status,
                     "pool_upstream_rejected",
@@ -894,6 +963,10 @@ impl SubscriptionApi {
                 Ok(Prepared::Retry(value)) => {
                     if let Some((reason, until)) = recoverable(&value, retry_after) {
                         self.cool(id, &model, reason, until);
+                        continue;
+                    }
+                    if unsupported_audio(&value, &body) {
+                        audio_rejected = true;
                         continue;
                     }
                     return error(
@@ -970,13 +1043,28 @@ impl SubscriptionApi {
                     return response;
                 }
                 Err(_) => {
-                    return error(
-                        StatusCode::BAD_GATEWAY,
-                        "pool_stream_error",
-                        "账户池上游在有效输出前中断",
-                    );
+                    let failure = StudyFailure::Stream;
+                    if let Some(backoff) = study {
+                        backoff.record(id, &model, failure);
+                        if !retried_transport {
+                            retried_transport = true;
+                            last_failure = Some(failure);
+                            continue;
+                        }
+                    }
+                    return failure.response();
                 }
             }
+        }
+        if let Some(failure) = last_failure {
+            return failure.response();
+        }
+        if audio_rejected {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "pool_audio_unsupported",
+                "本次请求或对话历史包含音频，当前没有可用账户能用所选模型处理音频。请换用支持音频的模型，或等支持音频的账户恢复额度后重试。",
+            );
         }
         if busy {
             return error(
