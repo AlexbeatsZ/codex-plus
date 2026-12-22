@@ -245,6 +245,22 @@ impl AccountVault {
         &self.paths
     }
 
+    /// Read only the responding seat's display name. Do not snapshot the live account.
+    pub(crate) fn study_label(&self, record_id: &str) -> Result<Option<String>> {
+        validate_record_id(record_id)?;
+        let _guard = self.lock_vault()?;
+        if let Some(label) = self.read_aliases_unlocked()?.remove(record_id)
+            && !label.trim().is_empty()
+        {
+            return Ok(Some(label));
+        }
+        Ok(self.load_unlocked(record_id)?.name.filter(|name| {
+            !name.trim().is_empty()
+                && name.chars().count() <= 128
+                && !name.chars().any(char::is_control)
+        }))
+    }
+
     pub fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
         let _guard = self.lock_vault()?;
         self.snapshot_live_unlocked()?;
@@ -943,6 +959,10 @@ mod tests {
             .unwrap();
         assert_eq!(renamed.alias.as_deref(), Some("工作主号"));
         assert_eq!(
+            vault.study_label(&renamed.record_id).unwrap().as_deref(),
+            Some("工作主号")
+        );
+        assert_eq!(
             vault.list_accounts().unwrap()[0].alias.as_deref(),
             Some("工作主号")
         );
@@ -969,6 +989,10 @@ mod tests {
             .rename_account(&account.record_id, Some("  "))
             .unwrap();
         assert_eq!(vault.list_accounts().unwrap()[0].alias, None);
+        assert_eq!(
+            vault.study_label(&renamed.record_id).unwrap().as_deref(),
+            Some("Tester")
+        );
         // Deleting an account also cleans up its stored alias.
         vault
             .rename_account(&account.record_id, Some("临时号"))

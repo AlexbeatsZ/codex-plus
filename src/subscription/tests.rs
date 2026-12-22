@@ -642,6 +642,60 @@ async fn quota_fails_over_and_next_request_skips_cooled_account() {
     assert!(!f.router.cooling(&f.ids[0], "other-model"));
 }
 #[tokio::test]
+async fn prelude_stream_failure_cools_account_and_fails_over_before_output() {
+    let f = fixture().await;
+    mount(&f, "a", 200, String::new()).await;
+    mount(&f, "b", 200, success()).await;
+    let backoff = StudyBackoff::default();
+    let response = f
+        .router
+        .responses_with_backoff(HeaderMap::new(), request(), Some(&backoff))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-codex-plus-account-record"], f.ids[1]);
+    let text = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(std::str::from_utf8(&text).unwrap().contains("b-response"));
+    let requests = upstream_requests(&f).await;
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].headers["chatgpt-account-id"], "a");
+    assert_eq!(requests[1].headers["chatgpt-account-id"], "b");
+    assert!(backoff.cooling(&f.ids[0], "gpt-test").is_some());
+    assert!(backoff.cooling(&f.ids[0], "another-model").is_none());
+    assert!(!f.router.cooling(&f.ids[0], "gpt-test"));
+}
+
+#[tokio::test]
+async fn only_shale_retries_an_empty_stream_and_only_before_content() {
+    let f = fixture().await;
+    mount(&f, "a", 200, String::new()).await;
+    mount(&f, "b", 200, success()).await;
+    assert_eq!(send(&f).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(upstream_requests(&f).await.len(), 1);
+
+    let f = fixture().await;
+    mount(
+        &f,
+        "a",
+        200,
+        event(json!({"type":"response.output_text.delta","delta":"部分正文"})),
+    )
+    .await;
+    mount(&f, "b", 200, success()).await;
+    let backoff = StudyBackoff::default();
+    let response = f
+        .router
+        .responses_with_backoff(HeaderMap::new(), request(), Some(&backoff))
+        .await;
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body = std::str::from_utf8(&bytes).unwrap();
+    assert!(body.contains("部分正文") && body.contains("upstream_stream_error"));
+    assert_eq!(upstream_requests(&f).await.len(), 1);
+}
+#[tokio::test]
 async fn exhausted_account_without_reserves_is_retried_after_a_bounded_cooldown() {
     let f = fixture().await;
     mount(
@@ -1694,6 +1748,7 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
     assert_eq!(list["proof"], mac("server"));
     assert_eq!(list["imageInput"], true);
     assert_eq!(list["functionTools"], true);
+    assert_eq!(list["assistantCommentary"], true);
     let stamp = list["quotas"][0]["updatedAt"].as_u64().unwrap();
     assert!((now * 1000..=unix_now() * 1000).contains(&stamp));
     assert_eq!(
@@ -1790,6 +1845,13 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
         json!([{"type":"input_text","text":"next"},{"type":"input_image","image_url":png}])
     );
     if let Some(script) = std::env::var_os("SHALE_TEST_CLIENT") {
+        AccountVault::new(paths.clone())
+            .rename_account(&f.ids[0], Some("学习一号"))
+            .unwrap();
+        AccountVault::new(paths.clone())
+            .rename_account(&f.ids[1], Some("学习二号"))
+            .unwrap();
+        mount(&f, "b", 200, success().replace("OK", "OK (B)")).await;
         let mut store = crate::providers::ProviderStore::default();
         store.upsert(serde_json::from_value(json!({"name":"Study fixture","baseUrl":f.server.uri(),"apiKey":"external-only","protocol":"responses","enabled":true,"models":[{"modelId":"gpt-test","visible":true,"toolMode":"direct"}]})).unwrap()).unwrap();
         store.save(paths).unwrap();
@@ -1818,7 +1880,9 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
             .collect();
         for (i, b) in bodies.iter().enumerate() {
             assert_eq!(b["input"].as_array().unwrap().len(), 1 + i * 2);
-            assert_eq!(b["input"][0]["content"][1]["image_url"], png);
+            let first = b["input"][0]["content"].as_str().unwrap();
+            assert!(first.contains("![[05 附件/Pasted image "));
+            assert!(!b.to_string().contains("base64,"));
             if i > 0 {
                 assert!(b["input"][2]["content"].is_string());
             }
@@ -1846,6 +1910,9 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
 #[tokio::test]
 async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
     let f = fixture().await;
+    AccountVault::new(f.router.paths.clone())
+        .rename_account(&f.ids[0], Some("学习一号"))
+        .unwrap();
     let paths = &f.router.paths;
     crate::native_gateway::archive_official(
         paths,
@@ -1900,6 +1967,16 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
         "tools":[{"type":"function","name":"read_file","description":"read note","parameters":{"type":"object","properties":{}},"strict":false}]});
     let res = post(&turn).send().await.unwrap();
     assert_eq!(res.status(), 200);
+    assert!(!res.headers().contains_key("x-codex-plus-account-record"));
+    let account = res.headers()["x-shale-account"].to_str().unwrap();
+    assert!(!account.contains(&f.ids[0]));
+    let (_, label) = account.split_once('.').unwrap();
+    assert_eq!(
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(label)
+            .unwrap(),
+        "学习一号".as_bytes()
+    );
     let text = res.text().await.unwrap();
     assert!(
         text.contains("response.output_item.done")
@@ -1920,6 +1997,7 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
         json!([call, result, result]),
         json!([call, result, call, result]),
         json!([{"type":"function_call","call_id":"fixture-id","name":"other","arguments":"{}"},result]),
+        json!([{"type":"message","role":"user","phase":"commentary","content":"不允许"},call,result]),
         json!([{"type":"reasoning","encrypted_content":"","summary":[]},call,result]),
     ] {
         turn["toolItems"] = invalid;
@@ -1927,10 +2005,11 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
     }
     turn["toolItems"] = json!([{"type":"item_reference","id":"remote"}]);
     assert_eq!(post(&turn).send().await.unwrap().status(), 422);
-    turn["toolItems"] =
-        json!([{"type":"reasoning","encrypted_content":"fixture","summary":[]},call,result]);
+    turn["toolItems"] = json!([{"type":"reasoning","encrypted_content":"fixture","summary":[]},{"type":"message","role":"assistant","phase":"commentary","content":"先读取文件。"},call,result,
+        {"type":"function_call","call_id":"bad","name":"unknown","arguments":"{}"},
+        {"type":"function_call_output","call_id":"bad","output":"{\"error\":\"未知工具\"}"}]);
     let mut too_large = turn.clone();
-    too_large["toolItems"][2]["output"] = json!("token ".repeat(8000));
+    too_large["toolItems"][3]["output"] = json!("token ".repeat(8000));
     assert_eq!(post(&too_large).send().await.unwrap().status(), 413);
     let res = post(&turn).send().await.unwrap();
     assert_eq!(res.status(), 200);
@@ -1949,5 +2028,7 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
         &body["input"].as_array().unwrap()[1..],
         turn["toolItems"].as_array().unwrap()
     );
+    assert_eq!(body["input"][2]["content"], "先读取文件。");
+    assert_eq!(body["input"][4]["output"], "example");
     broker.shutdown().await;
 }
