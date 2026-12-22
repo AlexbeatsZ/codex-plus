@@ -9,6 +9,7 @@ const TRACE_CHUNK: u64 = 1024 * 1024;
 const TRACE_LIMIT: u64 = LIMIT as u64 + TRACE_CHUNK;
 const SESSION_META_LIMIT: u64 = 512 * 1024;
 const MAX_FORK_DEPTH: usize = 2;
+const MAX_HISTORY_LINKS: usize = 32;
 type Evidence = (PathBuf, Option<Value>, Option<u64>);
 type EvidenceCache = HashMap<(PathBuf, String, String), Evidence>;
 static EVIDENCE: OnceLock<Mutex<EvidenceCache>> = OnceLock::new();
@@ -128,11 +129,18 @@ pub(crate) fn metadata(headers: &HeaderMap, body: &Value) -> anyhow::Result<Valu
 
 fn scan_rollout_tail(
     path: &Path,
+    prefix: Option<(u64, u64)>,
     budget: &mut u64,
     mut visitor: impl FnMut(&str) -> ControlFlow<()>,
 ) -> anyhow::Result<()> {
     let mut file = fs::File::open(path)?;
     let mut end = file.metadata()?.len();
+    let mut boundary = None;
+    if let Some((offset, ordinal)) = prefix {
+        anyhow::ensure!(offset > 0 && offset <= end, "会话历史字节边界无效");
+        end = offset;
+        boundary = Some(ordinal);
+    }
     let earliest = end.saturating_sub(*budget);
     let mut carry = Vec::new();
     // Skip large image/tool records without holding or deserializing them. Only
@@ -143,6 +151,15 @@ fn scan_rollout_tail(
         file.seek(SeekFrom::Start(start))?;
         let mut bytes = Vec::new();
         (&mut file).take(end - start).read_to_end(&mut bytes)?;
+        if let Some(ordinal) = boundary.take() {
+            let tail = bytes.strip_suffix(b"\n").context("会话历史边界不完整")?;
+            let last = tail.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+            let row: Value = serde_json::from_slice(last).context("会话历史末行无效")?;
+            anyhow::ensure!(
+                row["ordinal"].as_u64().and_then(|n| n.checked_add(1)) == Some(ordinal),
+                "会话历史序号不匹配"
+            );
+        }
         bytes.extend_from_slice(&carry);
         let first_line_end = bytes.iter().position(|b| *b == b'\n');
         let complete = if start == 0 {
@@ -177,7 +194,7 @@ fn read_evidence(paths: &AccountPaths, thread: &str, turn: &str) -> anyhow::Resu
             failure = Some(anyhow::anyhow!("本轮会话记录超出扫描范围"));
             return true;
         }
-        let result = scan_rollout_tail(path, &mut remaining, |line| {
+        let result = scan_rollout_tail(path, None, &mut remaining, |line| {
             if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
                 return ControlFlow::Continue(());
             }
@@ -222,7 +239,7 @@ fn settings_keep_model(payload: &Value, expected_model: &str) -> bool {
     true
 }
 
-fn session_meta(path: &Path) -> Option<Value> {
+fn session_header(path: &Path) -> Option<Value> {
     let file = fs::File::open(path).ok()?;
     let mut buf = Vec::new();
     file.take(SESSION_META_LIMIT).read_to_end(&mut buf).ok()?;
@@ -231,7 +248,87 @@ fn session_meta(path: &Path) -> Option<Value> {
     if record["type"] != "session_meta" {
         return None;
     }
-    Some(record["payload"].clone())
+    Some(record)
+}
+
+fn session_meta(path: &Path) -> Option<Value> {
+    Some(session_header(path)?["payload"].take())
+}
+
+// In paginated rollouts history_base.thread_id can identify a physical
+// segment, not another conversation. Never read the abandoned suffix of a
+// retried turn, or select an arbitrary older file for the logical thread.
+fn previous_segment(
+    paths: &AccountPaths,
+    thread: &str,
+    path: &Path,
+) -> anyhow::Result<Option<(PathBuf, (u64, u64))>> {
+    let Some(header) = session_header(path) else {
+        return Ok(None);
+    };
+    let meta = &header["payload"];
+    let base = &meta["history_base"];
+    if meta["history_mode"] != "paginated"
+        || base.is_null()
+        || base["thread_id"] == meta["forked_from_id"] && !meta["forked_from_id"].is_null()
+    {
+        return Ok(None);
+    }
+    let id = base["thread_id"].as_str().context("缺少前段身份")?;
+    uuid::Uuid::parse_str(id).context("前段身份无效")?;
+    let ordinal = base["end_ordinal_exclusive"]
+        .as_u64()
+        .context("缺少历史序号")?;
+    let offset = base["end_byte_offset"].as_u64().context("缺少历史边界")?;
+    anyhow::ensure!(
+        meta["id"] == thread && header["ordinal"] == ordinal && id != thread,
+        "会话历史引用无效"
+    );
+    let suffix = format!("-{thread}_{id}");
+    let prev = rollout(paths, thread, |p| {
+        p.file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.ends_with(&suffix))
+    })?;
+    let h = session_header(&prev).context("无法读取会话历史头")?;
+    anyhow::ensure!(
+        h["payload"]["id"] == thread
+            && h["payload"]["history_mode"] == "paginated"
+            && h["ordinal"].as_u64().is_some_and(|n| n < ordinal),
+        "会话历史链不连续"
+    );
+    Ok(Some((prev, (offset, ordinal))))
+}
+
+// Only the official slug and its exact subscription route can be equivalent.
+// Do not use labels, shared hashes alone or arbitrary third-party routes.
+fn subscription_peer<'a>(models: &'a [Value], model: &Value) -> Option<&'a str> {
+    let slug = model["slug"].as_str()?;
+    if model["tool_mode"] != "code_mode_only" {
+        return None;
+    }
+    models.iter().find_map(|candidate| {
+        let other = candidate["slug"].as_str()?;
+        let (official, pool) = if crate::subscription::is_pool_route(slug) {
+            (other, slug)
+        } else {
+            (slug, other)
+        };
+        (!is_managed_route(official)
+            && crate::subscription::route_id(official) == pool
+            && [
+                "context_window",
+                "max_context_window",
+                "effective_context_window_percent",
+                "comp_hash",
+                "tool_mode",
+                "supports_search_tool",
+                "auto_compact_token_limit",
+            ]
+            .iter()
+            .all(|key| model[*key] == candidate[*key]))
+        .then_some(other)
+    })
 }
 
 fn read_fork_parent(path: &Path) -> Option<String> {
@@ -260,6 +357,7 @@ fn find_continuity_evidence(
     thread: &str,
     anchor: Option<(&str, &Path)>,
     expected_model: &str,
+    peer: Option<&str>,
     expected_window: u64,
     expected_hash: &str,
     depth: usize,
@@ -267,7 +365,7 @@ fn find_continuity_evidence(
     if depth > MAX_FORK_DEPTH {
         return Ok(None);
     }
-    let (skip_after_turn, path) = match anchor {
+    let (skip_after_turn, mut path) = match anchor {
         Some((turn, path)) => (Some(turn), path.to_owned()),
         None => (None, rollout(paths, thread, |_| true)?),
     };
@@ -276,110 +374,139 @@ fn find_continuity_evidence(
     let mut prior_context: Option<Value> = None;
     let mut prior_window: Option<u64> = None;
     let mut broken = false;
+    let mut selected = false;
+    let accepts_model = |slug: &Value, selected: bool| {
+        slug == expected_model || (selected && peer.is_some_and(|s| slug == s))
+    };
 
     let mut budget = TRACE_LIMIT;
-    scan_rollout_tail(&path, &mut budget, |line| {
-        if !seen_anchor {
-            if let Some(cur_turn) = skip_after_turn
-                && line.contains("\"task_started\"")
-                && let Ok(record) = serde_json::from_str::<Value>(line)
-                && record["type"] == "event_msg"
-                && record["payload"]["type"] == "task_started"
-                && record["payload"]["turn_id"] == cur_turn
-            {
-                seen_anchor = true;
+    let mut prefix = None;
+    for hop in 0..=MAX_HISTORY_LINKS {
+        let length = prefix.map_or(fs::metadata(&path)?.len(), |(offset, _)| offset);
+        let complete_scan = length <= budget;
+        scan_rollout_tail(&path, prefix, &mut budget, |line| {
+            if !seen_anchor {
+                if let Some(cur_turn) = skip_after_turn
+                    && line.contains("\"task_started\"")
+                    && let Ok(record) = serde_json::from_str::<Value>(line)
+                    && record["type"] == "event_msg"
+                    && record["payload"]["type"] == "task_started"
+                    && record["payload"]["turn_id"] == cur_turn
+                {
+                    seen_anchor = true;
+                }
+                return ControlFlow::Continue(());
             }
-            return ControlFlow::Continue(());
-        }
 
-        if let Some(target) = prior_turn.as_deref() {
-            if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
+            if let Some(target) = prior_turn.as_deref() {
+                if !line.contains("\"turn_context\"") && !line.contains("\"task_started\"") {
+                    return ControlFlow::Continue(());
+                }
+                let Ok(record) = serde_json::from_str::<Value>(line) else {
+                    return ControlFlow::Continue(());
+                };
+                let payload = &record["payload"];
+                if record["type"] == "turn_context"
+                    && prior_context.is_none()
+                    && payload["turn_id"] == target
+                {
+                    prior_context =
+                        Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
+                }
+                if record["type"] == "event_msg"
+                    && payload["type"] == "task_started"
+                    && payload["turn_id"] == target
+                {
+                    prior_window = payload["model_context_window"].as_u64();
+                    return ControlFlow::Break(());
+                }
+                if prior_context.is_some() && prior_window.is_some() {
+                    return ControlFlow::Break(());
+                }
+                return ControlFlow::Continue(());
+            }
+
+            if !line.contains("\"task_complete\"")
+                && !line.contains("\"thread_settings_applied\"")
+                && !line.contains("\"turn_context\"")
+                && !line.contains("\"task_started\"")
+            {
                 return ControlFlow::Continue(());
             }
             let Ok(record) = serde_json::from_str::<Value>(line) else {
                 return ControlFlow::Continue(());
             };
             let payload = &record["payload"];
-            if record["type"] == "turn_context"
-                && prior_context.is_none()
-                && payload["turn_id"] == target
-            {
-                prior_context =
-                    Some(json!({"model":payload["model"],"comp_hash":payload["comp_hash"]}));
-            }
-            if record["type"] == "event_msg"
-                && payload["type"] == "task_started"
-                && payload["turn_id"] == target
-            {
-                prior_window = payload["model_context_window"].as_u64();
-                return ControlFlow::Break(());
-            }
-            if prior_context.is_some() && prior_window.is_some() {
-                return ControlFlow::Break(());
-            }
-            return ControlFlow::Continue(());
-        }
-
-        if !line.contains("\"task_complete\"")
-            && !line.contains("\"thread_settings_applied\"")
-            && !line.contains("\"turn_context\"")
-            && !line.contains("\"task_started\"")
-        {
-            return ControlFlow::Continue(());
-        }
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
-            return ControlFlow::Continue(());
-        };
-        let payload = &record["payload"];
-        if record["type"] == "event_msg" {
-            match payload["type"].as_str() {
-                Some("thread_settings_applied") => {
-                    if !settings_keep_model(payload, expected_model) {
-                        broken = true;
-                        return ControlFlow::Break(());
-                    }
-                }
-                Some("task_complete") => {
-                    if payload["error"].is_null() {
-                        if let Some(id) = payload["turn_id"].as_str() {
-                            prior_turn = Some(id.to_owned());
-                        } else {
+            if record["type"] == "event_msg" {
+                match payload["type"].as_str() {
+                    Some("thread_settings_applied") => {
+                        if settings_keep_model(payload, expected_model) {
+                            selected = true;
+                        } else if !selected
+                            || !peer.is_some_and(|s| settings_keep_model(payload, s))
+                        {
                             broken = true;
                             return ControlFlow::Break(());
                         }
                     }
-                }
-                Some("task_started") => {
-                    if payload["model_context_window"].as_u64() != Some(expected_window) {
-                        broken = true;
-                        return ControlFlow::Break(());
+                    Some("task_complete") => {
+                        if payload["error"].is_null() {
+                            if let Some(id) = payload["turn_id"].as_str() {
+                                prior_turn = Some(id.to_owned());
+                            } else {
+                                broken = true;
+                                return ControlFlow::Break(());
+                            }
+                        }
                     }
+                    Some("task_started") => {
+                        if payload["model_context_window"].as_u64() != Some(expected_window) {
+                            broken = true;
+                            return ControlFlow::Break(());
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
+            } else if record["type"] == "turn_context"
+                && (!accepts_model(&payload["model"], selected)
+                    || payload["comp_hash"].as_str() != Some(expected_hash))
+            {
+                broken = true;
+                return ControlFlow::Break(());
             }
-        } else if record["type"] == "turn_context"
-            && (payload["model"].as_str() != Some(expected_model)
-                || payload["comp_hash"].as_str() != Some(expected_hash))
-        {
-            broken = true;
-            return ControlFlow::Break(());
-        }
-        ControlFlow::Continue(())
-    })?;
+            ControlFlow::Continue(())
+        })?;
 
-    if broken {
-        return Ok(None);
-    }
-    if let (Some(ctx), Some(win)) = (prior_context, prior_window) {
-        if win == expected_window && ctx["model"].as_str() == Some(expected_model) {
-            return Ok(Some(ctx));
+        if broken || !seen_anchor {
+            return Ok(None);
         }
-        return Ok(None);
+        if let (Some(mut ctx), Some(win)) = (prior_context.take(), prior_window) {
+            if win == expected_window
+                && accepts_model(&ctx["model"], selected)
+                && ctx["comp_hash"] == expected_hash
+            {
+                // The most recent settings supply the requested route. Only the
+                // capability version is inherited, never the old route binding.
+                ctx["model"] = json!(expected_model);
+                return Ok(Some(ctx));
+            }
+            return Ok(None);
+        }
+        // Never splice a successful turn together across two segments.
+        if prior_turn.is_some() || !complete_scan || budget == 0 {
+            return Ok(None);
+        }
+        if let Some((previous, end)) = previous_segment(paths, thread, &path)? {
+            if hop == MAX_HISTORY_LINKS {
+                return Ok(None);
+            }
+            path = previous;
+            prefix = Some(end);
+            continue;
+        }
+        break;
     }
-    if seen_anchor
-        && prior_turn.is_none()
-        && fs::metadata(&path)?.len() <= TRACE_LIMIT
-        && let Some(parent_id) = read_fork_parent(&path)
+    if let Some(parent_id) = read_fork_parent(&path)
         && parent_id != thread
     {
         return find_continuity_evidence(
@@ -387,6 +514,7 @@ fn find_continuity_evidence(
             &parent_id,
             None,
             expected_model,
+            None,
             expected_window,
             expected_hash,
             depth + 1,
@@ -438,16 +566,14 @@ pub(super) fn verify(
                 .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
         })
         && let Some(requested_model) = body["model"].as_str()
-        && let Some(expected_hash) = models
-            .iter()
-            .find(|m| m["slug"] == requested_model)
-            .and_then(|m| m["comp_hash"].as_str())
-            .filter(|h| !h.is_empty())
+        && let Some(requested) = models.iter().find(|m| m["slug"] == requested_model)
+        && let Some(expected_hash) = requested["comp_hash"].as_str().filter(|h| !h.is_empty())
         && let Some(verified) = find_continuity_evidence(
             paths,
             thread,
             Some((turn, &path)),
             requested_model,
+            subscription_peer(models, requested),
             actual_window,
             expected_hash,
             0,

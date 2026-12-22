@@ -1552,3 +1552,95 @@ fn paginated_rollout_never_joins_partial_records_from_separate_files() {
         client_metadata::verify(&paths, &models, &HeaderMap::new(), &body, &["astra"]).is_err()
     );
 }
+
+#[test]
+fn paginated_pre_turn_follows_exact_prefix_and_verified_subscription_alias() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    let dir = paths.codex_home.join("sessions/fixture");
+    fs::create_dir_all(&dir).unwrap();
+    let uuid = || uuid::Uuid::new_v4().to_string();
+    let (thread, first, retry, active, turn) = (uuid(), uuid(), uuid(), uuid(), uuid());
+    let file = |id: &str| dir.join(format!("rollout-fixture-{thread}_{id}.jsonl"));
+    let header = |n: u64, base: Value| {
+        json!({"ordinal":n,"type":"session_meta","payload":{
+            "id":thread,"history_mode":"paginated","history_base":base
+        }})
+    };
+    let settings = |n: u64, slug: &str| {
+        json!({"ordinal":n,"type":"event_msg","payload":{
+            "type":"thread_settings_applied","thread_settings":{"model":slug,"collaboration_mode":{"settings":{"model":slug}}}
+        }})
+    };
+    let rows = |records: &[Value]| records.iter().map(|r| format!("{r}\n")).collect::<String>();
+    let pool = crate::subscription::route_id("astra");
+    let native = json!({"slug":"astra","context_window":272000,"comp_hash":"3000","tool_mode":"code_mode_only"});
+    let mut alias = native.clone();
+    alias["slug"] = json!(pool);
+    let models = [native, alias];
+    let original = rows(&[
+        header(0, Value::Null),
+        json!({"ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"old","model_context_window":258400}}),
+        json!({"ordinal":2,"type":"turn_context","payload":{"turn_id":"old","model":"astra","comp_hash":"3000"}}),
+        json!({"ordinal":3,"type":"event_msg","payload":{"type":"task_complete","turn_id":"old"}}),
+        settings(4, "astra"),
+    ]);
+    // A discarded branch has conflicting settings. Never consult that suffix.
+    fs::write(
+        file(&first),
+        format!("{original}{}\n", settings(5, "other")),
+    )
+    .unwrap();
+    let base = |id: &str, n: u64, size: usize| json!({"thread_id":id,"end_ordinal_exclusive":n,"end_byte_offset":size});
+    let middle = rows(&[
+        header(5, base(&first, 5, original.len())),
+        settings(6, "astra"),
+    ]);
+    fs::write(file(&retry), &middle).unwrap();
+    let start = json!({"ordinal":9,"type":"event_msg","payload":{"type":"task_started","turn_id":turn,"model_context_window":258400}});
+    let write = |link: Value, selection: &str| {
+        fs::write(
+            file(&active),
+            rows(&[header(7, link), settings(8, selection), start.clone()]),
+        )
+        .unwrap();
+    };
+    let verify = |catalog: &[Value], slug: &str, kind: &str| {
+        let meta = json!({"thread_id":thread,"turn_id":turn,"model":slug,"request_kind":kind,
+            "compaction":{"trigger":"auto","phase":"pre_turn","reason":"context_limit"}});
+        let body = json!({"model":slug,"tools":[{"type":"custom","name":"exec"}],
+            "client_metadata":{"x-codex-turn-metadata":meta.to_string()}});
+        client_metadata::verify(&paths, catalog, &HeaderMap::new(), &body, &[slug])
+    };
+    let link = base(&retry, 7, middle.len());
+    write(link.clone(), "astra");
+    verify(&models, "astra", "compaction").unwrap();
+    assert!(verify(&models, &pool, "compaction").is_err());
+    write(link.clone(), &pool);
+    verify(&models, &pool, "compaction").unwrap();
+    assert!(verify(&models, &pool, "turn").is_err());
+    for (key, value) in [
+        ("comp_hash", json!("old")),
+        ("context_window", json!(500000)),
+        ("tool_mode", json!("direct")),
+        ("slug", json!("other")),
+    ] {
+        let mut changed = models.clone();
+        changed[0][key] = value;
+        assert!(verify(&changed, &pool, "compaction").is_err(), "{key}");
+    }
+    for bad in [
+        base(&retry, 7, middle.len() - 1),
+        base(&retry, 7, middle.len() + 1),
+        base(&retry, 8, middle.len()),
+        base(&retry, 7, middle.find('\n').unwrap() + 1),
+        base(&active, 7, middle.len()),
+        base(&uuid(), 7, middle.len()),
+    ] {
+        write(bad, &pool);
+        assert!(verify(&models, &pool, "compaction").is_err());
+    }
+    write(link, &pool);
+    fs::write(file(&first), original.replace(&thread, &uuid())).unwrap();
+    assert!(verify(&models, &pool, "compaction").is_err());
+}
