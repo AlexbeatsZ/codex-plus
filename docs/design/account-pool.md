@@ -315,7 +315,7 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 - 续轮在顶层 `toolItems` 按顺序发送已声明函数的 `function_call`（call_id、name、arguments）和 `function_call_output`（call_id、output）。标识唯一，输出逐一匹配，最后一项必须为调用结果。可附 `reasoning` 的 encrypted_content 与 summary（summary_text 数组）。不传上游的 id、status 及其他字段。订阅池有工具时会请求返回加密推理内容。
 - Broker 将工具声明和记录计入原有窗口预算，并将记录追加到上游 input。模型只发出函数调用时也保持流式事件。工具中间过程不在 Broker 持久化。使用 `cargo test --locked shale_` 检查合成订阅请求、函数事件、结果回放、预算和拒绝路径。
 - 流式完成事件保留上游提供的 response.usage，包括 input_tokens、input_tokens_details.cached_tokens、output_tokens。缺少用量时本接口不补估计值。
-- 经校验的模型目录顶层 `quotas` 为已保存订阅账号数组。只列出 `label`（订阅账号 N）、可选的 `updatedAt`、`windows`。窗口仅含 `name`、0–100 的 `remaining` 及可选的 `resetsAt`。两个时间均为 Unix 毫秒。池内账号按调度设置顺序优先，其他账号接在后面。序号随成员和排序变化，不能用于账号绑定。
+- 经校验的模型目录顶层 `quotas` 为已保存订阅账号数组。只列出 `label`（当前别名，未设置时为订阅账号 N）、可选的 `updatedAt`、`windows`。窗口仅含 `name`、0–100 的 `remaining` 及可选的 `resetsAt`。两个时间均为 Unix 毫秒。池内账号按调度设置顺序优先，其他账号接在后面。序号随成员和排序变化，不能用于账号绑定。
 - 目录按本机账号文件名清点，不读取凭据内容，也不查询上游。金额、邮箱、原始账号名和标识均不返回。当前进程已有的用量查询及响应事件可更新内存快照，快照时间仅表示最近一次观测。已过重置时间的窗口和无效百分比省略。若没有可用快照，windows 为空数组，省略 updatedAt，不表示额度为零。该视图不参与调度。
 - 正式启动与 --attach-existing 都需取得 launcher 独占锁，--broker-only 仅供隔离 debug 测试。已有进程必须等待下次显式启动新版，不能直接让两个正式 Broker 共用日用目录。
 
@@ -323,4 +323,4 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 
 模型目录的 modelTest 表示支持 POST /shale/v1/model-test。复用学习接口认证，仅接受 overview、start、status、rescore。BridgeService 由启动器共享，测试、互斥、进度、历史与离线评分见 api-provider-routing.md。复用其他项目代码前须重新审查两边 docs/design/ 的数据边界。
 
-启用的订阅模型可按已保存席位单独勾选，独立测试不使用学习会话调度。外部 API 仅列启用且可见的型号。服务端按当前额度展示顺序、真实席位和本次启动凭证派生选择标识，开始时重新校验，拒绝旧标识。历史按当前编号展示，无法映射的只显示历史来源。不得把来源密钥、账号身份、原始样本、上游错误正文或通用桥调用传到 Shale。
+启用的订阅模型可按已保存席位单独勾选，独立测试不使用学习会话调度。外部 API 仅列启用且可见的型号。服务端按当前额度展示顺序、真实席位和本次启动凭证派生选择标识，开始时重新校验，拒绝旧标识。历史按当前别名或编号展示，无法映射的只显示历史来源。0.3.56 起额度、测试与历史仅读取独立别名文件，按席位重查当前别名，同名追加序号。不得把来源密钥、原始账号身份、原始样本、上游错误正文或通用桥调用传到 Shale。
