@@ -116,6 +116,7 @@ test("model test menu opens a selectable API model fingerprint panel", async () 
     assert.equal(dom.window.document.querySelector("#codex-plus-model-test-modal h2").textContent, "模型测试");
     const models = dom.window.document.querySelectorAll("[data-test-model]");
     assert.equal(models.length, 2);
+    assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /cp-model-test-model input\[type="checkbox"\].*appearance:auto!important/);
     dom.window.document.querySelector("[data-test-select-all]").click();
     await flush();
     dom.window.document.querySelector("[data-test-run]").click();

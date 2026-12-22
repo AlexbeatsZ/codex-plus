@@ -183,7 +183,8 @@
       .cp-model-test-model { display:flex; align-items:center; gap:9px; min-height:38px; border-bottom:1px solid var(--cp-divider); padding:0 11px; cursor:pointer; }
       .cp-model-test-model:last-child { border-bottom:0; }
       .cp-model-test-model:hover { background:var(--cp-surface-hover); }
-      .cp-model-test-model input { width:16px; height:16px; accent-color:var(--cp-accent); }
+      .cp-model-test-model input[type="checkbox"] { appearance:auto!important; -webkit-appearance:checkbox!important; position:static!important; display:inline-block!important; flex:0 0 auto!important; width:16px!important; height:16px!important; min-width:16px!important; min-height:16px!important; margin:0 2px 0 0!important; padding:0!important; opacity:1!important; visibility:visible!important; accent-color:var(--cp-accent); background:initial!important; border:initial!important; cursor:pointer; }
+      .cp-model-test-model input[type="checkbox"]:checked { appearance:auto!important; -webkit-appearance:checkbox!important; }
       .cp-model-test-model-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
       .cp-model-test-model-id { margin-left:auto; color:var(--cp-muted); font:10px ui-monospace,monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .cp-model-test-empty { border:1px solid var(--cp-border); border-radius:10px; padding:24px 12px; color:var(--cp-muted); background:var(--cp-surface); text-align:center; font-size:12px; }
@@ -607,7 +608,8 @@
       || temp?.longTermPercent != null
       || temp?.durationMinutes != null
       || temp?.untilReset === "short"
-      || temp?.untilReset === "long";
+      || temp?.untilReset === "long"
+      || (Array.isArray(temp?.timeRanges) && temp.timeRanges.length > 0);
   }
 
   function isTemporary(config, id) {
@@ -763,6 +765,15 @@
         ? `直到下次周刷新（${core.formatUtc8Reset(resetAt)}）移出池`
         : "直到下次周刷新移出池");
     }
+    if (Array.isArray(temp?.timeRanges) && temp.timeRanges.length) {
+      const format = (value) => {
+        const minutes = Number(value);
+        if (!Number.isFinite(minutes)) return "--:--";
+        return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+      };
+      parts.push(`时间段 ${temp.timeRanges.map((range) => `${format(range?.startMinutes)}-${format(range?.endMinutes)}`).join("、")}（UTC+8）移出池`);
+    }
+    if (temp?.autoJoin) parts.push("自动加入");
     return parts.join(" · ");
   }
 
