@@ -1,7 +1,7 @@
 {
   "channel": "base",
   "branch": "main",
-  "version": "0.3.53",
+  "version": "0.3.54",
   "components": [
     "local-tools"
   ]
