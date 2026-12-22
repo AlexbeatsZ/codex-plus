@@ -2032,3 +2032,5 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
     assert_eq!(body["input"][4]["output"], "example");
     broker.shutdown().await;
 }
+
+mod audio;
