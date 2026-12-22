@@ -752,6 +752,7 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   const calls = [];
   let manageUsageClicks = 0;
   let pollActivity;
+  let reopenRecent = false;
   let activity = { status: "ok", recordIds: [], official: true };
   const interrupted = deferred();
   let interruptNext = false;
@@ -763,7 +764,7 @@ test("enhances bottom-left native usage popover with segmented all-account quota
       status: "ok",
       accounts: [
         { recordId: "one", accountId: "workspace", name: "Beats Alex", alias: "工作主号", email: "alex@example.com", plan: "Plus", active: true, quotaInUse: false },
-        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false, quotaInUse: true },
+        { recordId: "two", accountId: "workspace", name: "Xia", alias: "研究池", email: "xia@example.com", plan: "Business", active: false, quotaInUse: !reopenRecent, quotaRecent: reopenRecent },
       ],
     };
     if (path === "/accounts/usage") return {
@@ -827,6 +828,7 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   assert.equal(rowTwo.querySelector(".cp-pop-dot").dataset.inUse, "true");
   assert.match(menu.querySelector(".cp-pop-legend").textContent, /当前登录/);
   assert.match(menu.querySelector(".cp-pop-legend").textContent, /正在使用额度/);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /使用中 · 研究池/);
   rowTwo.dispatchEvent(new dom.window.MouseEvent("mouseenter", { bubbles: false }));
   assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
 
@@ -858,6 +860,22 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   assert.equal(menu.querySelector('[data-cp-pop-row="two"]').dataset.inUse, "false");
   assert.equal(originalDot.dataset.inUse, "false");
   assert.doesNotMatch(rowTwo.title, /正在使用额度/);
+  // A complete short request between polls is visible without claiming it's in flight.
+  activity = { recordIds: [], recentRecordIds: ["two"], official: true };
+  pollActivity();
+  await flush();
+  assert.equal(originalDot.dataset.recent, "true");
+  assert.equal(originalDot.dataset.inUse, "false");
+  assert.match(rowTwo.title, /近 30 秒/);
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池 \(Xia\)/);
+  list.dispatchEvent(new dom.window.MouseEvent("mouseleave"));
+  assert.match(menu.querySelector("[data-cp-pop-detail]").textContent, /使用中 · 工作主号.*近 30 秒 · 研究池/);
+  activity = { recordIds: [], recentRecordIds: [], official: true };
+  pollActivity();
+  await flush();
+  assert.equal(originalDot.dataset.recent, "false");
+  assert.doesNotMatch(menu.querySelector("[data-cp-pop-detail]").textContent, /研究池/);
+  assert.equal(list.scrollTop, 61);
   assert.ok(refresh === menu.querySelector("[data-cp-pop-refresh]"));
   assert.equal(menu.querySelector('[data-cp-pop-row="one"]').dataset.active, "true");
   assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 2);
@@ -880,6 +898,7 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   await flush();
 
   interruptNext = false;
+  reopenRecent = true;
   const menu2 = mountNativePopover();
   await flush(6);
   assert.equal(menu2.getAttribute("data-cp-usage-tab"), "current");
@@ -891,6 +910,44 @@ test("enhances bottom-left native usage popover with segmented all-account quota
   await flush();
   assert.equal(menu2.querySelector("[data-cp-pop-refresh]").disabled, false);
   assert.match(menu2.querySelector('[data-cp-pop-row="one"]').textContent, /63%/);
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-dot').dataset.recent, "true");
+  assert.match(menu2.querySelector("[data-cp-pop-detail]").textContent, /近 30 秒 · 研究池/);
+  activity = { recordIds: ["two"], recentRecordIds: ["two"], official: false };
+  pollActivity();
+  await flush();
+  const liveDot = menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-dot');
+  assert.equal(liveDot.dataset.recent, "false");
+  assert.equal(liveDot.dataset.inUse, "true");
+  // Long tool work outlasts both the SSE and the recent-activity window.
+  let taskReads = 0;
+  dom.window.__codexPlusModelRouting = { requestClient: () => ({
+    async sendRequest(method, params) {
+      assert.equal(method, "thread/list");
+      assert.equal(params.useStateDbOnly, true);
+      taskReads++;
+      return { data: [
+        { id: "a", model: "cp-pool-a", status: { type: "active" } },
+        { id: "b", model: "cp-pool-b", status: { type: "active" } },
+        { id: "idle", model: "cp-pool-c", status: { type: "idle" } },
+        { id: "official", model: "gpt-test", status: { type: "active" } },
+      ] };
+    },
+  }) };
+  activity = { recordIds: [], recentRecordIds: [], activeTasks: { two: 2 } };
+  for (let n = 0; n < 4; n++) {
+    pollActivity();
+    await flush();
+  }
+  assert.equal(taskReads, 1);
+  assert.deepEqual(Array.from(calls.filter(c => c.path === "/accounts/activity").at(-1).payload.activeThreads), ["a", "b"]);
+  assert.equal(liveDot.dataset.inUse, "false");
+  assert.equal(liveDot.dataset.recent, "false");
+  assert.equal(menu2.querySelector('[data-cp-pop-row="two"] .cp-pop-tasks').textContent, "任务 ×2");
+  assert.match(menu2.querySelector("[data-cp-pop-detail]").textContent, /任务中 · 研究池 ×2/);
+  activity = { recordIds: [], activeTasks: {} };
+  pollActivity();
+  await flush();
+  assert.equal(menu2.querySelector(".cp-pop-tasks"), null);
   assert.equal(calls.filter(call => call.path === "/accounts/usage").length, 6);
   menu2.querySelector("[data-cp-pop-open-accounts]").click();
   await flush(6);

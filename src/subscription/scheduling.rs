@@ -156,6 +156,29 @@ impl SubscriptionApi {
         counts
     }
 
+    // Read-only UI hint. Match only desktop-reported active pool threads, never
+    // infer activity from the scheduler's ten-minute load estimate.
+    pub(crate) fn active_task_counts(&self, threads: &Value) -> HashMap<String, usize> {
+        let mut counts = HashMap::new();
+        let Some(ids) = threads.as_array() else {
+            return counts;
+        };
+        let bindings = self.affinity.lock().unwrap();
+        let now = unix_now();
+        let mut seen = HashSet::new();
+        for id in ids.iter().take(50).filter_map(Value::as_str) {
+            if id.is_empty() || id.len() > 512 || !seen.insert(id) {
+                continue;
+            }
+            if let Some(binding) = bindings.get(&format!("thread-id:{id}"))
+                && now.saturating_sub(binding.touched_at) < 3600
+            {
+                *counts.entry(binding.record_id.clone()).or_default() += 1;
+            }
+        }
+        counts
+    }
+
     pub(super) fn bound_account(&self, key: Option<&str>) -> Option<String> {
         self.affinity
             .lock()

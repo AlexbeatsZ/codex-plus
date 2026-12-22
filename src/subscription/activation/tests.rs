@@ -294,7 +294,8 @@ async fn recent_and_inflight_pool_accounts_are_not_activated() {
         fixture.api.quota_activity(),
         (
             HashSet::from([fixture.ids[1].clone(), fixture.ids[2].clone()]),
-            false
+            false,
+            HashSet::new()
         )
     );
     drop(recent);
@@ -513,16 +514,48 @@ async fn selected_login_starts_both_once_after_official_stream_closes() {
         .api
         .with_official_activity(async { Response::new(Body::from("ok")) })
         .await;
-    assert_eq!(f.api.quota_activity(), (HashSet::new(), true));
+    assert_eq!(
+        f.api.quota_activity(),
+        (HashSet::new(), true, HashSet::new())
+    );
     f.api.activate_idle_accounts().await.unwrap();
     assert!(f.server.received_requests().await.unwrap().is_empty());
     drop(stream);
-    assert_eq!(f.api.quota_activity(), (HashSet::new(), false));
+    assert_eq!(
+        f.api.quota_activity(),
+        (HashSet::new(), false, HashSet::new())
+    );
     f.api.activate_idle_accounts().await.unwrap();
     f.api.activate_idle_accounts().await.unwrap();
     assert_eq!(posts(&f).await, 1);
     assert_eq!(ledger(&f).len(), 2);
     assert_eq!(std::fs::read(f.api.paths.live_auth()).unwrap(), auth);
+}
+
+#[tokio::test]
+async fn recent_streams_expire_without_changing_busy_or_activation_state() {
+    let f = fixture().await;
+    let id = &f.ids[0];
+    drop(f.api.begin_foreground(id));
+    assert!(f.api.quota_activity().2.is_empty());
+    let mut first = f.api.begin_foreground(id);
+    let second = f.api.begin_foreground(id);
+    first.accepted = true;
+    drop(first);
+    assert!(f.api.quota_activity().2.is_empty());
+    assert!(f.api.is_foreground_busy(id));
+    drop(second);
+    assert_eq!(f.api.quota_activity().2, HashSet::from([id.clone()]));
+    assert!(!f.api.is_foreground_busy(id));
+    *f.api
+        .activity
+        .lock()
+        .unwrap()
+        .last_stream
+        .get_mut(id)
+        .unwrap() -= DISPLAY_RECENT;
+    assert!(f.api.quota_activity().2.is_empty());
+    assert!(!f.api.activation_idle(id).unwrap());
 }
 
 #[tokio::test]

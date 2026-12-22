@@ -30,8 +30,15 @@ impl BridgeService {
         let result = match path {
             "/accounts/list" => self.list().await,
             "/accounts/activity" => {
-                let (ids, official) = self.apis.subscription.quota_activity();
-                Ok(json!({"status": "ok", "recordIds": ids, "official": official}))
+                let (ids, official, recent) = self.apis.subscription.quota_activity();
+                let tasks = self
+                    .apis
+                    .subscription
+                    .active_task_counts(&payload["activeThreads"]);
+                Ok(json!({
+                    "status": "ok", "recordIds": ids, "official": official,
+                    "recentRecordIds": recent, "activeTasks": tasks
+                }))
             }
             "/accounts/usage" => self.usage(payload).await,
             "/accounts/reset-credits" => self.reset_credits(payload).await,
@@ -92,14 +99,16 @@ impl BridgeService {
         })
         .await
         .context("账户读取任务失败")??;
-        let (quota_in_use, official) = self.apis.subscription.quota_activity();
+        let (quota_in_use, official, recent) = self.apis.subscription.quota_activity();
         let accounts: Vec<Value> = accounts
             .into_iter()
             .map(|account| {
                 let busy =
                     quota_in_use.contains(&account.record_id) || (official && account.active);
+                let recently_used = !busy && recent.contains(&account.record_id);
                 let mut value = serde_json::to_value(account)?;
                 value["quotaInUse"] = Value::Bool(busy);
+                value["quotaRecent"] = Value::Bool(recently_used);
                 Ok(value)
             })
             .collect::<serde_json::Result<_>>()?;

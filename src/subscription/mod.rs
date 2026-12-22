@@ -768,7 +768,7 @@ impl SubscriptionApi {
             {
                 continue;
             }
-            let activity = match self.try_begin_foreground(id, reserve) {
+            let mut activity = match self.try_begin_foreground(id, reserve) {
                 Ok(Some(guard)) => guard,
                 Ok(None) => {
                     busy = true;
@@ -864,6 +864,7 @@ impl SubscriptionApi {
                         self.cool(id, &model, reason, until);
                     }
                     request.accepted(self, id, turn_state, &body);
+                    activity.accepted = true;
                     let child_sample = request.child_sample;
                     let router = self.clone();
                     let record = HeaderValue::from_str(id);
