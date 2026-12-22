@@ -48,6 +48,7 @@ impl BridgeService {
                     "activeTasks": tasks
                 }))
             }
+            "/answers/account" => self.answer_account(payload),
             "/accounts/usage" => self.usage(payload).await,
             "/accounts/reset-credits" => self.reset_credits(payload).await,
             "/accounts/reset-credits/consume" => self.consume_reset_credit(payload).await,

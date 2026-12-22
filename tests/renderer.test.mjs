@@ -133,8 +133,13 @@ test("model test panel can select a saved account and its subscription model", a
   const dom = setup(async (path, payload) => {
     calls.push({ path, payload });
     if (path === "/api-providers/list") return { status: "ok", providers: [] };
-    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [{ modelId: "gpt-sub", displayName: "订阅模型", visible: true }] }, accounts: [] };
-    if (path === "/accounts/list") return { status: "ok", accounts: [{ recordId: "a".repeat(64), email: "saved@example.com" }] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [
+      { recordId: "a".repeat(64), alias: "主号", name: "Alex", email: "saved@example.com" },
+      { recordId: "b".repeat(64), name: "Sam", email: "sam@example.com" },
+      { recordId: "c".repeat(64), alias: "备用", email: "backup@example.com" },
+      { recordId: "d".repeat(64), name: "Unknown@example.com", email: "unknown@example.com" },
+    ] };
     if (path === "/model-test/run") return { status: "ok", results: [] };
     return { status: "ok" };
   });
@@ -142,17 +147,47 @@ test("model test panel can select a saved account and its subscription model", a
     await flush();
     dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
     await flush(6);
-    assert.equal(dom.window.document.querySelectorAll('[data-test-source]').length, 1);
+    const panel = dom.window.document.querySelector("#codex-plus-model-test-modal");
+    assert.deepEqual([...panel.querySelectorAll(".cp-model-test-source .cp-model-test-model-name")].map(n => n.textContent),
+      ["主号 (Alex)", "Sam", "备用", "未命名账户"]);
+    assert.doesNotMatch(panel.innerHTML, /@example/);
+    const row = panel.querySelector("[data-test-model]").parentElement;
+    assert.equal(row.querySelector(".cp-model-test-model-name").textContent, "GPT-6.3 Astra");
+    assert.equal(row.querySelector(".cp-model-test-model-id").textContent, "gpt-6.3-astra");
     dom.window.document.querySelector("[data-test-select-all]").click();
     dom.window.document.querySelector("[data-test-run]").click();
     await flush(6);
     const run = calls.find((call) => call.path === "/model-test/run");
     assert.equal(run.payload.targets[0].kind, "account");
     assert.equal(run.payload.targets[0].recordId, "a".repeat(64));
-    assert.equal(run.payload.targets[0].modelId, "gpt-sub");
+    assert.equal(run.payload.targets[0].modelId, "gpt-6.3-astra");
+    assert.equal(run.payload.targets[0].label, "主号 (Alex) · GPT-6.3 Astra");
   } finally { dom.window.close(); }
 });
 
+
+test("mixed model tests show the subscription alias and retain each source ID", async () => {
+  let targets;
+  const dom = setup(async (path, payload) => {
+    if (path === "/api-providers/list") return { providers: [{ id: "ext", name: "API", models: [{ modelId: "vendor-sol", displayName: "gpt-6.2-sol" }] }] };
+    if (path === "/api-providers/subscription/get") return { config: { models: [{ modelId: "gpt-6.2-sol", displayName: "快速模型" }] } };
+    if (path === "/accounts/list") return { accounts: [{ recordId: "seat", name: "Alex" }] };
+    if (path === "/model-test/run") targets = payload.targets;
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    const doc = dom.window.document;
+    doc.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    doc.querySelector("[data-test-select-sources]").click();
+    assert.match(doc.querySelector("[data-test-model]").parentElement.textContent, /快速模型gpt-6.2-sol/);
+    doc.querySelector("[data-test-select-all]").click();
+    doc.querySelector("[data-test-run]").click();
+    await flush();
+    assert.deepEqual([...targets].map(t => t.modelId), ["vendor-sol", "gpt-6.2-sol"]);
+  } finally { dom.window.close(); }
+});
 
 test("model test intersects selected sources by default or custom model name", async () => {
   const calls = [];
@@ -1626,7 +1661,7 @@ test("re-injecting the bridge fails requests left over from the dead connection"
 
 test("fixed subscription API redirects to unified Account Management and saves order & models without switching login", async () => {
   const a="a".repeat(64), b="b".repeat(64), calls=[];
-  const models=[{modelId:"gpt-test",displayName:"My model",visible:true}];
+  const models=[{modelId:"gpt-6.2-sol",displayName:"GPT-6.2 Sol",visible:true}];
   const fixed={id:"chatgpt-subscription",kind:"subscription",fixed:true,name:"ChatGPT 订阅",enabled:false,models};
   const subSnapshot={config:{enabled:false,accountOrder:[a,b],accountPriority:[a,b],models,proxyUrl:""},accounts:[{recordId:a,email:"a@example.test"},{recordId:b,email:"b@example.test"}]};
   const dom=setup(async(path,payload)=>{
@@ -1635,7 +1670,7 @@ test("fixed subscription API redirects to unified Account Management and saves o
     if(path==="/api-providers/subscription/get")return {status:"ok",...subSnapshot};
     if(path==="/accounts/list")return {status:"ok",accounts:subSnapshot.accounts,subscription:{config:subSnapshot.config,quotaStates:[],schedulingStates:[],accountStates:[],blockedAccounts:[]}};
     if(path==="/accounts/usage")return {status:"ok",usage:{}};
-    if(path==="/api-providers/subscription/save")return {status:"ok",config:payload};
+    if(path==="/api-providers/subscription/save")return {status:"ok",config:{...payload,models:payload.models.map(m=>({...m,displayName:m.displayName || "GPT-6.2 Sol"}))}};
     return {status:"ok",models:[]};
   });
   dom.window.__codexPlusApi.open();await flush();
@@ -1647,7 +1682,9 @@ test("fixed subscription API redirects to unified Account Management and saves o
   assert.equal(modal.querySelector('input[name="apiKey"]'),null);
   assert.equal(modal.querySelector('input[name="baseUrl"]'),null);
   modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
-  modal.querySelector('[data-pool-model-name="0"]').value="Custom name";
+  const aliasInput = () => modal.querySelector('[data-pool-model-name="0"]');
+  assert.equal(aliasInput().value,"GPT-6.2 Sol");
+  aliasInput().value="Custom name";
   modal.querySelector(`[data-drag-account="${b}"]`).dispatchEvent(new dom.window.Event("dragstart",{bubbles:true}));
   modal.querySelector('[data-insert="0"]').dispatchEvent(new dom.window.Event("drop",{bubbles:true,cancelable:true}));
   await flush(4);
@@ -1659,6 +1696,10 @@ test("fixed subscription API redirects to unified Account Management and saves o
   assert.equal(calls.some(c=>c.path==="/accounts/switch"),false);
   assert.ok(dom.window.document.querySelector('[data-codex-plus-account-item]'));
   assert.match(modal.textContent,/已自动保存/);
+  aliasInput().value = "";
+  aliasInput().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  await dom.window.__codexPlusAccounts.flushSaves();await flush(6);
+  assert.equal(aliasInput().value, "GPT-6.2 Sol");
   dom.window.close();
 });
 

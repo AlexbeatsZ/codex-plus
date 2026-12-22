@@ -24,6 +24,7 @@ const ROUTE_PREFIX: &str = "cp-pool-";
 pub const AUTO_REVIEW_MODEL: &str = "codex-auto-review";
 
 mod config;
+use config::FallbackTarget;
 pub use config::SubscriptionConfig;
 mod activation;
 mod cache;
@@ -97,6 +98,12 @@ struct AccountState {
 }
 
 impl SubscriptionApi {
+    fn reset_temporary_progress(&self, id: &str) {
+        let mut ledger = self.quota.temporary.lock().unwrap();
+        ledger.remove(id);
+        let _ = self.save_temporary_ledger(&ledger);
+    }
+
     pub fn new(paths: AccountPaths) -> Self {
         let rejected = std::fs::read(paths.state_dir.join("subscription-rejected.json"))
             .ok()
@@ -225,11 +232,30 @@ impl SubscriptionApi {
             let _guard = self.config_lock.lock().unwrap();
             config = SubscriptionConfig::load(&self.paths)?;
             for (id, rule) in config.account_temporary.clone() {
-                if !config.account_order.contains(&id)
-                    && rule.can_return()
-                    && let Some(reason) = self.check_temporary_time_only(&id, &rule)
-                {
-                    self.retire_temporary_unlocked(&mut config, &id, reason)?;
+                if !config.account_order.contains(&id) {
+                    if rule.auto_join {
+                        let outside_time = self.check_temporary_time_only(&id, &rule).is_some();
+                        let eligible = !outside_time
+                            && (!rule.needs_usage()
+                                || self.quota.latest_unexpired_usage(&id).is_some_and(|usage| {
+                                    self.evaluate_temporary_usage(&id, &usage, &rule)
+                                        == quota::ReserveStatus::Ready
+                                }));
+                        if eligible {
+                            let fallback = match rule.fallback.clone() {
+                                Some(FallbackTarget::Leave) | None => FallbackTarget::Auto,
+                                Some(value) => value,
+                            };
+                            let _ = config.move_account_to_fallback(&id, &fallback);
+                            config.account_temporary.insert(id.clone(), rule);
+                            config.write_unchecked(&self.paths)?;
+                            self.reset_temporary_progress(&id);
+                        }
+                    } else if rule.can_return()
+                        && let Some(reason) = self.check_temporary_time_only(&id, &rule)
+                    {
+                        self.retire_temporary_unlocked(&mut config, &id, reason)?;
+                    }
                 }
             }
         }
@@ -322,6 +348,31 @@ impl SubscriptionApi {
             let mut config = SubscriptionConfig::load(&self.paths)?;
             let temp_ids: Vec<_> = config.account_temporary.keys().cloned().collect();
             for id in temp_ids {
+                if !config.account_order.contains(&id) {
+                    let Some(rule) = config.account_temporary.get(&id).cloned() else {
+                        continue;
+                    };
+                    if rule.auto_join {
+                        let outside_time = self.check_temporary_time_only(&id, &rule).is_some();
+                        let eligible = !outside_time
+                            && (!rule.needs_usage()
+                                || self.quota.latest_unexpired_usage(&id).is_some_and(|usage| {
+                                    self.evaluate_temporary_usage(&id, &usage, &rule)
+                                        == quota::ReserveStatus::Ready
+                                }));
+                        if eligible {
+                            let fallback = match rule.fallback.clone() {
+                                Some(FallbackTarget::Leave) | None => FallbackTarget::Auto,
+                                Some(value) => value,
+                            };
+                            let _ = config.move_account_to_fallback(&id, &fallback);
+                            config.account_temporary.insert(id.clone(), rule);
+                            let _ = config.write_unchecked(&self.paths);
+                            self.reset_temporary_progress(&id);
+                        }
+                    }
+                    continue;
+                }
                 let Some(temp) = config
                     .account_temporary
                     .get(&id)
@@ -638,9 +689,9 @@ impl SubscriptionApi {
             } else {
                 Some(draft.models.as_slice())
             };
-            return Ok(
-                json!({"status":"ok", "models":crate::providers::rediscover_settings(previous,models)}),
-            );
+            let mut models = crate::providers::rediscover_settings(previous, models);
+            config::apply_model_defaults(&mut models);
+            return Ok(json!({"status":"ok", "models":models}));
         }
         bail!("参与账户均缺少有效凭据，请重新登录或导入最新 auth.json")
     }

@@ -223,11 +223,32 @@ pub(super) fn sync_temporary_time_fields(
     }
 }
 
+fn utc8_minute_of_day(now: i64) -> u16 {
+    (((now + 8 * 60 * 60).rem_euclid(24 * 60 * 60)) / 60) as u16
+}
+
+fn in_temporary_time_ranges(temp: &AccountTemporary, now: i64) -> bool {
+    if temp.time_ranges.is_empty() {
+        return true;
+    }
+    let minute = utc8_minute_of_day(now);
+    temp.time_ranges.iter().any(|range| {
+        if range.start_minutes < range.end_minutes {
+            minute >= range.start_minutes && minute < range.end_minutes
+        } else {
+            minute >= range.start_minutes || minute < range.end_minutes
+        }
+    })
+}
+
 pub(super) fn evaluate_temporary_time(
     progress: &TemporaryProgress,
     temp: &AccountTemporary,
     now: i64,
 ) -> Option<String> {
+    if !in_temporary_time_ranges(temp, now) {
+        return Some("当前不在任何临时时间段内，已自动移出额度池".into());
+    }
     if let Some(mins) = temp.duration_minutes
         && progress.expires_at.is_some_and(|exp| now >= exp)
     {
@@ -845,7 +866,7 @@ impl SubscriptionApi {
             .collect()
     }
 
-    fn save_temporary_ledger(
+    pub(super) fn save_temporary_ledger(
         &self,
         temporary: &HashMap<String, TemporaryProgress>,
     ) -> anyhow::Result<()> {
@@ -1042,9 +1063,22 @@ impl SubscriptionApi {
         let Some(temp) = config.account_temporary.get(id).cloned() else {
             return Ok(false);
         };
-        let fallback = temp.fallback.unwrap_or(FallbackTarget::Leave);
-        let (left_pool, dest_label) = config.move_account_to_fallback(id, &fallback);
-        let final_reason = if matches!(fallback, FallbackTarget::Leave) {
+        let fallback = temp.fallback.clone().unwrap_or(FallbackTarget::Leave);
+        let (left_pool, dest_label) = if temp.auto_join {
+            config.remove_from_slots(id);
+            config
+                .account_temporary
+                .insert(id.to_string(), temp.clone());
+            (
+                true,
+                "已自动移出额度池，等待条件重新满足后自动加入".to_string(),
+            )
+        } else {
+            config.move_account_to_fallback(id, &fallback)
+        };
+        let final_reason = if temp.auto_join {
+            format!("{reason}，已自动移出额度池，等待条件重新满足后自动加入")
+        } else if matches!(fallback, FallbackTarget::Leave) {
             if reason.contains("移出额度池") {
                 reason
             } else {

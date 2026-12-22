@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 34;
+  const VERSION = 35;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const TEST_ITEM_ATTR = "data-codex-plus-model-test-item";
@@ -246,7 +246,7 @@
 
   function modelTestSourceLabel(source) {
     if (source?.kind === "api") return source.name || "未命名 API";
-    return source?.alias || source?.email || source?.accountId || "未命名账户";
+    return accountLabel(source, false);
   }
 
   function modelTestSources() {
@@ -293,6 +293,7 @@
     const sources = modelTestSources().filter((source) => modelTestState.selectedSources.has(source.key));
     if (!sources.length) return [];
     const first = sources[0];
+    const account = sources.find((source) => source.kind === "account");
     const result = [];
     const seen = new Set();
     for (const candidate of first.models) {
@@ -310,10 +311,11 @@
       }
       if (!available) continue;
       seen.add(key);
+      const display = account ? matches[account.key] : candidate;
       result.push({
         key,
-        modelId: candidate.modelId,
-        displayName: candidate.displayName || candidate.modelId,
+        modelId: display.modelId,
+        displayName: display.displayName || display.modelId,
         matches,
       });
     }
@@ -339,7 +341,7 @@
     for (const key of [...modelTestState.selectedModels]) {
       if (!commonKeys.has(key)) modelTestState.selectedModels.delete(key);
     }
-    const sourceRows = sources.length ? sources.map((source) => `<label class="cp-model-test-model cp-model-test-source"><input type="checkbox" data-test-source="${esc(source.key)}" ${modelTestState.selectedSources.has(source.key) ? "checked" : ""}><span class="cp-model-test-source-kind">${source.kind === "api" ? "API" : "账户"}</span><span class="cp-model-test-model-name">${esc(source.label)}</span><span class="cp-model-test-model-id">${source.models.length} 个模型</span></label>`).join("") : '<div class="cp-model-test-empty">没有可用的 API 或账户。</div>';
+    const sourceRows = sources.length ? sources.map((source) => `<label class="cp-model-test-model cp-model-test-source"><input type="checkbox" data-test-source="${esc(source.key)}" ${modelTestState.selectedSources.has(source.key) ? "checked" : ""}><span class="cp-model-test-source-kind">${source.kind === "api" ? "API" : "账户"}</span><span class="cp-model-test-model-name" title="${esc(source.label)}">${esc(source.label)}</span><span class="cp-model-test-model-id">${source.models.length} 个模型</span></label>`).join("") : '<div class="cp-model-test-empty">没有可用的 API 或账户。</div>';
     const modelRows = commonModels.length ? commonModels.map((model) => `<label class="cp-model-test-model"><input type="checkbox" data-test-model="${esc(model.key)}" ${modelTestState.selectedModels.has(model.key) ? "checked" : ""}><span class="cp-model-test-model-name">${esc(model.displayName || model.modelId)}</span><span class="cp-model-test-model-id">${esc(model.modelId)}</span></label>`).join("") : '<div class="cp-model-test-empty">请选择至少一个来源。这里只显示所有已选来源都能匹配的模型，匹配默认模型名或自定义别名均可。</div>';
     const targetCount = modelTestState.selectedSources.size * modelTestState.selectedModels.size;
     const overLimit = targetCount > 64;
@@ -547,13 +549,18 @@
     const generation = viewGeneration;
     return () => generation === viewGeneration && !!body();
   }
-  function accountLabel(account) {
+  function accountLabel(account, includeEmail = true) {
     if (!account) return "账户已删除，请移出";
-    const alias = String(account.alias || "").trim();
-    const realName = account.name || account.email || "ChatGPT 账户";
-    const base = alias ? `${alias} (${realName})` : realName;
-    const email = account.email && account.email !== realName ? account.email : "";
-    return [base, email].filter(Boolean).join(" · ");
+    const email = String(account.email || "").trim().toLowerCase();
+    const namePart = (value) => {
+      const part = String(value || "").trim();
+      return part.toLowerCase() === email ? "" : part;
+    };
+    const alias = namePart(account.alias);
+    const realName = namePart(account.name);
+    const base = alias && realName ? `${alias} (${realName})` : alias || realName;
+    if (!includeEmail) return base || "未命名账户";
+    return [base, account.email].filter(Boolean).join(" · ") || "ChatGPT 账户";
   }
   function body() { return document.querySelector(`#${ROOT_ID} [data-api-body]`); }
 

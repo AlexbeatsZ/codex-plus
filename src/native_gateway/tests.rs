@@ -1431,7 +1431,7 @@ fn picker_names_keep_versions_and_custom_spelling() {
 }
 
 #[test]
-fn native_and_desktop_catalogs_agree_without_renaming_saved_models() {
+fn subscription_alias_is_shared_by_settings_and_catalogs_without_rewriting_disk() {
     let temp = tempfile::tempdir().unwrap();
     let paths = paths(&temp);
     fs::create_dir_all(&paths.codex_home).unwrap();
@@ -1458,7 +1458,26 @@ fn native_and_desktop_catalogs_agree_without_renaming_saved_models() {
     assert_eq!(result["models"][1]["display_name"], "Codex/GPT-6.3 Astra");
     assert_eq!(result["models"][1]["display_name"], desktop[0].display_name);
     assert_eq!(result["models"][1]["slug"], desktop[0].route_id);
-    assert_eq!(apis.list().unwrap()[0]["models"][0]["displayName"], slug);
+    assert_eq!(
+        apis.list().unwrap()[0]["models"][0]["displayName"],
+        "GPT-6.3 Astra"
+    );
+    assert_eq!(
+        apis.subscription.view().unwrap()["config"]["models"][0]["displayName"],
+        "GPT-6.3 Astra"
+    );
+    let file = paths.state_dir.join("subscription.json");
+    let mut stored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored["models"][0]["displayName"], slug);
+    stored["models"][0]["displayName"] = json!("gpt-6-MYname");
+    fs::write(&file, stored.to_string()).unwrap();
+    assert_eq!(
+        apis.catalog_checked().unwrap()[0].display_name,
+        "Codex/gpt-6-MYname"
+    );
+    let mut hidden = json!({"models":[result["models"][0].clone()]});
+    preload_subscription_metadata_for_paths(&paths, &mut hidden);
+    assert_eq!(hidden["models"][1]["display_name"], "Codex/gpt-6-MYname");
 }
 
 #[test]

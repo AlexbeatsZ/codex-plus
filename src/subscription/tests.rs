@@ -454,7 +454,11 @@ async fn native_mcp_auto_review_preserves_allow_and_deny_for_pool_and_external_a
     let Some(binary) = std::env::var_os("CODEX_PLUS_NATIVE_BIN") else {
         return;
     };
-    let f = fixture().await;
+    let mut f = fixture().await;
+    // This test asserts a specific seat across independent tasks. Give it
+    // explicit priority so active-session balancing cannot rotate the seat.
+    f.config.account_priority = vec![f.ids[0].clone()];
+    f.config.save(&f.router.paths).unwrap();
     Mock::given(method("POST"))
         .respond_with(|request: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
@@ -1282,6 +1286,45 @@ async fn terminal_refresh_failure_is_account_wide_and_does_not_repeat() {
             .count(),
         0
     );
+}
+
+#[tokio::test]
+async fn subscription_discovery_and_reset_share_default_aliases() {
+    let f = fixture().await;
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"models":[
+            {"slug":"gpt-6.3-astra"}, {"slug":"gpt-6.2-sol"}, {"slug":"gpt-6-luna"}, {"slug":"other-model"}
+        ]})))
+        .mount(&f.server)
+        .await;
+    let mut draft = f.config.clone();
+    draft.models.clear();
+    let discovered = f.router.discover(draft.clone()).await.unwrap();
+    let mut models = discovered["models"].clone();
+    for (i, name) in ["GPT-6.3 Astra", "GPT-6.2 Sol", "GPT-6 Luna", "other-model"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(models[i]["displayName"], *name);
+        assert_eq!(models[i]["visible"], true);
+    }
+    models[0]["displayName"] = json!("  ");
+    models[1]["displayName"] = json!("我的 Sol");
+    models[1]["visible"] = json!(false);
+    models[2]["displayName"] = models[2]["modelId"].clone();
+    let mut payload = json!(draft);
+    payload["enabled"] = json!(false);
+    payload["models"] = models;
+    let config: SubscriptionConfig = serde_json::from_value(payload).unwrap();
+    let saved = f.router.save(config.clone()).unwrap();
+    let result = &saved["config"]["models"];
+    assert_eq!(result[0]["displayName"], "GPT-6.3 Astra");
+    assert_eq!(result[0]["modelId"], "gpt-6.3-astra");
+    assert_eq!(result[1]["displayName"], "我的 Sol");
+    assert_eq!(result[1]["visible"], false);
+    assert_eq!(result[2]["displayName"], "GPT-6 Luna");
+    assert_eq!(&f.router.discover(config).await.unwrap()["models"], result);
 }
 
 #[tokio::test]

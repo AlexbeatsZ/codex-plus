@@ -1508,6 +1508,63 @@ async fn temporary_return_keeps_original_position_across_group_and_unassigned_mo
 }
 
 #[test]
+fn temporary_time_ranges_use_utc8_and_allow_multiple_or_windows() {
+    use config::TemporaryTimeRange;
+    let temp = AccountTemporary {
+        time_ranges: vec![
+            TemporaryTimeRange {
+                start_minutes: 9 * 60,
+                end_minutes: 10 * 60,
+            },
+            TemporaryTimeRange {
+                start_minutes: 22 * 60,
+                end_minutes: 2 * 60,
+            },
+        ],
+        ..Default::default()
+    };
+    let progress = TemporaryProgress::default();
+    // Unix epoch is 08:00 in UTC+8 and therefore outside both ranges.
+    assert!(evaluate_temporary_time(&progress, &temp, 0).is_some());
+    // 01:30 UTC is 09:30 in UTC+8 and is inside the first range.
+    assert!(evaluate_temporary_time(&progress, &temp, 90 * 60).is_none());
+    // 14:30 UTC is 22:30 in UTC+8 and is inside the cross-midnight range.
+    assert!(evaluate_temporary_time(&progress, &temp, 14 * 3600 + 30 * 60).is_none());
+}
+
+#[tokio::test]
+async fn auto_join_keeps_rule_and_rejoins_when_time_condition_is_ready() {
+    use config::{FallbackTarget, TemporaryTimeRange};
+    let mut f = fixture().await;
+    let id = f.ids[0].clone();
+    let now_minute = (((unix_now() as i64 + 8 * 60 * 60).rem_euclid(24 * 60 * 60)) / 60) as u16;
+    let start = (now_minute + 24 * 60 - 1) % (24 * 60);
+    let end = (now_minute + 2) % (24 * 60);
+    f.config.account_temporary.insert(
+        id.clone(),
+        AccountTemporary {
+            auto_join: true,
+            time_ranges: vec![TemporaryTimeRange {
+                start_minutes: start,
+                end_minutes: end,
+            }],
+            fallback: Some(FallbackTarget::Position { index: 0 }),
+            ..Default::default()
+        },
+    );
+    f.router.save(f.config.clone()).unwrap();
+    f.router
+        .retire_temporary_account(&id, "测试条件达成".into())
+        .unwrap();
+    let removed = SubscriptionConfig::load(&f.router.paths).unwrap();
+    assert!(!removed.account_order.contains(&id));
+    assert!(removed.account_temporary.get(&id).unwrap().auto_join);
+    let rejoined = f.router.scheduled_config().unwrap();
+    assert!(rejoined.account_order.contains(&id));
+    assert!(rejoined.account_temporary.get(&id).unwrap().auto_join);
+}
+
+#[test]
 fn temporary_leave_removes_the_last_slot_and_clears_legacy_order() {
     use config::{FallbackTarget, PoolSlot};
     let mut config = SubscriptionConfig {

@@ -52,7 +52,7 @@ pub struct SubscriptionConfig {
     pub account_priority_exit: HashMap<String, AccountTemporary>,
     #[serde(default)]
     pub force_priority: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "subscription_models")]
     pub models: Vec<crate::providers::SaveModel>,
     #[serde(default)]
     pub proxy_url: String,
@@ -86,6 +86,13 @@ pub enum TemporaryResetTarget {
     Long,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TemporaryTimeRange {
+    pub start_minutes: u16,
+    pub end_minutes: u16,
+}
+
 impl TemporaryResetTarget {
     pub fn label(self) -> &'static str {
         match self {
@@ -110,6 +117,14 @@ pub struct AccountTemporary {
     pub duration_minutes: Option<u32>,
     #[serde(default)]
     pub until_reset: Option<TemporaryResetTarget>,
+    /// Daily allowed time windows in UTC+8. Being outside every window is an
+    /// exit condition. A range may cross midnight.
+    #[serde(default)]
+    pub time_ranges: Vec<TemporaryTimeRange>,
+    /// Keep this rule after it exits and add the account back when conditions
+    /// become eligible again.
+    #[serde(default)]
+    pub auto_join: bool,
     #[serde(default)]
     pub fallback: Option<FallbackTarget>,
 }
@@ -122,13 +137,14 @@ impl AccountTemporary {
             || self.long_term_percent.is_some()
             || self.duration_minutes.is_some()
             || self.until_reset.is_some()
+            || !self.time_ranges.is_empty()
     }
 
     pub fn can_return(&self) -> bool {
         matches!(
             self.fallback,
             Some(FallbackTarget::Group { .. } | FallbackTarget::Position { .. })
-        )
+        ) || self.auto_join
     }
 
     pub fn needs_usage(&self) -> bool {
@@ -137,6 +153,27 @@ impl AccountTemporary {
             || self.short_term_percent.is_some()
             || self.long_term_percent.is_some()
             || self.until_reset.is_some()
+    }
+}
+
+// Both stored settings and editor drafts pass through this boundary. External
+// API discovery has its own provider-supplied names and must stay independent.
+fn subscription_models<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<crate::providers::SaveModel>, D::Error> {
+    let mut models = Vec::deserialize(deserializer)?;
+    apply_model_defaults(&mut models);
+    Ok(models)
+}
+
+pub(super) fn apply_model_defaults(models: &mut [crate::providers::SaveModel]) {
+    for model in models {
+        let name = model.display_name.trim();
+        if (name.is_empty() || name == model.model_id)
+            && let Some(default) = crate::providers::default_gpt_label(&model.model_id)
+        {
+            model.display_name = default;
+        }
     }
 }
 
@@ -446,6 +483,15 @@ impl SubscriptionConfig {
             {
                 bail!("剩余额度退出阈值须为 0 至 100 的整数");
             }
+            if exit.time_ranges.len() > 24
+                || exit.time_ranges.iter().any(|range| {
+                    range.start_minutes >= 24 * 60
+                        || range.end_minutes >= 24 * 60
+                        || range.start_minutes == range.end_minutes
+                })
+            {
+                bail!("优先退出时间段须为 00:00 至 23:59，且起止时间不能相同，最多 24 段");
+            }
             if !exit.enabled() {
                 bail!("优先退出条件须至少设置一项有效条件");
             }
@@ -484,6 +530,15 @@ impl SubscriptionConfig {
                 || temp.weekly_remaining_percent.is_some_and(|p| p > 100)
             {
                 bail!("剩余额度退出阈值须为 0 至 100 的整数");
+            }
+            if temp.time_ranges.len() > 24
+                || temp.time_ranges.iter().any(|range| {
+                    range.start_minutes >= 24 * 60
+                        || range.end_minutes >= 24 * 60
+                        || range.start_minutes == range.end_minutes
+                })
+            {
+                bail!("临时时间段须为 00:00 至 23:59，且起止时间不能相同，最多 24 段");
             }
             if let Some(FallbackTarget::Group { group_id }) = &temp.fallback
                 && !effective_groups.contains(group_id)

@@ -416,13 +416,8 @@ fn preload_subscription_metadata_for_paths(paths: &AccountPaths, client: &mut Va
                 .models
                 .iter()
                 .find(|model| model.model_id == id)
-                .map(|model| {
-                    if model.display_name.trim().is_empty() {
-                        model.model_id.clone()
-                    } else {
-                        model.display_name.clone()
-                    }
-                })
+                .filter(|model| !model.display_name.trim().is_empty())
+                .map(|model| model.display_name.clone())
         })
     });
 }
@@ -452,8 +447,7 @@ fn preload_subscription_metadata_impl(
         }
         let mut hidden = source.clone();
         hidden["slug"] = json!(alias);
-        let configured = configured_name(id).unwrap_or_else(|| id.to_owned());
-        let name = crate::providers::model_label(&configured);
+        let name = configured_name(id).unwrap_or_else(|| crate::providers::model_label(id));
         hidden["display_name"] = json!(format!("Codex/{name}"));
         hidden["visibility"] = json!("hide");
         hidden["upgrade"] = Value::Null;
@@ -1073,6 +1067,22 @@ pub fn native_thread_id(headers: &HeaderMap, body: &Value) -> anyhow::Result<Opt
         }
     }
     Ok(meta["thread_id"].as_str().map(str::to_owned))
+}
+
+/// Read the last provider route recorded for a conversation without changing
+/// the route file. Missing or stale entries deliberately return None.
+pub fn route_for_thread(paths: &AccountPaths, thread: &str) -> Option<String> {
+    if thread.is_empty() || thread.len() > 256 || thread.chars().any(char::is_control) {
+        return None;
+    }
+    let bytes = fs::read(paths.state_dir.join(THREAD_ROUTES)).ok()?;
+    let routes = serde_json::from_slice::<HashMap<String, ThreadRoute>>(&bytes).ok()?;
+    let entry = routes.get(thread)?;
+    let at = entry.at();
+    if at != 0 && crate::accounts::unix_now().saturating_sub(at) > THREAD_ROUTE_TTL_SECS {
+        return None;
+    }
+    Some(entry.route().to_owned())
 }
 
 /// Request identity used for routing. The native client also mirrors the

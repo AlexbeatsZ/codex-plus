@@ -6,12 +6,7 @@
 
 读取旧账户池时按记录 ID 去重，忽略已移除的记录，保留首次出现的顺序。名称相同的不同席位仍然独立。登录快照中的访问令牌已过期且同一席位的保存副本明确未过期时，保留保存副本。
 
-“API 接入”始终列出一个不可删除的“ChatGPT 订阅 API”（`chatgpt-subscription`），默认停用。
-它复用“切换账户”中已有的账户；勾选表示允许消耗该账户额度，默认进入自动分配池，
-不另建凭据管理。模型别名、可见性与普通 API 共用编辑器和重新发现规则。
-未勾选和后续新导入的账户都不自动参与。手动切换、导入、网页登录入口保持原有职责。
-
-“API 接入”的订阅账户用量概览先按手动优先顺序列出参与中的优先账户，从“优先 #1”连续编号。其余参与账户沿用原池内顺序，未参与账户排在最后。概览只调整显示，不改写账户顺序或会话绑定。
+0.3.53 起，固定订阅池（`chatgpt-subscription`）在「账户管理」中设置。「API 接入」只列出外接 API。订阅池默认停用，复用现有账户，未参与的账户不会因导入或手动登录自动加入。模型可见性和别名按模型 ID 保留，默认别名见 [模型路由设计](api-provider-routing.md#订阅模型别名)。
 
 0.3.51 起，账户管理页直接用拖动表达参与关系，不再提供「不参与 / 自动 / 优先」三段按钮。账户拖到自动小组内表示加入该组，拖到小组之间的插入线表示独立顺位，拖到「未参与」区域表示移出额度池。每行右侧保留临时开关、切换、刷新和删除，账户详情只在展开后显示。临时开关打开时记录当下的独立顺位或小组，之后允许继续拖动，临时条件首次达成时自动回到记录的位置。未设置条件的临时草稿不写入生产配置，避免半成品改变调度。
 
@@ -23,7 +18,7 @@
 
 配置在 `.codex-plus/subscription.json`，只保存启用、recordId 顺序、模型设置、逐账户保留额度及可选 HTTP 代理；
 失效凭据版本在 `.codex-plus/subscription-rejected.json`，不含 token。真实凭据仍只有账户 vault 一份。
-模型使用稳定的 `cp-pool-` routeId，显示为“订阅 · 模型别名”。
+模型使用稳定的 `cp-pool-` routeId，对话目录中显示为「Codex/模型别名」。
 
 订阅复用现有单一 broker，不增加程序或管理页面。0.3.8 新任务的原生 provider 统一为 `openai`，通过本机能力值入口由 routeId 进入订阅池；旧任务的 `codex-plus-account-pool` 表继续保留，
 声明 `capabilities.remote_compaction="v2"`、HTTP/SSE 和无需官方登录认证；普通 API 的
@@ -267,7 +262,7 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 0.3.31 将「额外优先池」与「临时加入」彻底拆分为两个正交维度（API 页 v22）：
 
 - **额外优先池**（`accountPriority` + 独立退出条件 `accountPriorityExit`，进度账本 `.codex-plus/subscription-priority-exit.json`）：决定已参与账户的手动优先顺序，可不设退出条件（保持优先直到手动移除），也可组合设 `weeklyRemainingPercent`（周剩余 ≤ 0–100%）、`durationMinutes`（1–43200 分钟）或 `untilReset: "long"`（周重置）。任一条件满足只移除 `accountPriority` 及 `accountPriorityExit`，保留 `accountOrder`、reserve、会话绑定与正交的 `accountTemporary`（恢复自动分配）。5h 耗尽、频率/模型限制、凭据故障仅影响可用性，不完成优先目标。完成日志写入 `subscription.priority_exit.completed`。
-- **临时加入**（独立 `accountTemporary`，进度账本 `.codex-plus/subscription-temporary.json`）：与优先池正交——任何账户均可独立「临时加入」（不强制进入优先池），也可同时点「加入优先池」，从而同时支持**不优先临时加入**与**优先临时加入**。至少设置一项条件才生效：`shortTermPercent`（5h 本次使用 1–100%）、`longTermPercent`（周本次使用 1–100%）、`durationMinutes`（1–43200 分钟）、`untilReset`（`"short"` 下次 5h 刷新 / `"long"` 下次周刷新）。任一条件达成后**彻底移出整个额度池**（同步移除 `accountOrder`、`accountPriority`、`accountPriorityExit` 与 `accountTemporary`），完成日志写入 `subscription.temporary.completed`。未参与账户仅通过「临时加入」建草稿时，在至少填一项条件前不写入 `accountOrder`。
+- **临时加入**（独立 `accountTemporary`，进度账本 `.codex-plus/subscription-temporary.json`）：与优先池正交——任何账户均可独立「临时加入」（不强制进入优先池），也可同时点「加入优先池」，从而同时支持**不优先临时加入**与**优先临时加入**。至少设置一项条件才生效：`shortTermPercent`（5h 本次使用 1–100%）、`longTermPercent`（周本次使用 1–100%）、`durationMinutes`（1–43200 分钟）、`untilReset`（`"short"` 下次 5h 刷新 / `"long"` 下次周刷新）或 `timeRanges`（多个每日时间段，分钟值按 UTC+8 解释，支持跨午夜）。所有条件采用“或”关系，任一条件触发即执行流转。超出全部 `timeRanges` 时自动移出额度池。开启 `autoJoin` 后保留规则，条件重新满足时自动加入并回到原记录位置，未参与账户默认加入自动分配池。未开启时沿用原有单次模式，完成后移除临时规则。未参与账户仅通过「临时加入」建草稿时，在至少填一项条件前不写入 `accountOrder`。
 - 兼容迁移：读取旧版 0.3.23–0.3.30 配置时，仅把已在 `accountPriority` 中且含 `weeklyRemainingPercent` 的 `accountTemporary` 条目迁入 `accountPriorityExit`，不再把普通临时加入账户强制推入优先池。
 - 达到目标的当前流继续完成；调度在同一请求内重新读取配置，避免重新套用已结束的条件。后台自动激活同时跳过优先账户与临时加入账户。
 

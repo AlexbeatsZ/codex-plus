@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 32;
+  const VERSION = 33;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -396,6 +396,12 @@
       .cp-pool-time-row { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
       .cp-pool-time-row .cp-field-inline { flex:1 1 130px; }
       .cp-pool-presets { display:inline-flex; flex-wrap:wrap; align-items:center; gap:6px; }
+      .cp-pool-time-section { display:grid; gap:6px; padding-top:2px; }
+      .cp-pool-time-section-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--cp-muted); font-size:11.5px; }
+      .cp-pool-time-ranges { display:grid; gap:6px; }
+      .cp-pool-time-range { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+      .cp-pool-time-input { width:106px; height:28px; padding:0 7px; }
+      .cp-pool-auto-join { padding-top:2px; }
       .cp-pool-preset { height:28px; border:1px solid var(--cp-border-strong); border-radius:7px; padding:0 10px; background:var(--cp-button); color:var(--cp-muted); font:inherit; font-size:11.5px; font-weight:500; cursor:pointer; transition:background-color .12s ease,border-color .12s ease,color .12s ease; }
       .cp-pool-preset:hover:not(:disabled) { color:var(--cp-text); background:var(--cp-surface-hover); }
       .cp-pool-preset[data-active="true"] { border-color:var(--cp-amber); background:var(--cp-amber-soft); color:var(--cp-amber-text-strong); }
@@ -1555,7 +1561,8 @@
       || temp?.longTermPercent != null
       || temp?.durationMinutes != null
       || temp?.untilReset === "short"
-      || temp?.untilReset === "long";
+      || temp?.untilReset === "long"
+      || (Array.isArray(temp?.timeRanges) && temp.timeRanges.length > 0);
   }
 
   function isPoolTemporary(config, id) {
@@ -1875,6 +1882,18 @@
       const resetAt = currentResetAt(id, "long");
       parts.push(resetAt ? `下次周重置（${core.formatUtc8Reset(resetAt)}）` : "下次周重置");
     }
+    if (Array.isArray(temp?.timeRanges) && temp.timeRanges.length) {
+      const formatRange = (range) => {
+        const toText = (value) => {
+          const minutes = Number(value);
+          if (!Number.isFinite(minutes)) return "--:--";
+          return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+        };
+        return `${toText(range?.startMinutes)}-${toText(range?.endMinutes)}`;
+      };
+      parts.push(`时间段 ${temp.timeRanges.map(formatRange).join("、")}（UTC+8）`);
+    }
+    if (temp?.autoJoin) parts.push("自动加入");
     if (!parts.length) return "";
     return `${parts.join(" · ")} → ${fallbackLabel(config, temp?.fallback, false)}`;
   }
@@ -1966,7 +1985,7 @@
       const visibleInput = root.querySelector(`[data-pool-model-visible="${i}"]`);
       if (visibleInput) model.visible = !!visibleInput.checked;
       const nameInput = root.querySelector(`[data-pool-model-name="${i}"]`);
-      if (nameInput) model.displayName = nameInput.value || model.modelId;
+      if (nameInput) model.displayName = nameInput.value;
     });
   }
 
@@ -1975,6 +1994,7 @@
     // While a condition is incomplete, never save a temporary drag as permanent.
     for (const [id, temp] of Object.entries(config.accountTemporary || {})) {
       if (hasTemporaryCondition(temp) && (config.accountOrder.includes(id)
+        || temp.autoJoin
         || ["position", "group"].includes(temp.fallback?.kind))) continue;
       if (!pending++) config = cloneJson(config);
       const original = state.poolSaved?.accountTemporary?.[id];
@@ -2059,6 +2079,17 @@
       if (generation !== state.poolGeneration || !state.pool) return;
       const unchanged = JSON.stringify(poolPayload(config).payload) === JSON.stringify(payload);
       state.poolSaved = cloneJson(result?.config || payload);
+      // Reflect the broker's default alias after a reset, without replacing a newer draft.
+      if (unchanged && result?.config?.models) {
+        state.poolModels.forEach((model, i) => {
+          const saved = result.config.models[i];
+          if (saved?.modelId !== model.modelId || !saved.displayName || saved.displayName === model.displayName) return;
+          const input = body?.querySelector(`[data-pool-model-name="${i}"]`);
+          if (input && input.value !== model.displayName) return;
+          model.displayName = saved.displayName;
+          if (input) input.value = saved.displayName;
+        });
+      }
       let configChanged = false;
       if (result?.config && unchanged && pending === 0 && poolPayload(config).pending === 0) {
         const normalized = normalizePoolConfig(result.config, state.accounts);
@@ -2130,11 +2161,32 @@
     const presets = [["short", "下次 5h 重置"], ["long", "下次周重置"]]
       .map(([preset, label]) => `<button type="button" class="cp-pool-preset" data-pool-temp-preset="${preset}" data-pool-temp-account="${escapeHtml(id)}" data-active="${temp?.untilReset === preset}" aria-pressed="${temp?.untilReset === preset}" ${disabled ? "disabled" : ""}>${label}</button>`)
       .join("");
+    const timeRanges = Array.isArray(temp?.timeRanges) ? temp.timeRanges : [];
+    const minuteToTime = (value) => {
+      const minutes = Number(value);
+      if (!Number.isFinite(minutes) || minutes < 0 || minutes >= 24 * 60) return "";
+      return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+    };
+    const timeRows = timeRanges.map((range, index) => `<div class="cp-pool-time-range" data-pool-temp-time-row="${index}">
+      <input class="cp-pool-input cp-pool-time-input" type="time" step="60" aria-label="临时时间段 ${index + 1} 开始时间（UTC+8）" data-pool-temp-time="startMinutes" data-pool-temp-time-index="${index}" value="${minuteToTime(range?.startMinutes)}" ${disabled ? "disabled" : ""}>
+      <span class="cp-field-unit">至</span>
+      <input class="cp-pool-input cp-pool-time-input" type="time" step="60" aria-label="临时时间段 ${index + 1} 结束时间（UTC+8）" data-pool-temp-time="endMinutes" data-pool-temp-time-index="${index}" value="${minuteToTime(range?.endMinutes)}" ${disabled ? "disabled" : ""}>
+      <button type="button" class="cp-pool-preset" data-pool-temp-time-remove="${index}" ${disabled ? "disabled" : ""}>删除</button>
+    </div>`).join("");
     const hint = temporaryHintText(id, temp, config);
+    const transitionText = temp?.autoJoin
+      ? "满足任一条件时移出，条件重新满足后自动加入。"
+      : "满足任一条件或关闭开关后自动归位。";
     return `<div class="cp-pool-temp-box" data-pool-temp-box="${escapeHtml(id)}">
-      <div class="cp-temp-banner">已记住原位置：<strong>${escapeHtml(fallbackLabel(config, temp.fallback))}</strong>。拖动到任意顺位或小组，满足任一条件或关闭开关后自动归位。</div>
+      <div class="cp-temp-banner">已记住原位置：<strong>${escapeHtml(fallbackLabel(config, temp.fallback))}</strong>。规则采用“或”关系，${transitionText}</div>
       <div class="cp-pool-cond-grid">${quotaFields}</div>
       <div class="cp-pool-time-row">${durationField}<div class="cp-pool-presets">${presets}</div></div>
+      <div class="cp-pool-time-section">
+        <div class="cp-pool-time-section-head"><span>每日时间段</span><span class="cp-detail-card-meta">UTC+8，超出所有时间段时移出</span></div>
+        <div class="cp-pool-time-ranges">${timeRows}</div>
+        <button type="button" class="cp-pool-preset" data-pool-temp-time-add ${disabled || timeRanges.length >= 24 ? "disabled" : ""}>＋ 添加时间段</button>
+      </div>
+      <label class="cp-switch-row cp-pool-auto-join"><span>自动加入</span><span class="cp-toggle" data-tone="amber"><input type="checkbox" data-pool-temp-auto-join data-pool-temp-account="${escapeHtml(id)}" ${temp?.autoJoin ? "checked" : ""} ${disabled ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>
       <div class="cp-pool-temp-hint" data-pool-temp-hint="${escapeHtml(id)}">${escapeHtml(hint || "设置至少一项条件后生效。")}</div>
     </div>`;
   }
@@ -2145,7 +2197,7 @@
     const busy = state.poolBusy;
     const order = config.accountOrder || [];
     const modelsMarkup = state.poolModels.length
-      ? `<div class="cp-pool-models">${state.poolModels.map((m, i) => `<div class="cp-pool-model"><input type="checkbox" data-pool-model-visible="${i}" ${m.visible ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-pool-model-id" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</span><input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" aria-label="模型显示名称" ${busy ? "disabled" : ""}></div>`).join("")}</div>`
+      ? `<div class="cp-pool-models">${state.poolModels.map((m, i) => `<div class="cp-pool-model"><input type="checkbox" data-pool-model-visible="${i}" ${m.visible ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-pool-model-id" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</span><input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" placeholder="留空恢复默认别名" aria-label="模型显示名称" ${busy ? "disabled" : ""}></div>`).join("")}</div>`
       : '<p class="cp-pool-note">暂无聚合模型；将账户加入顺序表后点击“读取模型”。</p>';
     const advanced = state.poolAdvancedOpen
       ? `<div class="cp-pool-advanced" data-pool-advanced>
@@ -2566,6 +2618,61 @@
         if (key === "durationMinutes" && value !== "") temp.untilReset = null;
         syncPoolDynamicDom(id);
         saveSoon(POOL_TYPING_DELAY);
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-time]").forEach((input) => {
+      input.addEventListener("input", () => {
+        const id = input.closest("[data-pool-temp-box]")?.dataset.poolTempBox;
+        const index = Number(input.dataset.poolTempTimeIndex);
+        const key = input.dataset.poolTempTime;
+        const temp = id && config.accountTemporary[id];
+        if (!temp || !Number.isInteger(index) || !["startMinutes", "endMinutes"].includes(key)) return;
+        const [hours, minutes] = String(input.value || "").split(":").map(Number);
+        temp.timeRanges ||= [];
+        temp.timeRanges[index] ||= { startMinutes: 9 * 60, endMinutes: 18 * 60 };
+        if (Number.isFinite(hours) && Number.isFinite(minutes)) {
+          temp.timeRanges[index][key] = hours * 60 + minutes;
+        } else {
+          temp.timeRanges.splice(index, 1);
+          renderAccounts();
+          saveSoon();
+          return;
+        }
+        syncPoolDynamicDom(id);
+        saveSoon(POOL_TYPING_DELAY);
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-time-add]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const id = button.closest("[data-pool-temp-box]")?.dataset.poolTempBox;
+        const temp = id && config.accountTemporary[id];
+        if (!temp) return;
+        temp.timeRanges ||= [];
+        if (temp.timeRanges.length >= 24) return;
+        temp.timeRanges.push({ startMinutes: 9 * 60, endMinutes: 18 * 60 });
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-time-remove]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const id = button.closest("[data-pool-temp-box]")?.dataset.poolTempBox;
+        const temp = id && config.accountTemporary[id];
+        const index = Number(button.dataset.poolTempTimeRemove);
+        if (!temp || !Array.isArray(temp.timeRanges) || !Number.isInteger(index)) return;
+        temp.timeRanges.splice(index, 1);
+        renderAccounts();
+        saveSoon();
+      });
+    });
+    body.querySelectorAll("[data-pool-temp-auto-join]").forEach((input) => {
+      input.addEventListener("change", () => {
+        const id = input.dataset.poolTempAccount;
+        const temp = config.accountTemporary[id];
+        if (!temp) return;
+        temp.autoJoin = input.checked;
+        syncPoolDynamicDom(id);
+        saveSoon();
       });
     });
     body.querySelectorAll("[data-pool-temp-preset]").forEach((button) => {

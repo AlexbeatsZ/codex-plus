@@ -208,6 +208,15 @@ impl SubscriptionApi {
             .map(|b| b.record_id.clone())
     }
 
+    pub(crate) fn account_for_thread(&self, thread_id: &str) -> Option<String> {
+        if thread_id.is_empty() || thread_id.len() > 256 || thread_id.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let key = format!("thread-id:{thread_id}");
+        self.bound_account(Some(&key))
+    }
+
     pub(super) fn bind_session(&self, key: Option<&str>, id: &str) {
         let Some(key) = key else { return };
         let now = unix_now();
