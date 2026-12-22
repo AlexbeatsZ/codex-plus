@@ -360,6 +360,7 @@ fn find_continuity_evidence(
     peer: Option<&str>,
     expected_window: u64,
     expected_hash: &str,
+    require_selection: bool,
     depth: usize,
 ) -> anyhow::Result<Option<Value>> {
     if depth > MAX_FORK_DEPTH {
@@ -450,6 +451,10 @@ fn find_continuity_evidence(
                         }
                     }
                     Some("task_complete") => {
+                        if require_selection && !selected {
+                            broken = true;
+                            return ControlFlow::Break(());
+                        }
                         if payload["error"].is_null() {
                             if let Some(id) = payload["turn_id"].as_str() {
                                 prior_turn = Some(id.to_owned());
@@ -460,7 +465,9 @@ fn find_continuity_evidence(
                         }
                     }
                     Some("task_started") => {
-                        if payload["model_context_window"].as_u64() != Some(expected_window) {
+                        if (require_selection && !selected)
+                            || payload["model_context_window"].as_u64() != Some(expected_window)
+                        {
                             broken = true;
                             return ControlFlow::Break(());
                         }
@@ -506,7 +513,8 @@ fn find_continuity_evidence(
         }
         break;
     }
-    if let Some(parent_id) = read_fork_parent(&path)
+    if !require_selection
+        && let Some(parent_id) = read_fork_parent(&path)
         && parent_id != thread
     {
         return find_continuity_evidence(
@@ -517,6 +525,7 @@ fn find_continuity_evidence(
             None,
             expected_window,
             expected_hash,
+            false,
             depth + 1,
         );
     }
@@ -558,15 +567,28 @@ pub(super) fn verify(
                 && compaction["phase"] == "pre_turn"
                 && compaction["reason"] != "model_downshift"
                 && compaction["reason"] != "comp_hash_changed"));
+    // Desktop can omit tools entirely on a v2 context-limit compaction.
+    // Require the terminal wire marker AND the current turn's explicit model
+    // selection in that case. Never infer a tool policy for normal inference.
+    let tool_free = body["tools"].is_null() || body["tools"].as_array().is_some_and(Vec::is_empty);
+    let tool_free_pre_turn = tool_free
+        && compaction["trigger"] == "auto"
+        && compaction["phase"] == "pre_turn"
+        && compaction["reason"] == "context_limit"
+        && body["input"]
+            .as_array()
+            .and_then(|items| items.last())
+            .is_some_and(|item| item["type"] == "compaction_trigger");
     if !current_context
         && pre_context_compaction
-        && body["tools"].as_array().is_some_and(|tools| {
-            tools
-                .iter()
-                .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
-        })
         && let Some(requested_model) = body["model"].as_str()
         && let Some(requested) = models.iter().find(|m| m["slug"] == requested_model)
+        && ((tool_free_pre_turn && requested["tool_mode"] == "code_mode_only")
+            || body["tools"].as_array().is_some_and(|tools| {
+                tools
+                    .iter()
+                    .any(|t| t["name"] == CODE_MODE_TOOL && t["type"] == "custom")
+            }))
         && let Some(expected_hash) = requested["comp_hash"].as_str().filter(|h| !h.is_empty())
         && let Some(verified) = find_continuity_evidence(
             paths,
@@ -576,6 +598,7 @@ pub(super) fn verify(
             subscription_peer(models, requested),
             actual_window,
             expected_hash,
+            tool_free,
             0,
         )?
     {

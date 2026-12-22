@@ -1278,6 +1278,33 @@ fn pre_turn_auto_compaction_reuses_same_model_continuity_and_rejects_drift() {
     )
     .unwrap();
     verify(pre_turn("context_limit")).unwrap();
+    // Desktop v2 can omit the entire tools field. Only a terminal trigger,
+    // matching current selection and confirmed previous capabilities suffice.
+    let desktop = |reason: &str| {
+        let mut body = pre_turn(reason);
+        body.as_object_mut().unwrap().remove("tools");
+        body["input"] = json!([{"type":"compaction_trigger"}]);
+        body
+    };
+    verify(desktop("context_limit")).unwrap();
+    let mut empty = desktop("context_limit");
+    empty["tools"] = json!([]);
+    verify(empty.clone()).unwrap();
+    empty["tools"] = json!([{"type":"function","name":"exec"}]);
+    assert!(verify(empty).is_err());
+    let mut stale = desktop("context_limit");
+    stale["input"] = json!([{"type":"compaction_trigger"},{"type":"message"}]);
+    assert!(verify(stale).is_err());
+    for reason in ["comp_hash_changed", "model_downshift", "unknown"] {
+        assert!(verify(desktop(reason)).is_err());
+    }
+    fs::write(&trace, format!("{initial}{complete}\n{started}\n")).unwrap();
+    assert!(verify(desktop("context_limit")).is_err());
+    fs::write(
+        &trace,
+        format!("{initial}{complete}\n{same_settings}\n{started}\n"),
+    )
+    .unwrap();
     assert!(verify(pre_turn("model_downshift")).is_err());
     assert!(verify(pre_turn("comp_hash_changed")).is_err());
     // Ordinary turn without its own turn_context must still be rejected.
@@ -1610,7 +1637,14 @@ fn paginated_pre_turn_follows_exact_prefix_and_verified_subscription_alias() {
             "compaction":{"trigger":"auto","phase":"pre_turn","reason":"context_limit"}});
         let body = json!({"model":slug,"tools":[{"type":"custom","name":"exec"}],
             "client_metadata":{"x-codex-turn-metadata":meta.to_string()}});
-        client_metadata::verify(&paths, catalog, &HeaderMap::new(), &body, &[slug])
+        let check = |request: &Value| {
+            client_metadata::verify(&paths, catalog, &HeaderMap::new(), request, &[slug])
+        };
+        let result = check(&body);
+        let desktop = json!({"model":slug,"input":[{"type":"compaction_trigger"}],"tools":[],
+            "client_metadata":body["client_metadata"]});
+        assert_eq!(result.is_ok(), check(&desktop).is_ok());
+        result
     };
     let link = base(&retry, 7, middle.len());
     write(link.clone(), "astra");
