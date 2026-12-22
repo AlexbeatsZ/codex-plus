@@ -405,6 +405,32 @@ fn catalog_with(
 // The renderer can select a newly enabled route before app-server refreshes.
 // Only augment the wire catalog, never the gateway's set of allowed routes.
 fn preload_subscription_metadata(client: &mut Value) {
+    preload_subscription_metadata_impl(client, |_| None);
+}
+
+fn preload_subscription_metadata_for_paths(paths: &AccountPaths, client: &mut Value) {
+    let config = crate::subscription::SubscriptionConfig::load(paths).ok();
+    preload_subscription_metadata_impl(client, |id| {
+        config.as_ref().and_then(|config| {
+            config
+                .models
+                .iter()
+                .find(|model| model.model_id == id)
+                .map(|model| {
+                    if model.display_name.trim().is_empty() {
+                        model.model_id.clone()
+                    } else {
+                        model.display_name.clone()
+                    }
+                })
+        })
+    });
+}
+
+fn preload_subscription_metadata_impl(
+    client: &mut Value,
+    configured_name: impl Fn(&str) -> Option<String>,
+) {
     let Some(models) = client["models"].as_array_mut() else {
         return;
     };
@@ -426,7 +452,8 @@ fn preload_subscription_metadata(client: &mut Value) {
         }
         let mut hidden = source.clone();
         hidden["slug"] = json!(alias);
-        let name = crate::providers::model_label(source["display_name"].as_str().unwrap_or(id));
+        let configured = configured_name(id).unwrap_or_else(|| id.to_owned());
+        let name = crate::providers::model_label(&configured);
         hidden["display_name"] = json!(format!("Codex/{name}"));
         hidden["visibility"] = json!("hide");
         hidden["upgrade"] = Value::Null;
@@ -678,7 +705,7 @@ pub async fn models(
             }
         };
         let mut client = catalog_with(&paths, &apis, &settings, official)?;
-        preload_subscription_metadata(&mut client);
+        preload_subscription_metadata_for_paths(&paths, &mut client);
         Ok(serde_json::to_vec(&client)?)
     })
     .await??;

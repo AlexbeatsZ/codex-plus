@@ -2,11 +2,13 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 32;
+  const VERSION = 33;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
+  const TEST_ITEM_ATTR = "data-codex-plus-model-test-item";
   const ACCOUNT_ATTR = "data-codex-plus-account-item";
   const ROOT_ID = "codex-plus-api-modal";
+  const TEST_ROOT_ID = "codex-plus-model-test-modal";
   const STYLE_ID = "codex-plus-api-style";
   const state = {
     unsubscribe: null,
@@ -33,6 +35,10 @@
 
   function cableIcon() {
     return `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 19h1a4 4 0 0 0 0-8h-1"></path><path d="M7 5H6a4 4 0 0 0 0 8h1"></path><line x1="8" x2="16" y1="12" y2="12"></line></svg>`;
+  }
+
+  function modelTestIcon() {
+    return `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v14H4z"></path><path d="M8 9h8M8 13h5"></path><path d="m16 17 2 2 3-3"></path></svg>`;
   }
 
   function closeIcon() {
@@ -160,6 +166,39 @@
       .cp-api-status[data-error="true"] { border-color:rgba(248,113,113,.4); color:#fca5a5; }
       .cp-api-empty { margin-top:12px; padding:60px 10px; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-muted); background:var(--cp-surface); text-align:center; font-size:13px; }
       .cp-api-close:focus-visible,.cp-api-button:focus-visible { outline:2px solid var(--cp-accent); outline-offset:2px; }
+      .codex-plus-model-test-menu-item .cp-api-menu-row { display:flex!important; width:100%!important; min-width:0; flex-direction:row!important; align-items:center!important; gap:8px!important; white-space:nowrap!important; }
+      .codex-plus-model-test-menu-item .cp-api-menu-row svg { flex:0 0 auto; width:16px; height:16px; opacity:.72; }
+      .cp-model-test-dialog { --cp-bg:#1f1f20; --cp-surface:#242425; --cp-surface-hover:#2a2a2c; --cp-border:#38383a; --cp-divider:#303032; --cp-text:#f0f0f1; --cp-muted:#9c9ca3; --cp-button:#29292b; --cp-accent:#339cff; width:min(760px,calc(100vw - 28px)); max-height:min(800px,calc(100vh - 28px)); display:flex; flex-direction:column; overflow:hidden; border:1px solid var(--cp-border); border-radius:12px; color:var(--cp-text); background:var(--cp-bg); box-shadow:0 24px 64px rgba(0,0,0,.48); color-scheme:dark; font-family:inherit; }
+      .cp-model-test-body { padding:12px 20px 20px; overflow:auto; }
+      .cp-model-test-columns { display:grid; grid-template-columns:minmax(220px,.82fr) minmax(280px,1.18fr); gap:14px; }
+      .cp-model-test-source-kind { flex:0 0 auto; min-width:34px; color:var(--cp-accent); font-size:10px; font-weight:700; letter-spacing:.02em; }
+      .cp-model-test-note { margin:0 0 14px; color:var(--cp-muted); font-size:12px; line-height:1.6; }
+      .cp-model-test-tabs { display:flex; gap:6px; margin-bottom:12px; }
+      .cp-model-test-tab { min-height:30px; border:1px solid var(--cp-border); border-radius:8px; padding:0 12px; color:var(--cp-muted); background:var(--cp-button); cursor:pointer; font-size:12px; }
+      .cp-model-test-tab[data-active="true"] { border-color:var(--cp-accent); color:#fff; background:var(--cp-accent); }
+      .cp-model-test-select { width:100%; min-height:34px; border:1px solid var(--cp-border); border-radius:8px; padding:0 10px; color:var(--cp-text); background:var(--cp-surface); font:inherit; }
+      .cp-model-test-section { margin-top:14px; }
+      .cp-model-test-section-title { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; color:var(--cp-text); font-size:12px; font-weight:600; }
+      .cp-model-test-models { overflow:hidden; border:1px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); }
+      .cp-model-test-model { display:flex; align-items:center; gap:9px; min-height:38px; border-bottom:1px solid var(--cp-divider); padding:0 11px; cursor:pointer; }
+      .cp-model-test-model:last-child { border-bottom:0; }
+      .cp-model-test-model:hover { background:var(--cp-surface-hover); }
+      .cp-model-test-model input { width:16px; height:16px; accent-color:var(--cp-accent); }
+      .cp-model-test-model-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+      .cp-model-test-model-id { margin-left:auto; color:var(--cp-muted); font:10px ui-monospace,monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-model-test-empty { border:1px solid var(--cp-border); border-radius:10px; padding:24px 12px; color:var(--cp-muted); background:var(--cp-surface); text-align:center; font-size:12px; }
+      .cp-model-test-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:14px; }
+      .cp-model-test-status { min-height:18px; color:var(--cp-muted); font-size:12px; line-height:18px; }
+      .cp-model-test-status[data-error="true"] { color:#fca5a5; }
+      .cp-model-test-results { display:grid; gap:10px; margin-top:16px; }
+      .cp-model-test-result { border:1px solid var(--cp-border); border-radius:10px; padding:11px 12px; background:var(--cp-surface); }
+      .cp-model-test-result-head { display:flex; justify-content:space-between; gap:10px; }
+      .cp-model-test-result-title { min-width:0; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .cp-model-test-result-meta { margin-top:3px; color:var(--cp-muted); font-size:11px; }
+      .cp-model-test-probe { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 10px; margin-top:9px; padding-top:9px; border-top:1px solid var(--cp-divider); font-size:11px; }
+      .cp-model-test-probe-label { color:var(--cp-muted); }
+      .cp-model-test-hash { color:var(--cp-muted); font:10px ui-monospace,monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      html.light .cp-model-test-dialog,html[data-theme="light"] .cp-model-test-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
       html.light .cp-api-dialog,html[data-theme="light"] .cp-api-dialog { --cp-bg:#fff; --cp-surface:#f7f7f8; --cp-surface-hover:#ececef; --cp-border:#dedee1; --cp-divider:#e7e7e9; --cp-text:#202123; --cp-muted:#6e6e75; --cp-button:#fff; color-scheme:light; box-shadow:0 24px 64px rgba(0,0,0,.2); }
       html.light .cp-api-input,html.light .cp-api-select,html[data-theme="light"] .cp-api-input,html[data-theme="light"] .cp-api-select { background:#fff; }
       html.light .cp-api-select,html[data-theme="light"] .cp-api-select { color-scheme:light; }
@@ -173,7 +212,7 @@
       html.light .cp-sub-health[data-kind="temporary_completed"],html[data-theme="light"] .cp-sub-health[data-kind="temporary_completed"] { color:#b45309; }
       html.light .cp-sub-health[data-kind="error"],html[data-theme="light"] .cp-sub-health[data-kind="error"] { color:#b91c1c; }
       html.light .cp-api-sub-overview,html[data-theme="light"] .cp-api-sub-overview { background:rgba(0,0,0,.015); }
-      @media(max-width:600px) { .cp-api-overlay{padding:8px}.cp-api-dialog{max-height:calc(100vh - 16px)}.cp-api-grid{grid-template-columns:1fr}.cp-api-model{grid-template-columns:auto 1fr}.cp-api-model-id{grid-column:2}.cp-api-row{grid-template-columns:1fr}.cp-sub-usage-item{grid-template-columns:auto 1fr}.cp-sub-usage-reset{grid-column:1/-1} }
+      @media(max-width:600px) { .cp-api-overlay{padding:8px}.cp-api-dialog{max-height:calc(100vh - 16px)}.cp-api-grid{grid-template-columns:1fr}.cp-api-model{grid-template-columns:auto 1fr}.cp-api-model-id{grid-column:2}.cp-api-row{grid-template-columns:1fr}.cp-sub-usage-item{grid-template-columns:auto 1fr}.cp-sub-usage-reset{grid-column:1/-1}.cp-model-test-columns{grid-template-columns:1fr} }
     `;
     document.head.appendChild(style);
   }
@@ -183,6 +222,239 @@
   const invoke = core.invoke;
   const mutationMayContainMenu = core.mutationMayContainMenu;
 
+  const modelTestState = {
+    apiProviders: [],
+    accounts: [],
+    accountModels: [],
+    selectedSources: new Set(),
+    selectedModels: new Set(),
+    loading: true,
+    running: false,
+    status: "",
+    error: false,
+    results: [],
+  };
+
+  function modelTestSourceKey(kind, id) {
+    return `${kind}:${id}`;
+  }
+
+  function modelTestSourceLabel(source) {
+    if (source?.kind === "api") return source.name || "未命名 API";
+    return source?.alias || source?.email || source?.accountId || "未命名账户";
+  }
+
+  function modelTestSources() {
+    const api = modelTestState.apiProviders
+      .filter((provider) => provider.enabled !== false)
+      .map((provider) => ({
+        key: modelTestSourceKey("api", provider.id),
+        kind: "api",
+        id: provider.id,
+        label: modelTestSourceLabel({ ...provider, kind: "api" }),
+        models: (provider.models || []).filter((model) => model.visible !== false),
+      }));
+    const accounts = modelTestState.accounts.map((account) => ({
+      key: modelTestSourceKey("account", account.recordId),
+      kind: "account",
+      id: account.recordId,
+      label: modelTestSourceLabel({ ...account, kind: "account" }),
+      models: modelTestState.accountModels,
+    }));
+    return [...api, ...accounts].filter((source) => source.id && source.models.length);
+  }
+
+  function modelTestToken(value) {
+    return String(value || "")
+      .trim()
+      .toLowerCase()
+      .replace(/^codex[\/\s]+/, "")
+      .replace(/[\s-]+/g, "");
+  }
+
+  function modelTestAliases(model) {
+    return new Set([model?.modelId, model?.displayName].map(modelTestToken).filter(Boolean));
+  }
+
+  function modelTestMatchingModel(models, candidate) {
+    const candidateAliases = modelTestAliases(candidate);
+    return models.find((model) => {
+      const aliases = modelTestAliases(model);
+      return [...candidateAliases].some((alias) => aliases.has(alias));
+    });
+  }
+
+  function modelTestCommonModels() {
+    const sources = modelTestSources().filter((source) => modelTestState.selectedSources.has(source.key));
+    if (!sources.length) return [];
+    const first = sources[0];
+    const result = [];
+    const seen = new Set();
+    for (const candidate of first.models) {
+      const key = modelTestToken(candidate.modelId || candidate.displayName);
+      if (!key || seen.has(key)) continue;
+      const matches = { [first.key]: candidate };
+      let available = true;
+      for (const source of sources.slice(1)) {
+        const match = modelTestMatchingModel(source.models, candidate);
+        if (!match) {
+          available = false;
+          break;
+        }
+        matches[source.key] = match;
+      }
+      if (!available) continue;
+      seen.add(key);
+      result.push({
+        key,
+        modelId: candidate.modelId,
+        displayName: candidate.displayName || candidate.modelId,
+        matches,
+      });
+    }
+    return result;
+  }
+
+  function modelTestResultMarkup(result) {
+    const probes = Array.isArray(result?.probes) ? result.probes : [];
+    const fingerprint = result?.fingerprint || {};
+    const fingerprintText = fingerprint.status === "IDENTIFIED" ? `指纹识别：${fingerprint.model || "未知"}` : fingerprint.status === "UNKNOWN_MODEL" ? "指纹识别：未知模型" : fingerprint.status === "INCONCLUSIVE" ? `指纹识别：无法唯一确定${Array.isArray(fingerprint.candidates) && fingerprint.candidates.length ? `（候选 ${fingerprint.candidates.length} 个）` : ""}` : "指纹识别：未完成";
+    return `<article class="cp-model-test-result"><div class="cp-model-test-result-head"><div class="cp-model-test-result-title">${esc(result?.label || result?.modelId || "模型")}</div><span>${result?.status === "ok" ? "完成" : "部分完成"}</span></div><div class="cp-model-test-result-meta">${esc(result?.modelId || "")} · ${result?.successfulProbes || 0}/${probes.length} 条探针成功 · ${Number(result?.latencyMs || 0)} ms${result?.fingerprintStable ? " · 序列稳定" : ""}</div><div class="cp-model-test-result-meta">${esc(fingerprintText)}</div>${probes.map((probe, index) => probe?.status === "ok" ? `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span>${probe.validNumbers || 0}/${probe.totalNumbers || 0} 个有效数字 · ${probe.uniqueNumbers || 0} 个不同数字 · ${Number(probe.latencyMs || 0)} ms<div class="cp-model-test-hash" title="${esc(probe.histogramHash || "")}">分布指纹 ${esc((probe.histogramHash || "").slice(0, 20))}…</div><div class="cp-model-test-hash" title="${esc(probe.sequenceHash || "")}">序列指纹 ${esc((probe.sequenceHash || "").slice(0, 20))}…</div></span></div>` : `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span class="cp-model-test-status" data-error="true">${esc(probe?.message || "测试失败")}</span></div>`).join("")}</article>`;
+  }
+
+  function renderModelTestBody() {
+    const root = document.querySelector(`#${TEST_ROOT_ID} [data-model-test-body]`);
+    if (!root) return;
+    const sources = modelTestSources();
+    if (!modelTestState.loading && !modelTestState.selectedSources.size && sources.length) {
+      modelTestState.selectedSources.add(sources[0].key);
+    }
+    const commonModels = modelTestCommonModels();
+    const commonKeys = new Set(commonModels.map((model) => model.key));
+    for (const key of [...modelTestState.selectedModels]) {
+      if (!commonKeys.has(key)) modelTestState.selectedModels.delete(key);
+    }
+    const sourceRows = sources.length ? sources.map((source) => `<label class="cp-model-test-model cp-model-test-source"><input type="checkbox" data-test-source="${esc(source.key)}" ${modelTestState.selectedSources.has(source.key) ? "checked" : ""}><span class="cp-model-test-source-kind">${source.kind === "api" ? "API" : "账户"}</span><span class="cp-model-test-model-name">${esc(source.label)}</span><span class="cp-model-test-model-id">${source.models.length} 个模型</span></label>`).join("") : '<div class="cp-model-test-empty">没有可用的 API 或账户。</div>';
+    const modelRows = commonModels.length ? commonModels.map((model) => `<label class="cp-model-test-model"><input type="checkbox" data-test-model="${esc(model.key)}" ${modelTestState.selectedModels.has(model.key) ? "checked" : ""}><span class="cp-model-test-model-name">${esc(model.displayName || model.modelId)}</span><span class="cp-model-test-model-id">${esc(model.modelId)}</span></label>`).join("") : '<div class="cp-model-test-empty">请选择至少一个来源。这里只显示所有已选来源都能匹配的模型，匹配默认模型名或自定义别名均可。</div>';
+    const targetCount = modelTestState.selectedSources.size * modelTestState.selectedModels.size;
+    const overLimit = targetCount > 64;
+    root.innerHTML = `<p class="cp-model-test-note">左侧可同时选择多个 API 和账户，右侧只显示这些来源共同拥有的模型。模型默认名称或自定义显示名称任意一个能对应上，就会视为同一个模型。开始测试后，每个来源 × 模型组合发送 3 条特殊数字探针，账户测试会消耗对应账户的 API 用量。</p>${modelTestState.loading ? '<div class="cp-model-test-empty">正在读取可测试来源…</div>' : `<div class="cp-model-test-columns"><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>来源（可多选）</span><span>${modelTestState.selectedSources.size} 个已选</span></div><div class="cp-model-test-models">${sourceRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-sources>全选</button><button type="button" class="cp-api-button" data-test-clear-sources>清空</button></div></section><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>共同模型（可多选）</span><span>${modelTestState.selectedModels.size}/${commonModels.length} 个已选</span></div><div class="cp-model-test-models">${modelRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-all>全选</button><button type="button" class="cp-api-button" data-test-clear>清空</button></div></section></div>`}<div class="cp-model-test-actions"><div class="cp-model-test-status" data-test-status data-error="${modelTestState.error}">${esc(modelTestState.status || (overLimit ? "一次最多测试 64 个来源 × 模型组合，请减少选择。" : (targetCount ? `将测试 ${targetCount} 个来源 × 模型组合。` : "")))}</div><button type="button" class="cp-api-button" data-primary="true" data-test-run ${!targetCount || overLimit || modelTestState.running ? "disabled" : ""}>${modelTestState.running ? "测试中…" : "开始测试"}</button></div>${modelTestState.results.length ? `<div class="cp-model-test-results">${modelTestState.results.map(modelTestResultMarkup).join("")}</div>` : ""}`;
+    root.querySelectorAll("[data-test-source]").forEach((input) => input.addEventListener("change", () => {
+      if (input.checked) modelTestState.selectedSources.add(input.dataset.testSource);
+      else modelTestState.selectedSources.delete(input.dataset.testSource);
+      modelTestState.status = "";
+      renderModelTestBody();
+    }));
+    root.querySelectorAll("[data-test-model]").forEach((input) => input.addEventListener("change", () => {
+      if (input.checked) modelTestState.selectedModels.add(input.dataset.testModel);
+      else modelTestState.selectedModels.delete(input.dataset.testModel);
+      renderModelTestBody();
+    }));
+    root.querySelector("[data-test-select-sources]")?.addEventListener("click", () => {
+      sources.forEach((source) => modelTestState.selectedSources.add(source.key));
+      renderModelTestBody();
+    });
+    root.querySelector("[data-test-clear-sources]")?.addEventListener("click", () => {
+      modelTestState.selectedSources.clear();
+      modelTestState.selectedModels.clear();
+      renderModelTestBody();
+    });
+    root.querySelector("[data-test-select-all]")?.addEventListener("click", () => {
+      commonModels.forEach((model) => modelTestState.selectedModels.add(model.key));
+      renderModelTestBody();
+    });
+    root.querySelector("[data-test-clear]")?.addEventListener("click", () => {
+      modelTestState.selectedModels.clear();
+      renderModelTestBody();
+    });
+    root.querySelector("[data-test-run]")?.addEventListener("click", () => void runModelTest());
+  }
+
+  async function loadModelTestSources() {
+    modelTestState.loading = true;
+    renderModelTestBody();
+    try {
+      const [providers, subscription, accounts] = await Promise.all([
+        invoke("/api-providers/list", {}),
+        invoke("/api-providers/subscription/get", {}),
+        invoke("/accounts/list", {}),
+      ]);
+      modelTestState.apiProviders = (providers.providers || []).filter((provider) => provider.kind !== "subscription");
+      modelTestState.accounts = accounts.accounts || subscription.accounts || [];
+      modelTestState.accountModels = (subscription.config?.models || []).filter((model) => model.visible !== false);
+      modelTestState.loading = false;
+      modelTestState.status = "";
+      renderModelTestBody();
+    } catch (error) {
+      modelTestState.loading = false;
+      modelTestState.error = true;
+      modelTestState.status = error?.message || "无法读取可测试来源";
+      renderModelTestBody();
+    }
+  }
+
+  async function runModelTest() {
+    const sources = modelTestSources().filter((source) => modelTestState.selectedSources.has(source.key));
+    const models = modelTestCommonModels().filter((model) => modelTestState.selectedModels.has(model.key));
+    if (!sources.length || !models.length || modelTestState.running) return;
+    modelTestState.running = true;
+    modelTestState.results = [];
+    modelTestState.error = false;
+    const combinationCount = sources.length * models.length;
+    modelTestState.status = `正在测试 ${combinationCount} 个来源 × 模型组合，每组 3 条探针…`;
+    renderModelTestBody();
+    const targets = [];
+    for (const source of sources) {
+      for (const model of models) {
+        const matched = model.matches[source.key];
+        if (!matched) continue;
+        targets.push(source.kind === "api" ? {
+          kind: "api", key: `${source.key}:${matched.modelId}`, providerId: source.id, modelId: matched.modelId,
+          label: `${source.label} · ${matched.displayName || matched.modelId}`,
+        } : {
+          kind: "account", key: `${source.key}:${matched.modelId}`, recordId: source.id, modelId: matched.modelId,
+          label: `${source.label} · ${matched.displayName || matched.modelId}`,
+        });
+      }
+    }
+    try {
+      const result = await invoke("/model-test/run", { targets, probeCount: 3 });
+      modelTestState.results = result.results || [];
+      modelTestState.status = `测试完成，共返回 ${modelTestState.results.length} 个来源 × 模型结果。`;
+    } catch (error) {
+      modelTestState.error = true;
+      modelTestState.status = error?.message || "模型测试失败";
+    } finally {
+      modelTestState.running = false;
+      renderModelTestBody();
+    }
+  }
+
+  function closeModelTest() {
+    document.getElementById(TEST_ROOT_ID)?.remove();
+    modelTestState.running = false;
+  }
+
+  function openModelTest() {
+    closeModelTest();
+    installStyle();
+    modelTestState.selectedSources.clear();
+    modelTestState.selectedModels.clear();
+    modelTestState.results = [];
+    modelTestState.loading = true;
+    modelTestState.status = "";
+    modelTestState.error = false;
+    const overlay = document.createElement("div");
+    overlay.id = TEST_ROOT_ID;
+    overlay.className = "cp-api-overlay";
+    overlay.innerHTML = `<section class="cp-model-test-dialog" role="dialog" aria-modal="true" aria-labelledby="cp-model-test-title"><header class="cp-api-header"><div><h2 class="cp-api-title" id="cp-model-test-title">模型测试</h2><div class="cp-api-subtitle">模型指纹探测</div></div><button type="button" class="cp-api-close" aria-label="关闭">${closeIcon()}</button></header><div class="cp-model-test-body" data-model-test-body></div></section>`;
+    overlay.addEventListener("click", (event) => { if (event.target === overlay || event.target.closest(".cp-api-close")) closeModelTest(); });
+    overlay.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.preventDefault(); closeModelTest(); } });
+    document.body.appendChild(overlay);
+    renderModelTestBody();
+    void loadModelTestSources();
+  }
+
   function createItem(template) {
     const item = template.cloneNode(false); item.removeAttribute("id"); item.removeAttribute("aria-haspopup"); item.removeAttribute("data-state");
     item.setAttribute(ITEM_ATTR, "true"); item.setAttribute("role", "menuitem"); item.setAttribute("aria-label", "API 接入"); item.tabIndex = -1; item.classList.add("codex-plus-api-menu-item");
@@ -191,11 +463,25 @@
     return item;
   }
 
+  function createModelTestItem(template) {
+    const item = template.cloneNode(false); item.removeAttribute("id"); item.removeAttribute("aria-haspopup"); item.removeAttribute("data-state");
+    item.setAttribute(TEST_ITEM_ATTR, "true"); item.setAttribute("role", "menuitem"); item.setAttribute("aria-label", "模型测试"); item.tabIndex = -1; item.classList.add("codex-plus-model-test-menu-item");
+    item.innerHTML = `<div class="cp-api-menu-row">${modelTestIcon()}<div>模型测试</div></div>`;
+    item.addEventListener("click", (event) => { event.preventDefault(); event.stopPropagation(); openModelTest(); }, true);
+    return item;
+  }
+
   function scan() {
     for (const { parent, settings: item } of core.profileMenus()) {
-      if (parent.querySelector(`:scope > [${ITEM_ATTR}]`)) continue;
-      const api = createItem(item); const account = parent.querySelector(`:scope > [${ACCOUNT_ATTR}]`);
-      if (account) parent.insertBefore(api, account); else item.insertAdjacentElement("afterend", api);
+      let api = parent.querySelector(`:scope > [${ITEM_ATTR}]`);
+      if (!api) {
+        api = createItem(item); const account = parent.querySelector(`:scope > [${ACCOUNT_ATTR}]`);
+        if (account) parent.insertBefore(api, account); else item.insertAdjacentElement("afterend", api);
+      }
+      if (!parent.querySelector(`:scope > [${TEST_ITEM_ATTR}]`)) {
+        const modelTest = createModelTestItem(item);
+        api.insertAdjacentElement("afterend", modelTest);
+      }
     }
   }
 
@@ -862,7 +1148,7 @@
     document.body.appendChild(overlay); updateModelStatus(); void load();
   }
   function install() { installStyle(); queueScan(); if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan); }
-  function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}]`).forEach((node) => node.remove()); close(); document.getElementById(STYLE_ID)?.remove(); }
+  function destroy() { state.unsubscribe?.(); state.unsubscribe = null; state.scanQueued = false; document.querySelectorAll(`[${ITEM_ATTR}],[${TEST_ITEM_ATTR}]`).forEach((node) => node.remove()); close(); closeModelTest(); document.getElementById(STYLE_ID)?.remove(); }
   async function flushSaves() { await providerAutosave.flush(); }
   window.__codexPlusApi = { version: VERSION, install, destroy, open: openModal, state, flushSaves, updateModelStatus };
   install();

@@ -1151,6 +1151,27 @@ fn subscription_metadata_precedes_activation_without_shadowing_visible_routes() 
 }
 
 #[test]
+fn subscription_preload_uses_saved_model_display_name() {
+    let temp = tempfile::tempdir().unwrap();
+    let paths = paths(&temp);
+    fs::create_dir_all(&paths.state_dir).unwrap();
+    fs::write(
+        paths.state_dir.join("subscription.json"),
+        json!({
+            "enabled": true,
+            "models": [{"modelId":"gpt-6.3-astra","displayName":"我的 Astra","visible":true}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut client = json!({"models":[
+        {"slug":"gpt-6.3-astra","visibility":"list","tool_mode":"code_mode_only","comp_hash":"3000","context_window":272000}
+    ]});
+    preload_subscription_metadata_for_paths(&paths, &mut client);
+    assert_eq!(client["models"][1]["display_name"], "Codex/我的 Astra");
+}
+
+#[test]
 fn subscription_requires_real_tool_and_window_metadata_even_before_activation() {
     for invalid in [
         json!({"slug":"astra"}),
