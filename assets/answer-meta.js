@@ -26,7 +26,10 @@
         margin-left: 8px;
         color: inherit;
         opacity: .62;
-        font: inherit;
+        font-family: inherit;
+        font-size: 11px !important;
+        font-weight: 400;
+        line-height: 16px;
         white-space: nowrap;
       }
     `;

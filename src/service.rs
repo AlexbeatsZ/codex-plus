@@ -1,6 +1,7 @@
 use std::io::Read as _;
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context as _;
 use futures_util::{
@@ -17,17 +18,25 @@ use crate::providers::{
 };
 use crate::subscription::SubscriptionConfig;
 
+const MODEL_TEST_HISTORY_LIMIT: usize = 50;
+
 #[derive(Clone)]
 pub struct BridgeService {
     paths: Arc<AccountPaths>,
     pub apis: ApiIntegrations,
+    model_test_jobs: Arc<Mutex<HashMap<String, Value>>>,
+    model_test_history: Arc<Mutex<Vec<Value>>>,
 }
 
 impl BridgeService {
     pub fn new(paths: AccountPaths) -> Self {
+        let history_path = paths.state_dir.join("model-test-history.json");
+        let history = crate::store::load_or_quarantine::<Vec<Value>>(&history_path);
         Self {
             apis: ApiIntegrations::new(paths.clone()),
             paths: Arc::new(paths),
+            model_test_jobs: Arc::new(Mutex::new(HashMap::new())),
+            model_test_history: Arc::new(Mutex::new(history.into_iter().take(MODEL_TEST_HISTORY_LIMIT).collect::<Vec<_>>())),
         }
     }
 
@@ -86,6 +95,9 @@ impl BridgeService {
             "/api-providers/delete" => self.api_delete(payload).await,
             "/api-providers/catalog" => self.api_catalog().await,
             "/model-test/run" => self.model_test(payload).await,
+            "/model-test/start" => self.model_test_start(payload).await,
+            "/model-test/status" => self.model_test_status(payload),
+            "/model-test/history" => self.model_test_history(),
             _ => Err(anyhow::anyhow!("未知的 codex-plus 请求")),
         };
         match result {
@@ -393,6 +405,55 @@ impl BridgeService {
     }
 
     async fn model_test(&self, payload: Value) -> anyhow::Result<Value> {
+        self.run_model_test_payload(payload).await
+    }
+
+    async fn model_test_start(&self, payload: Value) -> anyhow::Result<Value> {
+        let targets = payload.get("targets").and_then(Value::as_array).ok_or_else(|| anyhow::anyhow!("请至少选择一个 API 或账户模型"))?;
+        if targets.is_empty() { anyhow::bail!("请至少选择一个 API 或账户模型"); }
+        if targets.len() > 64 { anyhow::bail!("一次最多测试 64 个来源 × 模型组合"); }
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let created_at = unix_ms();
+        let job = json!({"jobId":job_id,"state":"running","createdAt":created_at,"updatedAt":created_at,"targetCount":targets.len()});
+        self.model_test_jobs.lock().unwrap().insert(job_id.clone(), job);
+        let service = self.clone();
+        let job_payload = payload;
+        let job_id_for_task = job_id.clone();
+        tokio::spawn(async move {
+            let result = service.run_model_test_payload(job_payload).await;
+            let (state, response) = match result {
+                Ok(value) => ("completed", value),
+                Err(error) => ("failed", json!({"status":"failed","message":error.to_string()})),
+            };
+            let finished_at = unix_ms();
+            let mut job = service.model_test_jobs.lock().unwrap().get(&job_id_for_task).cloned().unwrap_or_else(|| json!({"jobId":job_id_for_task}));
+            job["state"] = Value::String(state.to_string());
+            job["updatedAt"] = json!(finished_at);
+            job["result"] = response.clone();
+            service.model_test_jobs.lock().unwrap().insert(job_id_for_task.clone(), job.clone());
+            if state == "completed" {
+                let mut history = service.model_test_history.lock().unwrap();
+                let entry = json!({"jobId":job_id_for_task,"createdAt":job["createdAt"],"completedAt":finished_at,"targetCount":job["targetCount"],"result":response});
+                history.insert(0, entry);
+                history.truncate(MODEL_TEST_HISTORY_LIMIT);
+                let _ = crate::store::save(&service.paths.state_dir.join("model-test-history.json"), &*history);
+            }
+        });
+        Ok(json!({"status":"accepted","jobId":job_id,"createdAt":created_at}))
+    }
+
+    fn model_test_status(&self, payload: Value) -> anyhow::Result<Value> {
+        let job_id = payload.get("jobId").and_then(Value::as_str).filter(|value| !value.is_empty()).ok_or_else(|| anyhow::anyhow!("缺少模型测试任务 ID"))?;
+        self.model_test_jobs.lock().unwrap().get(job_id).cloned().ok_or_else(|| anyhow::anyhow!("模型测试任务不存在或已重启丢失"))
+    }
+
+    fn model_test_history(&self) -> anyhow::Result<Value> {
+        let history = self.model_test_history.lock().unwrap().clone();
+        let jobs = self.model_test_jobs.lock().unwrap().values().cloned().filter(|job| job["state"] == "running").collect::<Vec<_>>();
+        Ok(json!({"status":"ok","history":history,"running":jobs}))
+    }
+
+    async fn run_model_test_payload(&self, payload: Value) -> anyhow::Result<Value> {
         let targets = payload
             .get("targets")
             .and_then(Value::as_array)
@@ -659,6 +720,13 @@ fn response_text(response: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default()
 }
 
 fn probe_result(text: &str, status_code: u16, latency_ms: u128) -> Value {

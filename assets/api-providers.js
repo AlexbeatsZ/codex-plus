@@ -238,6 +238,9 @@
     status: "",
     error: false,
     results: [],
+    history: [],
+    activeJobId: null,
+    pollTimer: null,
   };
 
   function modelTestSourceKey(kind, id) {
@@ -325,9 +328,9 @@
   function modelTestResultMarkup(result) {
     const probes = Array.isArray(result?.probes) ? result.probes : [];
     const fingerprint = result?.fingerprint || {};
-    const fingerprintText = fingerprint.status === "IDENTIFIED" ? `指纹识别：${fingerprint.model || "未知"}` : fingerprint.status === "UNKNOWN_MODEL" ? "指纹识别：未知模型" : fingerprint.status === "INCONCLUSIVE" ? `指纹识别：无法唯一确定${Array.isArray(fingerprint.candidates) && fingerprint.candidates.length ? `（候选 ${fingerprint.candidates.length} 个）` : ""}` : "指纹识别：未完成";
+    const fingerprintText = fingerprint.status === "IDENTIFIED" ? `旧指纹判定：${fingerprint.model || "未知"}` : fingerprint.status === "UNKNOWN_MODEL" ? "旧指纹判定：未知模型" : fingerprint.status === "INCONCLUSIVE" ? `旧指纹判定：候选不唯一${Array.isArray(fingerprint.candidates) && fingerprint.candidates.length ? `（${fingerprint.candidates.length} 个）` : ""}` : "旧指纹判定：未完成";
     const dubias = result?.dubiasFingerprint || {};
-    const dubiasText = dubias.status === "RANKED" ? `Dubias 比对：${dubias.model || "未知"}${dubias.expectedModelMatch === true ? " · 命中所测模型" : dubias.expectedModelMatch === false ? " · 未命中所测模型" : ""}` : dubias.status === "INSUFFICIENT" ? `Dubias 比对：样本不足（${dubias.validProbes || 0}/3）` : "Dubias 比对：未完成";
+    const dubiasText = dubias.status === "RANKED" ? `模型指纹：${dubias.model || "未知"}${dubias.expectedModelMatch === true ? " · 命中所测模型" : dubias.expectedModelMatch === false ? " · 未命中所测模型" : " · 最高匹配候选"}` : dubias.status === "INSUFFICIENT" ? `模型指纹：样本不足（${dubias.validProbes || 0}/3）` : "模型指纹：未完成";
     return `<article class="cp-model-test-result"><div class="cp-model-test-result-head"><div class="cp-model-test-result-title">${esc(result?.label || result?.modelId || "模型")}</div><span>${result?.status === "ok" ? "完成" : "部分完成"}</span></div><div class="cp-model-test-result-meta">${esc(result?.modelId || "")} · ${result?.successfulProbes || 0}/${probes.length} 条探针成功 · ${Number(result?.latencyMs || 0)} ms${result?.fingerprintStable ? " · 序列稳定" : ""}</div><div class="cp-model-test-result-meta">${esc(fingerprintText)}</div><div class="cp-model-test-result-meta">${esc(dubiasText)}</div>${probes.map((probe, index) => probe?.status === "ok" ? `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span>${probe.validNumbers || 0}/${probe.totalNumbers || 0} 个有效数字 · ${probe.uniqueNumbers || 0} 个不同数字 · ${Number(probe.latencyMs || 0)} ms<div class="cp-model-test-hash" title="${esc(probe.histogramHash || "")}">分布指纹 ${esc((probe.histogramHash || "").slice(0, 20))}…</div><div class="cp-model-test-hash" title="${esc(probe.sequenceHash || "")}">序列指纹 ${esc((probe.sequenceHash || "").slice(0, 20))}…</div></span></div>` : `<div class="cp-model-test-probe"><span class="cp-model-test-probe-label">探针 ${index + 1}</span><span class="cp-model-test-status" data-error="true">${esc(probe?.message || "测试失败")}</span></div>`).join("")}</article>`;
   }
 
@@ -344,7 +347,8 @@
     const modelRows = commonModels.length ? commonModels.map((model) => `<label class="cp-model-test-model"><input type="checkbox" data-test-model="${esc(model.key)}" ${modelTestState.selectedModels.has(model.key) ? "checked" : ""}><span class="cp-model-test-model-name">${esc(model.displayName || model.modelId)}</span><span class="cp-model-test-model-id">${esc(model.modelId)}</span></label>`).join("") : '<div class="cp-model-test-empty">请选择至少一个来源。这里只显示所有已选来源都能匹配的模型，匹配默认模型名或自定义别名均可。</div>';
     const targetCount = modelTestState.selectedSources.size * modelTestState.selectedModels.size;
     const overLimit = targetCount > 64;
-    root.innerHTML = `<p class="cp-model-test-note">左侧可同时选择多个 API 和账户，右侧只显示这些来源共同拥有的模型。模型默认名称或自定义显示名称任意一个能对应上，就会视为同一个模型。开始测试后，每个来源 × 模型组合发送 3 条特殊数字探针，账户测试会消耗对应账户的 API 用量。</p>${modelTestState.loading ? '<div class="cp-model-test-empty">正在读取可测试来源…</div>' : `<div class="cp-model-test-columns"><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>来源（可多选）</span><span>${modelTestState.selectedSources.size} 个已选</span></div><div class="cp-model-test-models">${sourceRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-sources>全选</button><button type="button" class="cp-api-button" data-test-clear-sources>清空</button></div></section><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>共同模型（可多选）</span><span>${modelTestState.selectedModels.size}/${commonModels.length} 个已选</span></div><div class="cp-model-test-models">${modelRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-all>全选</button><button type="button" class="cp-api-button" data-test-clear>清空</button></div></section></div>`}<div class="cp-model-test-actions"><div class="cp-model-test-status" data-test-status data-error="${modelTestState.error}">${esc(modelTestState.status || (overLimit ? "一次最多测试 64 个来源 × 模型组合，请减少选择。" : (targetCount ? `将测试 ${targetCount} 个来源 × 模型组合。` : "")))}</div><button type="button" class="cp-api-button" data-primary="true" data-test-run ${!targetCount || overLimit || modelTestState.running ? "disabled" : ""}>${modelTestState.running ? "测试中…" : "开始测试"}</button></div>${modelTestState.results.length ? `<div class="cp-model-test-results">${modelTestState.results.map(modelTestResultMarkup).join("")}</div>` : ""}`;
+    const historyMarkup = modelTestState.history.length ? `<div class="cp-model-test-section"><div class="cp-model-test-section-title"><span>历史结果</span><span>最近 ${modelTestState.history.length} 次</span></div><div class="cp-model-test-results">${modelTestState.history.map((entry) => { const result = entry?.result || {}; const completed = new Date(Number(entry?.completedAt || 0)).toLocaleString(); return `<article class="cp-model-test-result"><div class="cp-model-test-result-head"><div class="cp-model-test-result-title">${esc(completed)} · ${Number(entry?.targetCount || result?.results?.length || 0)} 个组合</div><span>已保存</span></div><div class="cp-model-test-result-meta">${esc(result?.results?.map((item) => `${item.label || item.modelId}：${item.dubiasFingerprint?.model || "未识别"}`).join(" · ") || "无结果")}</div></article>`; }).join("")}</div></div>` : "";
+    root.innerHTML = `<p class="cp-model-test-note">左侧可同时选择多个 API 和账户，右侧只显示这些来源共同拥有的模型。模型默认名称或自定义显示名称任意一个能对应上，就会视为同一个模型。测试会在后台运行，关闭窗口不会取消，完成后结果会保存在历史记录中。</p>${modelTestState.loading ? '<div class="cp-model-test-empty">正在读取可测试来源…</div>' : `<div class="cp-model-test-columns"><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>来源（可多选）</span><span>${modelTestState.selectedSources.size} 个已选</span></div><div class="cp-model-test-models">${sourceRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-sources>全选</button><button type="button" class="cp-api-button" data-test-clear-sources>清空</button></div></section><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>共同模型（可多选）</span><span>${modelTestState.selectedModels.size}/${commonModels.length} 个已选</span></div><div class="cp-model-test-models">${modelRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-all>全选</button><button type="button" class="cp-api-button" data-test-clear>清空</button></div></section></div>`}<div class="cp-model-test-actions"><div class="cp-model-test-status" data-test-status data-error="${modelTestState.error}">${esc(modelTestState.status || (overLimit ? "一次最多测试 64 个来源 × 模型组合，请减少选择。" : (targetCount ? `将测试 ${targetCount} 个来源 × 模型组合。` : "")))}</div><button type="button" class="cp-api-button" data-primary="true" data-test-run ${!targetCount || overLimit || modelTestState.running ? "disabled" : ""}>${modelTestState.running ? "后台测试中…" : "开始测试"}</button></div>${modelTestState.results.length ? `<div class="cp-model-test-results">${modelTestState.results.map(modelTestResultMarkup).join("")}</div>` : ""}${historyMarkup}`;
     root.querySelectorAll("[data-test-source]").forEach((input) => input.addEventListener("change", () => {
       if (input.checked) modelTestState.selectedSources.add(input.dataset.testSource);
       else modelTestState.selectedSources.delete(input.dataset.testSource);
@@ -380,14 +384,22 @@
     modelTestState.loading = true;
     renderModelTestBody();
     try {
-      const [providers, subscription, accounts] = await Promise.all([
+      const [providers, subscription, accounts, history] = await Promise.all([
         invoke("/api-providers/list", {}),
         invoke("/api-providers/subscription/get", {}),
         invoke("/accounts/list", {}),
+        invoke("/model-test/history", {}),
       ]);
       modelTestState.apiProviders = (providers.providers || []).filter((provider) => provider.kind !== "subscription");
       modelTestState.accounts = accounts.accounts || subscription.accounts || [];
       modelTestState.accountModels = (subscription.config?.models || []).filter((model) => model.visible !== false);
+      modelTestState.history = Array.isArray(history.history) ? history.history : [];
+      const running = Array.isArray(history.running) ? history.running[0] : null;
+      if (running?.jobId) {
+        modelTestState.activeJobId = running.jobId;
+        modelTestState.running = true;
+        pollModelTest(running.jobId);
+      }
       modelTestState.loading = false;
       modelTestState.status = "";
       renderModelTestBody();
@@ -397,6 +409,33 @@
       modelTestState.status = error?.message || "无法读取可测试来源";
       renderModelTestBody();
     }
+  }
+
+  function pollModelTest(jobId) {
+    if (modelTestState.pollTimer) clearTimeout(modelTestState.pollTimer);
+    const check = async () => {
+      try {
+        const job = await invoke("/model-test/status", { jobId });
+        if (job?.state === "running") {
+          modelTestState.running = true;
+          modelTestState.status = "后台测试进行中，关闭窗口不会取消。";
+          if (document.getElementById(TEST_ROOT_ID)) renderModelTestBody();
+          modelTestState.pollTimer = setTimeout(check, 1000);
+          return;
+        }
+        modelTestState.running = false;
+        modelTestState.activeJobId = null;
+        modelTestState.results = Array.isArray(job?.result?.results) ? job.result.results : [];
+        modelTestState.status = job?.state === "completed" ? `测试完成，共返回 ${modelTestState.results.length} 个来源 × 模型结果。` : (job?.result?.message || "后台模型测试失败");
+        const history = await invoke("/model-test/history", {});
+        modelTestState.history = Array.isArray(history.history) ? history.history : modelTestState.history;
+        if (document.getElementById(TEST_ROOT_ID)) renderModelTestBody();
+      } catch (error) {
+        modelTestState.status = error?.message || "后台测试状态读取失败";
+        modelTestState.pollTimer = setTimeout(check, 1500);
+      }
+    };
+    void check();
   }
 
   async function runModelTest() {
@@ -436,13 +475,22 @@
       }
     }
     try {
-      const result = await invoke("/model-test/run", { targets, probeCount: 3 }, { timeoutMs: 120000 });
-      modelTestState.results = result.results || [];
-      modelTestState.status = `测试完成，共返回 ${modelTestState.results.length} 个来源 × 模型结果。`;
+      const result = await invoke("/model-test/start", { targets, probeCount: 3 });
+      if (!result?.jobId) {
+        const legacy = await invoke("/model-test/run", { targets, probeCount: 3 }, { timeoutMs: 120000 });
+        modelTestState.results = legacy.results || [];
+        modelTestState.status = `测试完成，共返回 ${modelTestState.results.length} 个来源 × 模型结果。`;
+        modelTestState.running = false;
+        renderModelTestBody();
+        return;
+      }
+      modelTestState.activeJobId = result.jobId;
+      modelTestState.status = "后台测试已启动，关闭窗口不会取消。";
+      renderModelTestBody();
+      pollModelTest(result.jobId);
     } catch (error) {
       modelTestState.error = true;
       modelTestState.status = error?.message || "模型测试失败";
-    } finally {
       modelTestState.running = false;
       renderModelTestBody();
     }
@@ -450,7 +498,6 @@
 
   function closeModelTest() {
     document.getElementById(TEST_ROOT_ID)?.remove();
-    modelTestState.running = false;
   }
 
   function openModelTest() {
