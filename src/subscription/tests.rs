@@ -1559,6 +1559,11 @@ async fn shale_model_tests_share_jobs_and_keep_seats_private() {
             .bearer_auth(manifest["secret"].as_str().unwrap())
             .json(&v)
     };
+    let vault = AccountVault::new(paths.clone());
+    vault.rename_account(&f.ids[0], Some("学习主号")).unwrap();
+    let quotas = json!(f.router.display_quotas());
+    assert_eq!(quotas[0]["label"], "学习主号");
+    assert_eq!(quotas[1]["label"], "订阅账号 2");
     let view: Value = post(json!({"action":"overview"}))
         .send()
         .await
@@ -1566,7 +1571,7 @@ async fn shale_model_tests_share_jobs_and_keep_seats_private() {
         .json()
         .await
         .unwrap();
-    assert_eq!(view["sources"][0]["label"], "订阅账号 1");
+    assert_eq!(view["sources"][0]["label"], "学习主号");
     assert!(!view.to_string().contains(&f.ids[0]));
     let id = &view["sources"][0]["id"];
     let start =
@@ -1583,7 +1588,13 @@ async fn shale_model_tests_share_jobs_and_keep_seats_private() {
         assert!(post(bad).send().await.unwrap().status().is_client_error());
     }
     // No template is installed. The real worker must stop before touching the upstream.
-    let reply: Value = post(start).send().await.unwrap().json().await.unwrap();
+    let reply: Value = post(start.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let job_id = reply["jobId"].as_str().unwrap();
     let payload = json!({"jobId":job_id});
     let job = tokio::time::timeout(std::time::Duration::from_secs(30), async {
@@ -1601,6 +1612,8 @@ async fn shale_model_tests_share_jobs_and_keep_seats_private() {
         job["result"]["results"][0]["key"],
         format!("account:{}:gpt-test", f.ids[0])
     );
+    vault.rename_account(&f.ids[0], Some("新别名")).unwrap();
+    assert_eq!(post(start).send().await.unwrap().status(), 409);
     for action in ["status", "rescore"] {
         let summary: Value = post(json!({"action":action,"jobId":job_id}))
             .send()
@@ -1609,7 +1622,7 @@ async fn shale_model_tests_share_jobs_and_keep_seats_private() {
             .json()
             .await
             .unwrap();
-        assert_eq!(summary["rows"][0]["label"], "订阅账号 1");
+        assert_eq!(summary["rows"][0]["label"], "新别名");
         assert_eq!(summary["rows"][0]["state"], "failed");
         for key in [&f.ids[0][..], "questions", "probes", "@example.test"] {
             assert!(!summary.to_string().contains(key));

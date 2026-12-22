@@ -460,6 +460,12 @@ impl AccountVault {
         self.paths.state_dir.join("account-aliases.json")
     }
 
+    // Read just the atomically replaced display file. No live credential
+    // lookup, backup, refresh or account enumeration on a Shale request.
+    pub(crate) fn display_aliases(&self) -> std::collections::BTreeMap<String, String> {
+        self.read_aliases_unlocked().unwrap_or_default()
+    }
+
     fn read_aliases_unlocked(&self) -> Result<std::collections::BTreeMap<String, String>> {
         let path = self.aliases_path();
         let raw = match fs::read(path) {
