@@ -41,33 +41,11 @@ pub(super) async fn read_bounded(
     Ok(bytes)
 }
 
-fn upstream_error(value: &Value) -> &Value {
-    value
+pub(super) fn recoverable(value: &Value, retry_after: Option<u64>) -> Option<(CoolReason, u64)> {
+    let e = value
         .get("error")
         .or_else(|| value.pointer("/response/error"))
-        .unwrap_or(value)
-}
-
-// The same catalog model can accept audio on one account but reject it on another.
-// Only inspect protocol content parts, never text, tool arguments or encoded data.
-pub(super) fn unsupported_audio(value: &Value, body: &Value) -> bool {
-    let e = upstream_error(value);
-    e["code"] == "invalid_value"
-        && e["param"] == "input"
-        && e["message"] == "Audio input is not supported by this model."
-        && body["input"].as_array().is_some_and(|items| {
-            items.iter().any(|item| {
-                ["content", "output"].iter().any(|key| {
-                    item[*key]
-                        .as_array()
-                        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_audio"))
-                })
-            })
-        })
-}
-
-pub(super) fn recoverable(value: &Value, retry_after: Option<u64>) -> Option<(CoolReason, u64)> {
-    let e = upstream_error(value);
+        .unwrap_or(value);
     let code = e["code"]
         .as_str()
         .or_else(|| e["type"].as_str())

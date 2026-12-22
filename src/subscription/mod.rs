@@ -807,8 +807,6 @@ impl SubscriptionApi {
         let endpoint = format!("{}/responses", self.native_base);
         let mut tried = 0;
         let mut busy = false;
-        // This rejection only applies to this input. Do not cool text requests.
-        let mut audio_rejected = false;
         let mut last_failure = None;
         let mut retried_transport = false;
         let quota_deadline = tokio::time::Instant::now() + Duration::from_secs(25);
@@ -946,10 +944,6 @@ impl SubscriptionApi {
                     self.cool(id, &model, reason, until);
                     continue;
                 }
-                if status == StatusCode::BAD_REQUEST && unsupported_audio(&value, &body) {
-                    audio_rejected = true;
-                    continue;
-                }
                 return error(
                     status,
                     "pool_upstream_rejected",
@@ -963,10 +957,6 @@ impl SubscriptionApi {
                 Ok(Prepared::Retry(value)) => {
                     if let Some((reason, until)) = recoverable(&value, retry_after) {
                         self.cool(id, &model, reason, until);
-                        continue;
-                    }
-                    if unsupported_audio(&value, &body) {
-                        audio_rejected = true;
                         continue;
                     }
                     return error(
@@ -1058,13 +1048,6 @@ impl SubscriptionApi {
         }
         if let Some(failure) = last_failure {
             return failure.response();
-        }
-        if audio_rejected {
-            return error(
-                StatusCode::BAD_REQUEST,
-                "pool_audio_unsupported",
-                "本次请求或对话历史包含音频，当前没有可用账户能用所选模型处理音频。请换用支持音频的模型，或等支持音频的账户恢复额度后重试。",
-            );
         }
         if busy {
             return error(
