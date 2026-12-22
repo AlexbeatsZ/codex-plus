@@ -1531,6 +1531,95 @@ async fn manual_switch_waits_for_rotating_refresh_and_uses_renewed_credentials()
 }
 
 #[tokio::test]
+async fn shale_model_tests_share_jobs_and_keep_seats_private() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    let service: crate::BridgeService =
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone())
+            .into();
+    let mut broker = crate::broker::start(0, service.clone()).await.unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1/model-test", broker.port());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&json!({"action":"overview"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let post = |v: Value| {
+        client
+            .post(&url)
+            .bearer_auth(manifest["secret"].as_str().unwrap())
+            .json(&v)
+    };
+    let view: Value = post(json!({"action":"overview"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(view["sources"][0]["label"], "订阅账号 1");
+    assert!(!view.to_string().contains(&f.ids[0]));
+    let id = &view["sources"][0]["id"];
+    let start =
+        json!({"action":"start","sources":[id],"model":"gpt-test","rounds":1,"effort":"high"});
+    for (key, value) in [
+        ("model", json!("hidden")),
+        ("sources", json!([])),
+        ("sources", json!([id, id])),
+        ("sources", json!([f.ids[0]])),
+        ("recordId", json!(f.ids[1])),
+    ] {
+        let mut bad = start.clone();
+        bad[key] = value;
+        assert!(post(bad).send().await.unwrap().status().is_client_error());
+    }
+    // No template is installed. The real worker must stop before touching the upstream.
+    let reply: Value = post(start).send().await.unwrap().json().await.unwrap();
+    let job_id = reply["jobId"].as_str().unwrap();
+    let payload = json!({"jobId":job_id});
+    let job = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let job = service.handle("/model-test/status", payload.clone()).await;
+            if job["state"] != "running" {
+                break job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        job["result"]["results"][0]["key"],
+        format!("account:{}:gpt-test", f.ids[0])
+    );
+    for action in ["status", "rescore"] {
+        let summary: Value = post(json!({"action":action,"jobId":job_id}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(summary["rows"][0]["label"], "订阅账号 1");
+        assert_eq!(summary["rows"][0]["state"], "failed");
+        for key in [&f.ids[0][..], "questions", "probes", "@example.test"] {
+            assert!(!summary.to_string().contains(key));
+        }
+    }
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+    broker.shutdown().await;
+}
+
+#[tokio::test]
 async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
     let f = fixture().await;
     let paths = &f.router.paths;

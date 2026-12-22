@@ -815,7 +815,7 @@ struct DisplayWindow {
 impl SubscriptionApi {
     /// Read the process's last observations without performing an account
     /// refresh. Never expose identifiers, plan metadata or raw usage here.
-    pub(crate) fn display_quotas(&self) -> Vec<DisplayQuota> {
+    pub(crate) fn display_account_ids(&self) -> Vec<String> {
         let mut ids = self.paths.saved_record_ids();
         let order: HashMap<_, _> = SubscriptionConfig::load(&self.paths)
             .unwrap_or_default()
@@ -826,6 +826,11 @@ impl SubscriptionApi {
             .collect();
         ids.sort_unstable();
         ids.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
+        ids
+    }
+
+    pub(crate) fn display_quotas(&self) -> Vec<DisplayQuota> {
+        let ids = self.display_account_ids();
         let now = unix_now() as i64;
         let cache = self.quota.observations.lock().unwrap();
         ids.iter()

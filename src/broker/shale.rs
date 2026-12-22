@@ -1,4 +1,5 @@
 //! A stateless study client. Never infer a Codex thread or forward client-supplied headers.
+mod model_tests;
 use super::{
     ApiIntegrations, Body, BrokerState, HeaderMap, ModelRoute, Response, Router, State, StatusCode,
     get, json, post,
@@ -18,7 +19,11 @@ struct Study {
     secret: String,
 }
 
-pub(super) fn routes(apis: ApiIntegrations, port: u16) -> anyhow::Result<Router<BrokerState>> {
+pub(super) fn routes(
+    service: crate::BridgeService,
+    port: u16,
+) -> anyhow::Result<Router<BrokerState>> {
+    let apis = service.apis.clone();
     let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
     crate::accounts::atomic_write(
         &apis.paths().state_dir.join("shale-endpoint.json"),
@@ -28,7 +33,11 @@ pub(super) fn routes(apis: ApiIntegrations, port: u16) -> anyhow::Result<Router<
         .route("/shale/v1/models", get(models))
         .route("/shale/v1/responses", post(responses))
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
-        .with_state(Study { apis, secret }))
+        .with_state(Study {
+            apis,
+            secret: secret.clone(),
+        })
+        .merge(model_tests::routes(service, secret)))
 }
 
 #[derive(Serialize)]
@@ -129,7 +138,7 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"modelTest":true}),
     )
 }
 
