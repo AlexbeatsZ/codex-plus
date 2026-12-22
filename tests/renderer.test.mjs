@@ -38,6 +38,95 @@ function setup(invoke) {
   return dom;
 }
 
+test("account periods distinguish UTC+8 calendar days, stale records, workspace seats and missing dates", async t => {
+  const accounts = [
+    { recordId: "one", name: "A", plan: "plus", active: true, subscriptionPeriod: {
+      start: "2026-12-01T16:00:00Z", until: "2027-01-01T16:30:00+00:00", checkedAt: "2026-12-21T00:00:00.123456Z",
+    } },
+    { recordId: "two", plan: "team", name: "A", subscriptionPeriod: { until: "2026-12-29T16:30:00Z" } },
+    { recordId: "past", subscriptionPeriod: { until: "2026-12-28T01:00:00Z" } },
+    { recordId: "invalid", subscriptionPeriod: { until: "2027-02-30T01:00:00Z" } },
+    { recordId: "unknown" },
+  ];
+  const dom = setup(async path => path === "/accounts/list" ? { status: "ok", accounts } : { status: "ok" });
+  t.after(() => dom.window.close());
+  dom.window.Date.now = () => Date.parse("2026-12-29T16:01:00Z");
+  dom.window.__codexPlusAccounts.open();
+  await flush(6);
+  const period = id => dom.window.document.querySelector(`[data-record-id="${id}"] .cp-period`);
+  assert.equal(period("one").textContent, "本期至 2027年1月2日");
+  assert.ok(period("one").classList.contains("cp-period-soon"));
+  assert.match(period("one").title, /本期开始 2026年12月2日 00:00/);
+  assert.match(period("one").title, /本期截止 2027年1月2日 00:30/);
+  assert.match(period("one").title, /上次核对 2026年12月21日 08:00/);
+  assert.equal(period("two").textContent, "本期至今天 00:30");
+  assert.match(period("two").title, /工作区周期/);
+  assert.match(period("past").textContent, /待核实/);
+  assert.equal(period("past").classList.contains("cp-period-soon"), false);
+  assert.equal(period("invalid"), null);
+  assert.equal(period("unknown"), null);
+});
+
+test("period notices group accounts, respect daily dismissal, update on renewal and never use quota endpoints", async t => {
+  let now = Date.parse("2026-12-29T15:59:00Z");
+  const accounts = [
+    { recordId: "first", active: true, alias: "<img>", plan: "plus", email: "abc@example.com", subscriptionPeriod: { until: "2027-01-01T16:00:00Z" } },
+    { recordId: "other", alias: "<img>", plan: "plus", email: "def@example.com", subscriptionPeriod: { until: "2026-12-31T16:00:00Z" } },
+    { recordId: "old", name: "Past", subscriptionPeriod: { until: "2026-12-28T16:00:00Z" } },
+  ];
+  const calls = [];
+  const dom = setup(async path => {
+    calls.push(path);
+    return { status: "ok", accounts: path === "/accounts/periods" ? accounts : [] };
+  });
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  dom.window.Date.now = () => now;
+  await flush();
+  calls.length = 0;
+  const check = async (value = "visible") => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value });
+    document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    await flush();
+  };
+  const notice = () => document.querySelector(".cp-period-notice");
+  dom.window.__codexPlusAccounts.install();
+  await check("hidden");
+  assert.equal(calls.length, 0);
+  await check();
+  assert.deepEqual(calls, ["/accounts/periods"]);
+  assert.match(notice().textContent, /def…/);
+  assert.doesNotMatch(notice().textContent, /abc|Past|example/);
+  document.querySelector("[data-period-dismiss]").click();
+  await check();
+  assert.equal(notice(), null);
+  now += 60000;
+  await check();
+  assert.equal(notice().querySelectorAll("time").length, 2);
+  assert.match(notice().textContent, /def…[\s\S]*abc…/);
+  assert.equal(notice().querySelector("img"), null);
+  accounts[1].subscriptionPeriod.until = "2027-02-01T00:00:00Z";
+  await check();
+  assert.doesNotMatch(notice().textContent, /def…/);
+  now = Date.parse(accounts[0].subscriptionPeriod.until);
+  await check();
+  assert.equal(notice(), null);
+  assert.ok(calls.every(path => path === "/accounts/periods"));
+});
+
+test("an old period reply cannot reopen a reminder after renderer disposal", async t => {
+  const pending = deferred();
+  const dom = setup(async path => path === "/accounts/periods" ? pending.promise : { status: "ok" });
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  document.dispatchEvent(new dom.window.Event("visibilitychange"));
+  dom.window.__codexPlusAccounts.destroy();
+  pending.resolve({ status: "ok", accounts: [{ recordId: "test", subscriptionPeriod: { until: new Date(Date.now() + 60000).toISOString() } }] });
+  await flush();
+  assert.equal(document.querySelector(".cp-period-notice"), null);
+});
+
 test("legacy task migration stays in API settings and submits only the selected task and model", async () => {
   const dom = setup(async () => ({ status: "ok", providers: [], models: [] }));
   try {

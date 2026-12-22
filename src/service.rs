@@ -37,6 +37,7 @@ impl BridgeService {
     pub async fn handle(&self, path: &str, payload: Value) -> Value {
         let result = match path {
             "/accounts/list" => self.list().await,
+            "/accounts/periods" => self.periods().await,
             "/accounts/activity" => {
                 let (ids, official) = self.apis.subscription.quota_activity();
                 let tasks = self
@@ -98,6 +99,15 @@ impl BridgeService {
                 json!({"status": "failed", "message": error.to_string()})
             }
         }
+    }
+
+    async fn periods(&self) -> anyhow::Result<Value> {
+        let paths = self.paths.as_ref().clone();
+        let accounts =
+            tokio::task::spawn_blocking(move || AccountVault::new(paths).reminder_accounts())
+                .await
+                .context("订阅日期读取任务失败")??;
+        Ok(json!({ "status": "ok", "accounts": accounts }))
     }
 
     async fn list(&self) -> anyhow::Result<Value> {

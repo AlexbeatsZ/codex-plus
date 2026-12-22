@@ -140,8 +140,43 @@ pub struct AccountSummary {
     pub name: Option<String>,
     pub alias: Option<String>,
     pub plan: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_period: Option<SubscriptionPeriod>,
     pub last_refresh: Option<String>,
     pub active: bool,
+}
+
+// Display-only snapshot. Neither token expiry nor quota resets describe a
+// subscription period. Never expose the surrounding identity claims.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscriptionPeriod {
+    start: Option<String>,
+    until: String,
+    checked_at: Option<String>,
+}
+
+fn subscription_period(claims: &Value, account_id: &str) -> Option<SubscriptionPeriod> {
+    if claims["chatgpt_account_id"].as_str()? != account_id
+        || claims["chatgpt_plan_type"]
+            .as_str()?
+            .eq_ignore_ascii_case("free")
+    {
+        return None;
+    }
+    let timestamp = |key: &str| {
+        let s = claims[key].as_str()?;
+        ((20..=40).contains(&s.len())
+            && s.as_bytes().get(10) == Some(&b'T')
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || b"-:.TZ+".contains(&b)))
+        .then(|| s.to_owned())
+    };
+    Some(SubscriptionPeriod {
+        start: timestamp("chatgpt_subscription_active_start"),
+        until: timestamp("chatgpt_subscription_active_until")?,
+        checked_at: timestamp("chatgpt_subscription_last_checked"),
+    })
 }
 
 // This optional display hint must never invalidate an otherwise usable quota response.
@@ -213,6 +248,7 @@ struct AuthDocument {
     email: Option<String>,
     name: Option<String>,
     plan: Option<String>,
+    subscription_period: Option<SubscriptionPeriod>,
     last_refresh: Option<String>,
 }
 
@@ -225,6 +261,7 @@ impl AuthDocument {
             name: self.name.clone(),
             alias: None,
             plan: self.plan.clone(),
+            subscription_period: self.subscription_period.clone(),
             last_refresh: self.last_refresh.clone(),
             active,
         }
@@ -248,7 +285,18 @@ impl AccountVault {
     pub fn list_accounts(&self) -> Result<Vec<AccountSummary>> {
         let _guard = self.lock_vault()?;
         self.snapshot_live_unlocked()?;
-        self.list_unlocked()
+        self.list_unlocked(None)
+    }
+
+    // A background reminder must not snapshot, migrate or refresh credentials.
+    pub fn reminder_accounts(&self) -> Result<Vec<AccountSummary>> {
+        let _guard = self.lock_vault()?;
+        let Some(live) = read_live_chatgpt(&self.paths.live_auth())? else {
+            return Ok(Vec::new());
+        };
+        let mut accounts = self.list_unlocked(Some(&live))?;
+        accounts.retain(|a| a.subscription_period.is_some());
+        Ok(accounts)
     }
 
     pub fn import_auth(&self, contents: &[u8]) -> Result<AccountSummary> {
@@ -367,8 +415,11 @@ impl AccountVault {
         Ok(())
     }
 
-    fn list_unlocked(&self) -> Result<Vec<AccountSummary>> {
-        let active = read_live_chatgpt(&self.paths.live_auth())?.map(|auth| auth.record_id);
+    fn list_unlocked(&self, preview: Option<&AuthDocument>) -> Result<Vec<AccountSummary>> {
+        let active = match preview {
+            Some(current) => Some(current.record_id.clone()),
+            None => read_live_chatgpt(&self.paths.live_auth())?.map(|auth| auth.record_id),
+        };
         let aliases = self.read_aliases_unlocked()?;
         let dir = self.paths.accounts_dir();
         ensure_vault_dir(&dir)?;
@@ -405,6 +456,10 @@ impl AccountVault {
                     return Err(AccountError::UnsafeVault);
                 }
                 let target = dir.join(&expected_filename);
+                if preview.is_some() {
+                    // The next explicit account list will handle legacy files.
+                    continue;
+                }
                 if target.exists() {
                     let existing = parse_auth(&fs::read(&target)?)?;
                     if existing.record_id != auth.record_id {
@@ -419,8 +474,16 @@ impl AccountVault {
             if !seen.insert(auth.record_id.clone()) {
                 return Err(AccountError::UnsafeVault);
             }
+            if preview.is_some_and(|current| current.record_id == auth.record_id) {
+                continue;
+            }
             let mut summary = auth.summary(active.as_deref() == Some(&auth.record_id));
             summary.alias = aliases.get(&auth.record_id).cloned();
+            accounts.push(summary);
+        }
+        if let Some(current) = preview {
+            let mut summary = current.summary(true);
+            summary.alias = aliases.get(&current.record_id).cloned();
             accounts.push(summary);
         }
         accounts.sort_by(|left, right| {
@@ -638,6 +701,7 @@ fn parse_auth(raw: &[u8]) -> Result<AuthDocument> {
             .and_then(|claims| claims.get("chatgpt_plan_type"))
             .and_then(Value::as_str)
             .map(str::to_string),
+        subscription_period: auth_claims.and_then(|claims| subscription_period(claims, account_id)),
         last_refresh: object
             .get("last_refresh")
             .and_then(Value::as_str)
@@ -834,6 +898,99 @@ mod tests {
         };
         fs::create_dir_all(&paths.codex_home).unwrap();
         (temp, AccountVault::new(paths))
+    }
+
+    #[test]
+    fn reminders_do_not_store_live_auth_or_migrate_saved_credentials() {
+        let (_temp, vault) = fixture();
+        let saved = auth_for_seat("old", "seat", "test@example.com");
+        vault.import_auth(&saved).unwrap();
+        let path = vault
+            .paths
+            .accounts_dir()
+            .join(account_filename(&parse_auth(&saved).unwrap().record_id));
+        let legacy = vault
+            .paths
+            .accounts_dir()
+            .join(legacy_account_filename("old"));
+        fs::rename(&path, &legacy).unwrap();
+        let live = auth("new", "token2", "new@example.com");
+        fs::write(vault.paths.live_auth(), &live).unwrap();
+        assert!(vault.reminder_accounts().unwrap().is_empty());
+        assert_eq!(fs::read(legacy).unwrap(), saved);
+        assert!(!path.exists());
+        assert!(
+            !vault
+                .paths
+                .accounts_dir()
+                .join(account_filename(&parse_auth(&live).unwrap().record_id))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn period_is_scoped_to_the_saved_account_and_never_inferred_from_token_expiry() {
+        let mut doc: Value =
+            serde_json::from_slice(&auth("personal", "token", "test@example.com")).unwrap();
+        let mut claims = json!({
+            "exp": 1900000000,
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type":"plus", "chatgpt_account_id":"personal",
+                "chatgpt_subscription_active_start":"2026-12-31T16:00:00+00:00",
+                "chatgpt_subscription_active_until":"2027-01-31T16:00:00+00:00",
+                "chatgpt_subscription_last_checked":"2027-01-01T00:00:00.123456Z",
+                "unrelated":"private-claim"
+            }
+        });
+        let mut view = |claims: &Value| {
+            let payload =
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+            doc["tokens"]["id_token"] = json!(format!("header.{payload}.signature"));
+            serde_json::to_value(
+                parse_auth(&serde_json::to_vec(&doc).unwrap())
+                    .unwrap()
+                    .summary(false),
+            )
+            .unwrap()
+        };
+        let summary = view(&claims);
+        assert_eq!(
+            summary["subscriptionPeriod"]["until"],
+            "2027-01-31T16:00:00+00:00"
+        );
+        assert_eq!(
+            summary["subscriptionPeriod"]["checkedAt"],
+            "2027-01-01T00:00:00.123456Z"
+        );
+        assert!(!summary.to_string().contains("private-claim"));
+        let (_temp, vault) = fixture();
+        let mut live: Value =
+            serde_json::from_slice(&auth("personal", "token", "test@example.com")).unwrap();
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+        live["tokens"]["id_token"] = json!(format!("header.{payload}.signature"));
+        let raw = serde_json::to_vec(&live).unwrap();
+        vault.import_auth(&raw).unwrap();
+        assert!(vault.reminder_accounts().unwrap().is_empty());
+        fs::write(vault.paths.live_auth(), &raw).unwrap();
+        let periods = vault.reminder_accounts().unwrap();
+        assert_eq!(periods.len(), 1);
+        assert!(periods[0].active);
+        assert_eq!(
+            periods[0].subscription_period.as_ref().unwrap().until,
+            "2027-01-31T16:00:00+00:00"
+        );
+        for (key, value) in [
+            ("chatgpt_account_id", json!("workspace")),
+            ("chatgpt_plan_type", json!("free")),
+            ("chatgpt_subscription_active_until", Value::Null),
+            ("chatgpt_subscription_active_until", json!("invalid")),
+        ] {
+            let mut invalid = claims.clone();
+            invalid["https://api.openai.com/auth"][key] = value;
+            assert!(view(&invalid).get("subscriptionPeriod").is_none());
+        }
+        claims["https://api.openai.com/auth"]["chatgpt_plan_type"] = json!("team");
+        assert!(view(&claims).get("subscriptionPeriod").is_some());
     }
 
     #[test]

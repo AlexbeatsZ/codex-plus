@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 33;
+  const VERSION = 34;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -150,7 +150,7 @@
 
       /* Modal Shell & Theme Tokens */
       .cp-account-overlay { position:fixed; inset:0; z-index:2147483000; display:grid; place-items:center; padding:20px; background:rgba(0,0,0,.58); backdrop-filter:blur(2px); }
-      .cp-account-dialog {
+      .cp-account-dialog, .cp-period-notice {
         --cp-bg:#1c1c1e; --cp-surface:#232326; --cp-surface-2:#2a2a2e; --cp-surface-hover:#313136;
         --cp-detail-bg:#1e1e21; --cp-input-bg:#171719;
         --cp-border:rgba(255,255,255,.10); --cp-border-strong:rgba(255,255,255,.16); --cp-divider:rgba(255,255,255,.07);
@@ -166,6 +166,16 @@
         box-shadow:0 24px 64px rgba(0,0,0,.52); color-scheme:dark; font-family:inherit;
       }
       .cp-account-dialog * { box-sizing:border-box; }
+      .cp-period-notice {
+        position:fixed; top:52px; right:16px; z-index:2147482999; box-sizing:border-box;
+        width:min(350px,calc(100vw - 32px)); max-height:calc(100vh - 72px); overflow:auto;
+        padding:15px; gap:9px; font-size:13px; line-height:1.5; -webkit-app-region:no-drag;
+      }
+      .cp-period-notice small { color:var(--cp-muted); font-size:12px; }
+      .cp-period-notice > * { flex:none; }
+      .cp-period-notice > div { display:flex; justify-content:flex-end; align-items:center; gap:8px; }
+      .cp-period-notice span { margin-right:auto; overflow-wrap:anywhere; }
+      .cp-period-notice time, .cp-account-meta .cp-period-soon { color:var(--cp-amber-text); font-weight:600; white-space:nowrap; }
       .cp-account-dialog[data-wide="true"] { width:min(940px,calc(100vw - 28px)); }
 
       /* Header */
@@ -533,7 +543,8 @@
       @media (prefers-reduced-motion:reduce) { .cp-acc-detail,.cp-icon-btn,.cp-acc-line,.cp-toggle-track,.cp-toggle-track::after,.cp-acc-chev,.cp-adv-chev { animation:none!important; transition:none!important; } }
 
       /* Light Theme */
-      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog {
+      html.light .cp-account-dialog,html[data-theme="light"] .cp-account-dialog,
+      html.light .cp-period-notice,html[data-theme="light"] .cp-period-notice {
         --cp-bg:#ffffff; --cp-surface:#f7f7f9; --cp-surface-2:#eff0f3; --cp-surface-hover:#e7e8ec;
         --cp-detail-bg:#f3f4f7; --cp-input-bg:#ffffff;
         --cp-border:rgba(0,0,0,.09); --cp-border-strong:rgba(0,0,0,.15); --cp-divider:rgba(0,0,0,.07);
@@ -720,6 +731,7 @@
   function scanSignedOutScreen() {
     const buttons = Array.from(document.querySelectorAll('button,[role="button"]'));
     for (const login of buttons.filter(isChatGptLogin)) {
+      clearPeriodNotice();
       const parent = login.parentElement;
       if (!parent || parent.querySelector(`:scope > [${SIGNED_OUT_ATTR}]`)) continue;
       const siblings = Array.from(parent.children);
@@ -912,6 +924,11 @@
 
   function install() {
     installStyle();
+    if (!periodWatch.started) {
+      periodWatch.started = true;
+      document.addEventListener("visibilitychange", checkPeriods);
+      if (document.visibilityState === "visible") periodWatch.timer = setTimeout(checkPeriods, 5000);
+    }
     if (!core.observing(OBSERVER_KEY)) state.unsubscribe = core.subscribe(OBSERVER_KEY, queueScan);
     queueScan();
     return health();
@@ -1104,6 +1121,114 @@
     return { realName, alias, displayName, fullName, secondary };
   }
 
+  const periodWatch = { started: false, timer: null, generation: 0, notice: null, dismissed: null };
+  const periodStorage = "codex-plus:subscription-reminders";
+  const periodDay = ms => Math.floor((ms + 8 * 3600000) / 86400000);
+
+  function periodTime(value) {
+    if (typeof value !== "string") return NaN;
+    const match = /^(\d{4})-(\d\d)-(\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
+    if (!match || new Date(Date.UTC(+match[1], +match[2] - 1, +match[3])).getUTCDate() !== +match[3]) return NaN;
+    return Date.parse(value);
+  }
+
+  function subscriptionInfo(account, now = Date.now()) {
+    const period = account?.subscriptionPeriod;
+    const until = periodTime(period?.until);
+    if (!Number.isFinite(until)) return null;
+    const start = periodTime(period.start);
+    if (start >= until || start > now) return null;
+    const checked = periodTime(period.checkedAt);
+    const days = periodDay(until) - periodDay(now);
+    const soon = until > now && days <= 3;
+    const { year, month, day } = core.utc8Parts(until);
+    const date = `${month}月${day}日`;
+    const displayDate = year === core.utc8Parts(now).year ? date : `${year}年${date}`;
+    const full = ms => `${core.utc8Parts(ms).year}年${core.formatUtc8DateTime(ms)}`;
+    const label = until <= now ? `${year}年${date}已过 · 待核实`
+      : days === 0 ? `本期至今天 ${core.formatUtc8Time(until)}` : `本期至 ${displayDate}`;
+    const title = [
+      `本期截止 ${full(until)} (UTC+8)`,
+      Number.isFinite(start) && `本期开始 ${full(start)}`,
+      Number.isFinite(checked) && `上次核对 ${full(checked)}`,
+      /team|business|enterprise/i.test(account.plan) && "工作区周期不代表个人席位有效期。",
+      "来自本地登录记录，无法确认是否自动续费。",
+    ].filter(Boolean).join("\n");
+    return { until, soon, label, title };
+  }
+
+  function periodMarkup(account) {
+    const info = subscriptionInfo(account);
+    return info ? `<span class="cp-period${info.soon ? " cp-period-soon" : ""}" title="${escapeHtml(info.title)}">${escapeHtml(info.label)}</span>` : "";
+  }
+
+  function clearPeriodNotice() {
+    periodWatch.generation++;
+    periodWatch.notice?.remove();
+    periodWatch.notice = null;
+  }
+
+  function showPeriods(accounts) {
+    if (!periodWatch.started || document.visibilityState !== "visible") return;
+    if (document.querySelector(`[${SIGNED_OUT_ATTR}]`)) return clearPeriodNotice();
+    periodWatch.generation++;
+    const now = Date.now();
+    const day = periodDay(now);
+    let saved = periodWatch.dismissed;
+    try {
+      const stored = JSON.parse(window.localStorage.getItem(periodStorage));
+      if (stored?.day === day) saved = stored;
+    } catch {}
+    const dismissed = new Set(saved?.day === day && Array.isArray(saved.keys) ? saved.keys : []);
+    const due = accounts.flatMap(account => {
+      const info = subscriptionInfo(account, now);
+      if (!info?.soon || !account.recordId) return [];
+      const key = `${account.recordId}:${info.until}`;
+      return dismissed.has(key) ? [] : [{ account, info, key }];
+    }).sort((a, b) => a.info.until - b.info.until);
+    if (!due.length) return clearPeriodNotice();
+    clearTimeout(periodWatch.timer);
+    periodWatch.timer = setTimeout(checkPeriods, Math.min(30 * 60_000, due[0].info.until - now));
+    const labelFor = a => [a.alias || a.name || "ChatGPT 账户", a.plan].filter(Boolean).join(" · ");
+    const rows = due.map(({ account, info }) => {
+      const name = labelFor(account);
+      const duplicate = accounts.some(a => a.recordId !== account.recordId && labelFor(a) === name);
+      const hint = (duplicate || !(account.alias || account.name)) && account.email
+        ? ` (${account.email.split("@")[0].slice(0, 3)}…)` : "";
+      const label = name + hint;
+      return `<div title="${escapeHtml(info.title)}"><span>${escapeHtml(label)}</span><time>${core.formatUtc8DateTime(info.until)}</time></div>`;
+    }).join("");
+    const notice = periodWatch.notice || document.createElement("aside");
+    notice.className = "cp-period-notice";
+    notice.setAttribute("role", "status");
+    notice.innerHTML = `<strong>订阅本期即将截止</strong>${rows}
+      <small>按本地记录显示（UTC+8），请核对续费状态。</small>
+      <div><button class="cp-account-button" data-period-dismiss>今日不再提醒</button>
+      <button class="cp-account-button" data-primary="true" data-period-view>查看账户</button></div>`;
+    function dismiss() {
+      for (const { key } of due) dismissed.add(key);
+      periodWatch.dismissed = { day, keys: [...dismissed] };
+      try { window.localStorage.setItem(periodStorage, JSON.stringify(periodWatch.dismissed)); } catch {}
+      clearPeriodNotice();
+    }
+    notice.querySelector("[data-period-dismiss]").onclick = dismiss;
+    notice.querySelector("[data-period-view]").onclick = () => { dismiss(); openModal(); };
+    periodWatch.notice = notice;
+    if (!notice.isConnected) document.body.append(notice);
+  }
+
+  async function checkPeriods() {
+    clearTimeout(periodWatch.timer);
+    if (!periodWatch.started || document.visibilityState !== "visible") return clearPeriodNotice();
+    periodWatch.timer = setTimeout(checkPeriods, 30 * 60_000);
+    if (document.querySelector(`[${SIGNED_OUT_ATTR}]`)) return clearPeriodNotice();
+    const generation = ++periodWatch.generation;
+    try {
+      const result = await invoke("/accounts/periods", {});
+      if (generation === periodWatch.generation && Array.isArray(result?.accounts)) showPeriods(result.accounts);
+    } catch { /* A temporary bridge failure must not interrupt the conversation. */ }
+  }
+
   function quotaTone(remaining) {
     if (remaining == null) return "muted";
     if (remaining <= 0) return "danger";
@@ -1167,7 +1292,8 @@
   function popoverRowTitle(account, entry, nowMs) {
     const flags = account.active ? ["当前登录"] : [];
     if (account.activeTasks) flags.push(`任务 ×${account.activeTasks}`);
-    return [...flags, popoverDetailText(account, entry, nowMs)].join(" · ");
+    const detail = [...flags, popoverDetailText(account, entry, nowMs)].join(" · ");
+    return [detail, subscriptionInfo(account, nowMs)?.title].filter(Boolean).join("\n");
   }
 
   function activitySummary() {
@@ -1424,6 +1550,7 @@
     try {
       const result = await invoke("/accounts/list", {});
       if (!popoverIsCurrent(generation)) return;
+      if (Array.isArray(result?.accounts)) showPeriods(result.accounts.some(a => a.active) ? result.accounts : []);
       const previous = new Map(force ? state.popoverAccounts.map(a => [a.recordId, a]) : []);
       state.popoverAccounts = (Array.isArray(result?.accounts) ? result.accounts : []).map(a => ({
         ...a, activeTasks: taskCount(a.activeTasks, a.quotaInUse) || previous.get(a.recordId)?.activeTasks || 0,
@@ -2870,6 +2997,8 @@
     const metaParts = [];
     if (secondary) metaParts.push(`<span>${escapeHtml(secondary)}</span>`);
     if (account?.plan) metaParts.push(`<span>${escapeHtml(account.plan)}</span>`);
+    const period = periodMarkup(account);
+    if (period) metaParts.push(period);
     metaParts.push(`<span class="cp-pool-routing" data-pool-routing="${escapeHtml(id)}">${escapeHtml(poolRoutingInfo(id).text)}</span>`);
     const metaMarkup = metaParts.join('<span class="cp-meta-sep" aria-hidden="true">·</span>');
     const primaryBtn = active
@@ -2935,7 +3064,7 @@
     return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
       <div class="cp-account-main">
         ${nameMarkup}
-        <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
+        <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}${periodMarkup(account)}</div>
         <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
       </div>
       <div class="cp-account-row-actions">${actionsMarkup}</div>
@@ -3245,6 +3374,7 @@
         state.accounts = order.map((id) => accounts.get(id)).filter(Boolean);
       } else {
         applyPoolSnapshot(result?.subscription);
+        if (!state.signedOut) showPeriods(state.accounts.some(a => a.active) ? state.accounts : []);
       }
       const ids = new Set(state.accounts.map((account) => String(account?.recordId || "")));
       for (const id of state.usage.keys()) if (!ids.has(id)) state.usage.delete(id);
@@ -3714,6 +3844,10 @@
   }
 
   function destroy() {
+    document.removeEventListener("visibilitychange", checkPeriods);
+    clearTimeout(periodWatch.timer);
+    periodWatch.started = false;
+    clearPeriodNotice();
     void poolAutosave.flush();
     closeUsageSummary();
     closeUsagePopover();
