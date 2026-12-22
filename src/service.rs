@@ -30,14 +30,14 @@ impl BridgeService {
         let result = match path {
             "/accounts/list" => self.list().await,
             "/accounts/activity" => {
-                let (ids, official, recent) = self.apis.subscription.quota_activity();
+                let (ids, official) = self.apis.subscription.quota_activity();
                 let tasks = self
                     .apis
                     .subscription
-                    .active_task_counts(&payload["activeThreads"]);
+                    .active_task_counts(&payload["activeThreads"], &ids);
                 Ok(json!({
-                    "status": "ok", "recordIds": ids, "official": official,
-                    "recentRecordIds": recent, "activeTasks": tasks
+                    "status": "ok", "recordIds": ids, "official": official > 0, "officialTasks": official,
+                    "activeTasks": tasks
                 }))
             }
             "/accounts/usage" => self.usage(payload).await,
@@ -99,16 +99,19 @@ impl BridgeService {
         })
         .await
         .context("账户读取任务失败")??;
-        let (quota_in_use, official, recent) = self.apis.subscription.quota_activity();
+        let (quota_in_use, official) = self.apis.subscription.quota_activity();
+        let tasks = self
+            .apis
+            .subscription
+            .active_task_counts(&Value::Null, &quota_in_use);
         let accounts: Vec<Value> = accounts
             .into_iter()
             .map(|account| {
-                let busy =
-                    quota_in_use.contains(&account.record_id) || (official && account.active);
-                let recently_used = !busy && recent.contains(&account.record_id);
+                let count = tasks.get(&account.record_id).copied().unwrap_or(0)
+                    + if account.active { official } else { 0 };
                 let mut value = serde_json::to_value(account)?;
-                value["quotaInUse"] = Value::Bool(busy);
-                value["quotaRecent"] = Value::Bool(recently_used);
+                value["quotaInUse"] = Value::Bool(count > 0);
+                value["activeTasks"] = json!(count);
                 Ok(value)
             })
             .collect::<serde_json::Result<_>>()?;

@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 31;
+  const VERSION = 32;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -471,7 +471,6 @@
       .cp-pop-dot { width:6px; height:6px; border-radius:999px; flex:0 0 auto; background:transparent; }
       .cp-pop-dot[data-active="true"] { background:#339cff; }
       .cp-pop-dot[data-in-use="true"] { background:#f59e0b; }
-      .cp-pop-dot[data-recent="true"] { outline:1.5px solid #f59e0b; outline-offset:1px; }
       .cp-pop-dot[data-active="true"][data-in-use="true"] { background:linear-gradient(135deg,#339cff 0 50%,#f59e0b 50% 100%); }
       .cp-pop-legend { display:flex; align-items:center; gap:10px; padding:2px 8px 5px; font-size:10px; opacity:.58; }
       .cp-pop-legend-item { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
@@ -1160,23 +1159,15 @@
   }
 
   function popoverRowTitle(account, entry, nowMs) {
-    const flags = [account.active ? "当前登录" : "", account.quotaInUse ? "正在使用额度" : account.quotaRecent ? "近 30 秒有请求" : ""].filter(Boolean);
-    if (account.activeTasks) flags.push(`${account.activeTasks} 个运行中对话最近使用此账户`);
+    const flags = account.active ? ["当前登录"] : [];
+    if (account.activeTasks) flags.push(`任务 ×${account.activeTasks}`);
     return [...flags, popoverDetailText(account, entry, nowMs)].join(" · ");
   }
 
   function activitySummary() {
-    const live = [], recent = [], tasks = [];
-    for (const account of state.popoverAccounts) {
-      const name = accountDisplay(account).displayName;
-      const label = account.activeTasks ? name + " ×" + account.activeTasks : name;
-      if (account.quotaInUse) live.push(label);
-      else if (account.activeTasks) tasks.push(label);
-      else if (account.quotaRecent) recent.push(label);
-    }
-    return [live.length && "使用中 · " + live.join("、"), tasks.length && "任务中 · " + tasks.join("、"),
-      recent.length && "近 30 秒 · " + recent.join("、")]
-      .filter(Boolean).join("　") || "悬停账号查看真名与完整详情";
+    const tasks = state.popoverAccounts.filter(a => a.activeTasks > 0)
+      .map(a => accountDisplay(a).displayName + " ×" + a.activeTasks);
+    return tasks.length ? "任务中 · " + tasks.join("、") : "悬停账号查看真名与完整详情";
   }
 
   function renderUsagePopover() {
@@ -1240,8 +1231,7 @@
       ? accounts.map((account) => {
         const id = String(account?.recordId || "");
         const active = account?.active === true;
-        const inUse = account?.quotaInUse === true;
-        const recent = !inUse && account.quotaRecent === true;
+        const inUse = account.activeTasks > 0;
         const { displayName } = accountDisplay(account);
         const entry = state.usage.get(id);
         const loading = !entry || (entry.status === "loading" && !entry.usage);
@@ -1251,13 +1241,13 @@
         const row = reuse && popover.rows.get(id);
         if (row) {
           if (row.title !== rowTip) row.title = rowTip;
-          setPopoverMarker(row, inUse, recent, account.activeTasks);
+          setPopoverMarker(row, account.activeTasks);
           const metrics = row.querySelectorAll(".cp-pop-metric");
           renderMetric(pair.short, loading, errored, metrics[0]);
           renderMetric(pair.long, loading, errored, metrics[1]);
           return "";
         }
-        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" data-in-use="${inUse}" title="${escapeHtml(rowTip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}" data-in-use="${inUse}" data-recent="${recent}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
+        return `<div class="cp-pop-row" data-cp-pop-row="${escapeHtml(id)}" data-active="${active}" data-in-use="${inUse}" title="${escapeHtml(rowTip)}"><div class="cp-pop-name-cell"><span class="cp-pop-dot" data-active="${active}" data-in-use="${inUse}"></span><span class="cp-pop-name">${escapeHtml(displayName)}</span></div>${renderMetric(pair.short, loading, errored)}${renderMetric(pair.long, loading, errored)}</div>`;
       }).join("")
       : `<div class="cp-pop-empty">${escapeHtml(state.popoverLoading ? "正在读取本地账户…" : (state.popoverError || "暂无已保存账户"))}</div>`;
     const hovered = state.popoverHoverId
@@ -1278,7 +1268,7 @@
     const manageBtn = popover.manageItem
       ? '<button type="button" class="cp-pop-footer-btn" data-secondary="true" data-cp-pop-manage-usage>管理用量</button>'
       : "";
-    const legend = accounts.length ? '<div class="cp-pop-legend"><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-active="true"></span>当前登录</span><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-in-use="true"></span>正在使用额度</span><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-recent="true"></span>近 30 秒</span></div>' : "";
+    const legend = accounts.length ? '<div class="cp-pop-legend"><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-active="true"></span>当前登录</span><span class="cp-pop-legend-item"><span class="cp-pop-dot" data-in-use="true"></span>任务进行中</span></div>' : "";
     popover.allPanel.innerHTML = `<div class="cp-pop-summary"><span>${escapeHtml(summaryLeft)}</span><span>${escapeHtml(summaryRight)}</span></div><div class="cp-pop-divider"></div>${accounts.length ? '<div class="cp-pop-cols"><span>账户</span><span>5 小时</span><span>每周</span></div>' : ""}${legend}<div class="cp-pop-list">${rowsMarkup}</div>${detailText ? `<div class="cp-pop-detail" data-cp-pop-detail>${escapeHtml(detailText)}</div>` : ""}<div class="cp-pop-divider"></div><div class="cp-pop-footer"><button type="button" class="cp-pop-footer-btn" data-cp-pop-open-accounts>管理账户</button>${manageBtn}</div>`;
     const detailEl = popover.allPanel.querySelector("[data-cp-pop-detail]");
     popover.allPanel.querySelectorAll("[data-cp-pop-row]").forEach((row) => {
@@ -1320,36 +1310,40 @@
     if (!badge) {
       badge = document.createElement("span");
       badge.className = "cp-pop-tasks";
-      badge.title = "运行中对话最近使用的池账户，执行工具期间可能没有模型请求";
+      badge.title = "包含正在请求的任务和执行工具中的池对话，任务数不代表实时扣量";
       row.querySelector(".cp-pop-name-cell").appendChild(badge);
     }
     const text = "任务 ×" + count;
     if (badge.textContent !== text) badge.textContent = text;
   }
 
-  function setPopoverMarker(row, inUse, recent, tasks) {
+  function setPopoverMarker(row, tasks) {
+    const inUse = tasks > 0;
     const dot = row.querySelector(".cp-pop-dot");
     if (row.dataset.inUse !== String(inUse)) {
       row.dataset.inUse = String(inUse);
       dot.dataset.inUse = String(inUse);
     }
-    if (dot.dataset.recent !== String(recent)) dot.dataset.recent = String(recent);
     setPopoverTasks(row, tasks);
   }
 
   // Tool calls often leave short gaps between streams. Require several
   // successful idle observations, scoped to this popover and this account.
-  function stablePopoverActivity(id, busy, previous) {
+  function stablePopoverActivity(id, count, previous) {
     const idle = state.popover.idlePolls;
-    if (!busy && previous) {
+    if (!count && previous) {
       const misses = (idle.get(id) || 0) + 1;
       if (misses < POPOVER_IDLE_POLLS) {
         idle.set(id, misses);
-        return true;
+        return previous;
       }
     }
     idle.delete(id);
-    return busy;
+    return count;
+  }
+
+  function taskCount(value, busy) {
+    return Number.isSafeInteger(value) && value > 0 ? value : busy ? 1 : 0;
   }
 
   // Only while the popover is open. Never load turns, messages or attachments.
@@ -1369,7 +1363,7 @@
       popover.tasksUntil = Date.now() + 12000;
       void refreshPopoverPresence();
     } catch {
-      // Older clients still show in-flight and recently completed streams.
+      // Older clients can still show in-flight tasks.
     } finally {
       popover.taskPending = false;
     }
@@ -1387,23 +1381,20 @@
       const result = await invoke("/accounts/activity", { activeThreads });
       if (!popoverIsCurrent(generation) || !Array.isArray(result?.recordIds)) return;
       const busy = new Set(result.recordIds);
-      const recentIds = new Set(Array.isArray(result.recentRecordIds) ? result.recentRecordIds : []);
+      const hasTasks = busy.size || result.official || Object.values(result.activeTasks || {}).some(n => n > 0);
       let changed = false;
       for (const account of state.popoverAccounts) {
         const id = account.recordId;
-        const observed = busy.has(id) || (result.official === true && account.active === true);
-        const inUse = stablePopoverActivity(id, observed, account.quotaInUse);
-        const recent = !inUse && recentIds.has(id);
-        const tasks = result.activeTasks?.[id];
-        const count = Number.isSafeInteger(tasks) && tasks > 0 ? tasks : 0;
-        if (account.quotaInUse === inUse && !!account.quotaRecent === recent && (account.activeTasks || 0) === count) continue;
+        const pool = taskCount(result.activeTasks?.[id], busy.has(id));
+        const direct = account.active ? taskCount(result.officialTasks, result.official === true) : 0;
+        // Never retain the previous account when a task moves to another row.
+        const count = stablePopoverActivity(id, pool + direct, hasTasks ? 0 : account.activeTasks);
+        if (account.activeTasks === count) continue;
         changed = true;
-        account.quotaInUse = inUse;
-        account.quotaRecent = recent;
         account.activeTasks = count;
         const row = state.popover.rows?.get(id);
         if (row) {
-          setPopoverMarker(row, inUse, recent, count);
+          setPopoverMarker(row, count);
           row.title = popoverRowTitle(account, state.usage.get(id), Date.now());
         }
       }
@@ -1429,8 +1420,7 @@
       if (!popoverIsCurrent(generation)) return;
       const previous = new Map(force ? state.popoverAccounts.map(a => [a.recordId, a]) : []);
       state.popoverAccounts = (Array.isArray(result?.accounts) ? result.accounts : []).map(a => ({
-        ...a, quotaInUse: stablePopoverActivity(a.recordId, a.quotaInUse === true, previous.get(a.recordId)?.quotaInUse),
-        activeTasks: previous.get(a.recordId)?.activeTasks || 0,
+        ...a, activeTasks: taskCount(a.activeTasks, a.quotaInUse) || previous.get(a.recordId)?.activeTasks || 0,
       }));
       const validIds = new Set(state.popoverAccounts.map((a) => String(a?.recordId || "")));
       for (const id of state.usage.keys()) {

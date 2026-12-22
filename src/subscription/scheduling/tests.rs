@@ -163,13 +163,35 @@ async fn display_counts_only_active_distinct_threads_with_recent_pool_bindings()
         f.api.bind_session(Some(key), a);
     }
     let active = json!(["x", "x", "y", "z", "unknown", null]);
+    let mut service = crate::service::BridgeService::new(f.api.paths.clone());
+    service.apis =
+        crate::integrations::ApiIntegrations::with_subscription(f.api.paths.clone(), f.api.clone());
+    let poll = service
+        .handle("/accounts/activity", json!({"activeThreads": active}))
+        .await;
+    assert_eq!(poll["recordIds"], json!([]));
+    assert_eq!(poll["activeTasks"][a.as_str()], 2);
+    assert!(poll.get("recentRecordIds").is_none());
     assert_eq!(
-        f.api.active_task_counts(&active),
+        f.api.active_task_counts(&active, &HashSet::new()),
         HashMap::from([(a.clone(), 2)])
     );
+    // A request moved to b, but haven't received its response headers yet.
+    // Pending requests for that same thread count once and suppress its old binding.
+    f.api
+        .session_load
+        .lock()
+        .unwrap()
+        .insert((b.clone(), "thread-id:y".into()), 2);
+    assert_eq!(
+        f.api
+            .active_task_counts(&active, &HashSet::from([b.clone()])),
+        HashMap::from([(a.clone(), 1), (b.clone(), 1)])
+    );
+    f.api.session_load.lock().unwrap().clear();
     f.api.bind_session(Some("thread-id:y"), b);
     assert_eq!(
-        f.api.active_task_counts(&active),
+        f.api.active_task_counts(&active, &HashSet::new()),
         HashMap::from([(a.clone(), 1), (b.clone(), 1)])
     );
     f.api
@@ -180,10 +202,14 @@ async fn display_counts_only_active_distinct_threads_with_recent_pool_bindings()
         .unwrap()
         .touched_at -= 3600;
     assert_eq!(
-        f.api.active_task_counts(&active),
+        f.api.active_task_counts(&active, &HashSet::new()),
         HashMap::from([(b.clone(), 1)])
     );
-    assert!(f.api.active_task_counts(&Value::Null).is_empty());
+    assert!(
+        f.api
+            .active_task_counts(&Value::Null, &HashSet::new())
+            .is_empty()
+    );
 }
 
 #[tokio::test]

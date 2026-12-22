@@ -6,15 +6,12 @@ use std::time::Instant;
 const FIVE_HOURS: u64 = 5 * 60 * 60;
 const WEEK: u64 = 7 * 24 * 60 * 60;
 const POLL_INTERVAL: Duration = Duration::from_secs(5 * 60);
-const DISPLAY_RECENT: Duration = Duration::from_secs(30);
 const FAILURE_BACKOFF: u64 = 15 * 60;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct Activity {
     recent: HashMap<String, Instant>,
-    // Display only. Activation uses request start times, including failed attempts.
-    last_stream: HashMap<String, Instant>,
     official: Arc<()>,
     busy: HashMap<String, usize>,
 }
@@ -22,19 +19,12 @@ pub(super) struct Activity {
 pub(super) struct ForegroundGuard {
     activity: Arc<Mutex<Activity>>,
     id: String,
-    pub(super) accepted: bool,
     refresh: Option<Arc<quota::QuotaTracker>>,
 }
 
 impl Drop for ForegroundGuard {
     fn drop(&mut self) {
         let mut activity = self.activity.lock().unwrap();
-        if self.accepted {
-            activity
-                .last_stream
-                .retain(|_, at| at.elapsed() < DISPLAY_RECENT);
-            activity.last_stream.insert(self.id.clone(), Instant::now());
-        }
         if let Some(quota) = &self.refresh {
             quota.finish_debit(&self.id);
         }
@@ -123,19 +113,11 @@ impl SubscriptionApi {
 
     // Only foreground requests count. The official route holds a separate
     // guard until its response body is dropped, even for streaming responses.
-    pub fn quota_activity(&self) -> (HashSet<String>, bool, HashSet<String>) {
+    pub fn quota_activity(&self) -> (HashSet<String>, usize) {
         let activity = self.activity.lock().unwrap();
         (
             activity.busy.keys().cloned().collect(),
-            Arc::strong_count(&activity.official) > 1,
-            activity
-                .last_stream
-                .iter()
-                .filter(|(id, at)| {
-                    at.elapsed() < DISPLAY_RECENT && !activity.busy.contains_key(*id)
-                })
-                .map(|(id, _)| id.clone())
-                .collect(),
+            Arc::strong_count(&activity.official) - 1,
         )
     }
 
@@ -161,7 +143,6 @@ impl SubscriptionApi {
         *activity.busy.entry(id.into()).or_default() += 1;
         self.foreground.notify_waiters();
         Ok(Some(ForegroundGuard {
-            accepted: false,
             refresh: exclusive.then(|| self.quota.clone()),
             activity: self.activity.clone(),
             id: id.into(),

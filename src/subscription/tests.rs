@@ -636,23 +636,6 @@ async fn quota_fails_over_and_next_request_skips_cooled_account() {
     assert_eq!(requests.len(), 3);
     assert!(f.router.cooling(&f.ids[0], "gpt-test"));
     assert!(!f.router.cooling(&f.ids[0], "other-model"));
-    // Only the accepted stream is recent. Reopening the popover and polling
-    // should agree even if both requests completed between two polls.
-    let mut service = crate::service::BridgeService::new(f.router.paths.clone());
-    service.apis = crate::integrations::ApiIntegrations::with_subscription(
-        f.router.paths.clone(),
-        f.router.clone(),
-    );
-    let poll = service.handle("/accounts/activity", json!({})).await;
-    assert_eq!(poll["recordIds"], json!([]));
-    assert_eq!(poll["recentRecordIds"], json!([f.ids[1]]));
-    let list = service.handle("/accounts/list", json!({})).await;
-    let rows = list["accounts"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    for row in rows {
-        assert_eq!(row["quotaInUse"], false);
-        assert_eq!(row["quotaRecent"], row["recordId"] == f.ids[1]);
-    }
 }
 #[tokio::test]
 async fn exhausted_account_without_reserves_is_retried_after_a_bounded_cooldown() {
