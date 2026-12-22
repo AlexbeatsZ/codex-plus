@@ -106,7 +106,8 @@ test("model test menu opens a selectable API model fingerprint panel", async () 
     }
     if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [] }, accounts: [] };
     if (path === "/accounts/list") return { status: "ok", accounts: [] };
-    if (path === "/model-test/run") return { status: "ok", results: [{ status: "ok", label: "测试 API · 模型 A", modelId: "model-a", successfulProbes: 3, probes: [] }] };
+    if (path === "/model-test/start") return {jobId:"job-1"};
+    if (path === "/model-test/status") return {state:"completed", result:{results:[{ status:"ok", label:"测试 API · 模型 A", modelId:"model-a", successfulProbes:3, probes:[] }]}};
     return { status: "ok" };
   });
   try {
@@ -114,6 +115,7 @@ test("model test menu opens a selectable API model fingerprint panel", async () 
     dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
     await flush(6);
     assert.equal(dom.window.document.querySelector("#codex-plus-model-test-modal h2").textContent, "模型测试");
+    dom.window.document.querySelector("[data-test-select-sources]").click();
     const models = dom.window.document.querySelectorAll("[data-test-model]");
     assert.equal(models.length, 2);
     assert.match(dom.window.document.getElementById("codex-plus-api-style").textContent, /cp-model-test-model input\[type="checkbox"\].*appearance:auto!important/);
@@ -121,7 +123,7 @@ test("model test menu opens a selectable API model fingerprint panel", async () 
     await flush();
     dom.window.document.querySelector("[data-test-run]").click();
     await flush(6);
-    const run = calls.find((call) => call.path === "/model-test/run");
+    const run = calls.find((call) => call.path === "/model-test/start");
     assert.equal(run.payload.targets.length, 2);
     assert.deepEqual([...run.payload.targets.map((target) => target.modelId)], ["model-a", "model-b"]);
     assert.equal(dom.window.document.querySelectorAll(".cp-model-test-result").length, 1);
@@ -140,7 +142,7 @@ test("model test panel can select a saved account and its subscription model", a
       { recordId: "c".repeat(64), alias: "备用", email: "backup@example.com" },
       { recordId: "d".repeat(64), name: "Unknown@example.com", email: "unknown@example.com" },
     ] };
-    if (path === "/model-test/run") return { status: "ok", results: [] };
+    if (path === "/model-test/start") return { status: "ok", results: [] };
     return { status: "ok" };
   });
   try {
@@ -151,17 +153,45 @@ test("model test panel can select a saved account and its subscription model", a
     assert.deepEqual([...panel.querySelectorAll(".cp-model-test-source .cp-model-test-model-name")].map(n => n.textContent),
       ["主号 (Alex)", "Sam", "备用", "未命名账户"]);
     assert.doesNotMatch(panel.innerHTML, /@example/);
+    panel.querySelector("[data-test-select-sources]").click();
     const row = panel.querySelector("[data-test-model]").parentElement;
     assert.equal(row.querySelector(".cp-model-test-model-name").textContent, "GPT-6.3 Astra");
     assert.equal(row.querySelector(".cp-model-test-model-id").textContent, "gpt-6.3-astra");
     dom.window.document.querySelector("[data-test-select-all]").click();
     dom.window.document.querySelector("[data-test-run]").click();
     await flush(6);
-    const run = calls.find((call) => call.path === "/model-test/run");
+    const run = calls.find((call) => call.path === "/model-test/start");
+    assert.equal(run.payload.effort, "high");
+    assert.equal(run.payload.rounds, 1);
+    assert.equal(calls.some(c => c.path === "/model-test/run"), false);
     assert.equal(run.payload.targets[0].kind, "account");
     assert.equal(run.payload.targets[0].recordId, "a".repeat(64));
     assert.equal(run.payload.targets[0].modelId, "gpt-6.3-astra");
     assert.equal(run.payload.targets[0].label, "主号 (Alex) · GPT-6.3 Astra");
+  } finally { dom.window.close(); }
+});
+
+test("model test panel leaves all accounts unselected until the user chooses them", async () => {
+  const calls = [];
+  const dom = setup(async (path, payload) => {
+    calls.push({ path, payload });
+    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [{ modelId: "gpt-6.3-astra", displayName: "GPT-6.3 Astra", visible: true }] }, accounts: [] };
+    if (path === "/accounts/list") return { status: "ok", accounts: [{ recordId: "a".repeat(64), name: "Alex" }] };
+    if (path === "/model-test/start") return { status: "ok", results: [] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    dom.window.document.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    const doc = dom.window.document;
+    assert.equal(doc.querySelectorAll("[data-test-source]:checked").length, 0);
+    assert.equal(doc.querySelector("[data-test-run]").disabled, true);
+    assert.equal(doc.querySelector("[data-test-status]").textContent, "");
+    doc.querySelector("[data-test-run]").click();
+    await flush();
+    assert.equal(calls.some((call) => call.path === "/model-test/start"), false);
   } finally { dom.window.close(); }
 });
 
@@ -172,7 +202,7 @@ test("mixed model tests show the subscription alias and retain each source ID", 
     if (path === "/api-providers/list") return { providers: [{ id: "ext", name: "API", models: [{ modelId: "vendor-sol", displayName: "gpt-6.2-sol" }] }] };
     if (path === "/api-providers/subscription/get") return { config: { models: [{ modelId: "gpt-6.2-sol", displayName: "快速模型" }] } };
     if (path === "/accounts/list") return { accounts: [{ recordId: "seat", name: "Alex" }] };
-    if (path === "/model-test/run") targets = payload.targets;
+    if (path === "/model-test/start") targets = payload.targets;
     return { status: "ok" };
   });
   try {
@@ -201,7 +231,7 @@ test("model test intersects selected sources by default or custom model name", a
     }
     if (path === "/api-providers/subscription/get") return { status: "ok", config: { models: [] }, accounts: [] };
     if (path === "/accounts/list") return { status: "ok", accounts: [] };
-    if (path === "/model-test/run") return { status: "ok", results: [] };
+    if (path === "/model-test/start") return { status: "ok", results: [] };
     return { status: "ok" };
   });
   try {
@@ -216,7 +246,7 @@ test("model test intersects selected sources by default or custom model name", a
     dom.window.document.querySelector("[data-test-select-all]").click();
     dom.window.document.querySelector("[data-test-run]").click();
     await flush(6);
-    const run = calls.find((call) => call.path === "/model-test/run");
+    const run = calls.find((call) => call.path === "/model-test/start");
     assert.equal(run.payload.targets.length, 2);
     assert.deepEqual([...run.payload.targets.map((target) => target.providerId)], ["api-a", "api-b"]);
   } finally { dom.window.close(); }
@@ -2201,4 +2231,71 @@ test("model discovery ignores RPC stubs and finds the local client in a parent c
     const menu = routing.patchModelResult({ data: [{ model: "gpt-test" }] });
     assert.ok(menu.data.some(row => row.model === native.routeId));
   } finally { w.close(); }
+});
+
+test("model test reopens a running job and rescores locally without starting another", async () => {
+  let active = false;
+  const calls = [];
+  const row = {
+    modelId: "requested", status: "ok", successfulProbes: 3, effort: "low",
+    probes: [{ reportedModel: "server-name", validNumbers: 300 }],
+    dubiasFingerprint: {
+      method: "shared-detector-v2", bankSize: 88, status: "RANKED", model: "candidate",
+      stable: false, hits: 1, expectedModelMatch: false,
+      rounds: [{candidates: [{model:"candidate",probability:0.98}],dropOne:["candidate","other","candidate"]}],
+    },
+  };
+  const dom = setup(async (path, payload) => {
+    calls.push({path, payload});
+    if (path === "/accounts/list") return { accounts: [{recordId:"a".repeat(64), name:"Seat"}] };
+    if (path === "/api-providers/subscription/get") return {config:{models:[{modelId:"requested"}]}};
+    if (path === "/model-test/history") return {
+      running:active ? [{jobId:"j"}] : [],
+      history:[{jobId:"j",completedAt:1,targetCount:1,rounds:1,canRescore:true},{jobId:"old",completedAt:0,targetCount:1}],
+    };
+    if (path === "/model-test/start") { active = true; return {jobId:"j"}; }
+    if (path === "/model-test/status") return {state:"running",done:2,total:9};
+    if (path === "/model-test/rescore") return {completedAt:1,result:{results:[row]}};
+    if (path === "/model-test/detail") return {completedAt:0,result:{results:[{modelId:"old",status:"ok",dubiasFingerprint:{model:"prior",method:"legacy"}}]}};
+    return {};
+  });
+  try {
+    await flush();
+    const el = selector => dom.window.document.querySelector(selector);
+    const open = async () => { el("[data-codex-plus-model-test-item]").click(); await flush(6); };
+    await open();
+    el("[data-test-select-sources]").click();
+    el("[data-test-select-all]").click();
+    el("[data-test-clear-sources]").click();
+    assert.equal(el("[data-test-source]").checked,false);
+    assert.equal(el("[data-test-run]").disabled,true);
+    el("[data-test-select-sources]").click();
+    el("[data-test-select-all]").click();
+    for (const [selector,value] of [["[data-test-effort]","low"],["[data-test-rounds]","3"]]) {
+      el(selector).value = value;
+      el(selector).dispatchEvent(new dom.window.Event("change"));
+    }
+    el("[data-test-run]").click();
+    await flush();
+    const sent = calls.find(c => c.path === "/model-test/start").payload;
+    assert.equal(sent.effort,"low");
+    assert.equal(sent.rounds,3);
+    el(".cp-api-close").click();
+    await open();
+    assert.match(el("[data-test-status]").textContent,/2\/9/);
+    assert.equal(el("[data-test-run]").disabled,true);
+    active = false;
+    el(".cp-api-close").click();
+    await open();
+    assert.equal(el("[data-test-rescore=old]"),null);
+    el("[data-test-detail=old]").click();
+    await flush();
+    assert.match(el(".cp-model-test-result").textContent,/旧版记录/);
+    el("[data-test-rescore=j]").click();
+    await flush();
+    assert.match(el(".cp-model-test-result").textContent,/请求 requested.*返回 server-name/s);
+    assert.match(el(".cp-model-test-result").textContent,/指纹首选 candidate.*98.00%.*排名对样本敏感/s);
+    assert.equal(calls.filter(c => c.path === "/model-test/start").length,1);
+    assert.equal(calls.some(c => c.path === "/model-test/run"),false);
+  } finally { dom.window.close(); }
 });
