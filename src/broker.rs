@@ -109,7 +109,12 @@ pub(crate) async fn bind_loopback(
     }
 }
 
-pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result<BrokerHandle> {
+pub async fn start(
+    preferred_port: u16,
+    service: impl Into<crate::BridgeService>,
+) -> anyhow::Result<BrokerHandle> {
+    let service = service.into();
+    let apis = service.apis.clone();
     let token = crate::config::broker_token(apis.paths())?;
     let (listener, preferred_bind_error) = bind_loopback(preferred_port).await?;
     let port = listener.local_addr().map_err(anyhow::Error::from)?.port();
@@ -119,7 +124,7 @@ pub async fn start(preferred_port: u16, apis: ApiIntegrations) -> anyhow::Result
         apis,
         token: token.as_str().into(),
     };
-    let study = shale::routes(state.apis.clone(), port)?;
+    let study = shale::routes(service, port)?;
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route(

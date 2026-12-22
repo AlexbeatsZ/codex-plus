@@ -21,12 +21,13 @@ pub struct BridgeService {
     model_test_history: Arc<Mutex<Vec<Value>>>,
 }
 
-impl BridgeService {
-    pub fn new(paths: AccountPaths) -> Self {
+impl From<ApiIntegrations> for BridgeService {
+    fn from(apis: ApiIntegrations) -> Self {
+        let paths = apis.paths().clone();
         let history_path = paths.state_dir.join("model-test-history.json");
         let history = crate::store::load_or_quarantine::<Vec<Value>>(&history_path);
         Self {
-            apis: ApiIntegrations::new(paths.clone()),
+            apis,
             paths: Arc::new(paths),
             model_test_jobs: Arc::default(),
             model_test_history: Arc::new(Mutex::new(
@@ -36,6 +37,12 @@ impl BridgeService {
                     .collect::<Vec<_>>(),
             )),
         }
+    }
+}
+
+impl BridgeService {
+    pub fn new(paths: AccountPaths) -> Self {
+        ApiIntegrations::new(paths).into()
     }
 
     pub fn paths(&self) -> &AccountPaths {

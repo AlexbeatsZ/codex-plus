@@ -1,0 +1,209 @@
+// Shale gets only selectable handles and compact results, never the bridge,
+// vault identifiers, user-supplied labels, raw probe text or upstream errors.
+use super::*;
+use crate::BridgeService;
+
+#[derive(Clone)]
+struct Tests {
+    service: BridgeService,
+    secret: String,
+}
+
+pub(super) fn routes(service: BridgeService, secret: String) -> Router<BrokerState> {
+    Router::new()
+        .route("/shale/v1/model-test", post(request))
+        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
+        .with_state(Tests { service, secret })
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum Action {
+    Overview,
+    Start {
+        sources: Vec<String>,
+        model: String,
+        rounds: u8,
+        effort: String,
+    },
+    Status {
+        job_id: String,
+    },
+    Rescore {
+        job_id: String,
+    },
+}
+
+struct Source {
+    id: String,
+    kind: &'static str,
+    label: String,
+    handle: String,
+    models: Vec<String>,
+}
+
+impl Source {
+    fn key(&self, model: &str) -> String {
+        format!("{}:{}:{model}", self.kind, self.id)
+    }
+    fn target(&self, model: &str) -> Value {
+        let field = if self.kind == "account" {
+            "recordId"
+        } else {
+            "providerId"
+        };
+        json!({"kind":self.kind,(field):self.id,"key":self.key(model),"modelId":model,
+            "label":format!("{} · {model}",self.label)})
+    }
+}
+
+fn sources(s: &Tests) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
+    let mut subscriptions = Vec::new();
+    for m in s.service.apis.catalog() {
+        if m.provider_id == crate::integrations::SUBSCRIPTION_ID {
+            subscriptions.push(m.model_id);
+        } else if let Some(existing) = out.iter_mut().find(|src| src.id == m.provider_id) {
+            existing.models.push(m.model_id);
+        } else {
+            out.push(Source {
+                handle: String::new(),
+                kind: "api",
+                label: m.provider_name,
+                id: m.provider_id,
+                models: vec![m.model_id],
+            });
+        }
+    }
+    let ids = s.service.apis.subscription.display_account_ids();
+    let mut accounts: Vec<_> = ids
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| Source {
+            id,
+            kind: "account",
+            label: format!("订阅账号 {}", i + 1),
+            handle: String::new(),
+            models: subscriptions.clone(),
+        })
+        .collect();
+    accounts.extend(out);
+    for src in &mut accounts {
+        // Reordering, renaming or restarting invalidates the displayed selection.
+        src.handle = mac(
+            &s.secret,
+            &format!("test:{}:{}:{}", src.kind, src.id, src.label),
+        );
+    }
+    accounts
+}
+
+fn summary(job: &Value, sources: &[Source]) -> Value {
+    let result = &job["result"];
+    let rows: Vec<_> = result["results"].as_array().into_iter().flatten().map(|r| {
+        let model = r["modelId"].as_str().unwrap_or_default();
+        let label = sources.iter().find(|s| r["key"] == s.key(model))
+            .map(|s|s.label.as_str()).unwrap_or("历史来源");
+        let fp = &r["dubiasFingerprint"];
+        let mut reported = Vec::new();
+        for p in r["probes"].as_array().into_iter().flatten() {
+            if let Some(name) = p["reportedModel"].as_str().filter(|v| !v.is_empty() && v.len()<=256)
+                && !reported.contains(&name) { reported.push(name); }
+        }
+        let rounds: Vec<_> = fp["rounds"].as_array().into_iter().flatten().map(|round| {
+            let candidates: Vec<_> = round["candidates"].as_array().into_iter().flatten().take(5)
+                .map(|v| json!({"model":v["model"],"probability":v["probability"]})).collect();
+            json!({"candidates":candidates,"stable":round["stable"]==true})
+        }).collect();
+        let reason = match r["message"].as_str().unwrap_or_default() {
+            m if m.contains("官方模型目录") => "缺少官方模型目录",
+            m if m.contains("配套") => "缺少配套桌面 CLI",
+            m if m.contains("额度") || r["status"]=="skipped" => "额度不足、受保留限制或无法确认",
+            m if m.contains("240 秒") => "探针请求超时",
+            "" => "",
+            _ => "探针请求失败，请在 codex-plus 查看详情",
+        };
+        json!({"label":label,"requested":model,"reported":reported,"state":r["status"],"reason":reason,
+            "valid":r["successfulProbes"],"decision":fp["status"],"candidate":fp["model"],
+            "stable":fp["stable"]==true,"hits":fp["hits"],"rounds":rounds})
+    }).collect();
+    json!({"jobId":job["jobId"],"state":job["state"],"done":job["done"],"total":job["total"],
+        "rounds":result["rounds"],"effort":result["effort"],"rows":rows,
+        "scoreFailed":result["scoreError"].is_string(),"unsaved":job["warning"].is_string()})
+}
+
+async fn request(State(s): State<Tests>, req: Request) -> Response<Body> {
+    if !http::bearer_matches(req.headers(), &s.secret) {
+        return reject(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let Ok(Json(action)) = Json::<Action>::from_request(req, &s).await else {
+        return reject(StatusCode::BAD_REQUEST, "invalid_test");
+    };
+    let service = s.service.clone();
+    let handle = |path, body| service.handle(path, body);
+    let ok = |v: Value| http::json(StatusCode::OK, &v);
+    let catalog = || async move { tokio::task::spawn_blocking(move || sources(&s)).await };
+    let job = match action {
+        Action::Status { ref job_id } => {
+            handle("/model-test/status", json!({"jobId":job_id})).await
+        }
+        Action::Rescore { ref job_id } => {
+            handle("/model-test/rescore", json!({"jobId":job_id})).await
+        }
+        _ => Value::Null,
+    };
+    if job["state"] == "running" {
+        return ok(summary(&job, &[]));
+    }
+    let Ok(list) = catalog().await else {
+        return reject(StatusCode::SERVICE_UNAVAILABLE, "catalog");
+    };
+    match action {
+        Action::Overview => {
+            let state = handle("/model-test/history", json!({})).await;
+            let choices: Vec<_> = list.iter().filter(|src|!src.models.is_empty()).map(|src|
+                json!({"id":src.handle,"label":src.label,"kind":src.kind,"models":src.models})).collect();
+            ok(
+                json!({"sources":choices,"history":state["history"],"running":state["running"][0]["jobId"]}),
+            )
+        }
+        Action::Start {
+            sources,
+            model,
+            rounds,
+            effort,
+        } => {
+            let targets: Option<Vec<_>> = sources
+                .iter()
+                .map(|id| {
+                    list.iter()
+                        .find(|src| &src.handle == id && src.models.contains(&model))
+                        .map(|src| src.target(&model))
+                })
+                .collect();
+            let Some(targets) = targets else {
+                return reject(StatusCode::CONFLICT, "source_changed");
+            };
+            let reply = handle(
+                "/model-test/start",
+                json!({"targets":targets,"rounds":rounds,"effort":effort}),
+            )
+            .await;
+            if reply["status"] != "accepted" {
+                return reject(StatusCode::CONFLICT, "test_rejected");
+            }
+            ok(json!({"jobId":reply["jobId"]}))
+        }
+        Action::Rescore { .. } | Action::Status { .. } => {
+            if !job["jobId"].is_string() {
+                return reject(StatusCode::UNPROCESSABLE_ENTITY, "test_unavailable");
+            }
+            ok(summary(&job, &list))
+        }
+    }
+}
