@@ -170,8 +170,7 @@ impl Launcher {
 
     /// broker → config, shared by every takeover path.
     async fn start_broker(&self) -> anyhow::Result<broker::BrokerHandle> {
-        let broker =
-            broker::start(broker::PREFERRED_BROKER_PORT, self.service.apis.clone()).await?;
+        let broker = broker::start(broker::PREFERRED_BROKER_PORT, self.service.clone()).await?;
         log_broker_port_selection(&self.paths, &broker);
         config::reconcile_codex_config(&self.paths, broker.port())?;
         Ok(broker)
