@@ -1711,7 +1711,7 @@ test("fixed subscription API redirects to unified Account Management and saves o
   assert.ok(modal);
   assert.equal(modal.querySelector('input[name="apiKey"]'),null);
   assert.equal(modal.querySelector('input[name="baseUrl"]'),null);
-  modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
+  modal.querySelector("[data-pool-models-toggle]").click();await flush(4);
   const aliasInput = () => modal.querySelector('[data-pool-model-name="0"]');
   assert.equal(aliasInput().value,"GPT-6.2 Sol");
   aliasInput().value="Custom name";
@@ -1756,7 +1756,7 @@ test("subscription account opt-out and failed saves preserve the complete API dr
   modal.querySelector(`[data-drag-account="${a}"]`).dispatchEvent(new dom.window.Event("dragstart",{bubbles:true}));
   modal.querySelector("[data-pool-drop-unassigned]").dispatchEvent(new dom.window.Event("drop",{bubbles:true,cancelable:true}));
   await flush(4);
-  modal.querySelector("[data-pool-advanced-toggle]").click();await flush(4);
+  modal.querySelector("[data-pool-models-toggle]").click();await flush(4);
   modal.querySelector("[data-pool-discover]").click();await flush(6);
   await dom.window.__codexPlusAccounts.flushSaves();await flush(6);
   assert.match(modal.textContent,/账户不存在/);assert.match(modal.textContent,/gpt-test/);
@@ -1783,7 +1783,7 @@ test("subscription controls survive the native input reset and enable discovery 
   dom.window.__codexPlusAccounts.open(); await flush(10);
   const document = dom.window.document;
   const modal = document.getElementById("codex-plus-account-modal");
-  modal.querySelector("[data-pool-advanced-toggle]").click(); await flush(4);
+  modal.querySelector("[data-pool-models-toggle]").click(); await flush(4);
   assert.equal(modal.querySelector('[data-pool-discover]').disabled, true);
   modal.querySelector('[data-pool-enabled]').click();
   // Drag account from unassigned into schedule slot 0
@@ -2297,5 +2297,28 @@ test("model test reopens a running job and rescores locally without starting ano
     assert.match(el(".cp-model-test-result").textContent,/指纹首选 candidate.*98.00%.*排名对样本敏感/s);
     assert.equal(calls.filter(c => c.path === "/model-test/start").length,1);
     assert.equal(calls.some(c => c.path === "/model-test/run"),false);
+  } finally { dom.window.close(); }
+});
+
+test("model test only offers assigned models shared by selected seats", async () => {
+  const dom = setup(async (path) => {
+    if (path === "/api-providers/list") return { status: "ok", providers: [] };
+    if (path === "/api-providers/subscription/get") return { status: "ok", config: {
+      modelAccounts: { astra: ["a"] },
+      models: ["astra", "luna"].map((modelId) => ({ modelId, visible: true })),
+    } };
+    if (path === "/accounts/list") return { status: "ok", accounts: [{ recordId: "a" }, { recordId: "b" }] };
+    return { status: "ok" };
+  });
+  try {
+    await flush();
+    const doc = dom.window.document;
+    doc.querySelector("[data-codex-plus-model-test-item]").click();
+    await flush(6);
+    doc.querySelector("[data-test-source]").click();
+    assert.equal(doc.querySelectorAll("[data-test-model]").length, 2);
+    doc.querySelector("[data-test-select-sources]").click();
+    assert.equal(doc.querySelectorAll("[data-test-model]").length, 1);
+    assert.match(doc.querySelector("[data-test-model]").parentElement.textContent, /luna/);
   } finally { dom.window.close(); }
 });

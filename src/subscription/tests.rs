@@ -2034,3 +2034,25 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
 }
 
 mod audio;
+
+#[tokio::test]
+async fn model_assignment_never_fails_over_to_an_unassigned_seat() {
+    let mut f = fixture().await;
+    f.config
+        .model_accounts
+        .insert("gpt-test".into(), vec![f.ids[0].clone()]);
+    f.config.save(&f.router.paths).unwrap();
+    mount(
+        &f,
+        "a",
+        429,
+        json!({"error":{"type":"usage_limit_reached","resets_at":unix_now()+120}}).to_string(),
+    )
+    .await;
+    mount(&f, "b", 200, success()).await;
+    assert!(!send(&f).await.0.is_success());
+    assert!(!send(&f).await.0.is_success());
+    let requests = upstream_requests(&f).await;
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].headers["chatgpt-account-id"], "a");
+}

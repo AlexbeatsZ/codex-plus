@@ -806,3 +806,50 @@ mod cache_tests {
         }
     }
 }
+
+#[tokio::test]
+async fn model_assignment_overrides_affinity_priority_and_survives_reorder() {
+    let mut f = fixture().await;
+    assert_eq!(send(&f, "sticky").await.1, f.ids[0]);
+    f.config.account_priority = vec![f.ids[0].clone()];
+    f.config
+        .model_accounts
+        .insert("gpt-test".into(), vec![f.ids[2].clone()]);
+    f.config.save(&f.api.paths).unwrap();
+    assert_eq!(send(&f, "sticky").await.1, f.ids[2]);
+    f.config.force_priority = true;
+    f.config.account_order.swap(0, 1);
+    f.config.save(&f.api.paths).unwrap();
+    assert_eq!(send(&f, "new").await.1, f.ids[2]);
+    f.config.account_order.pop();
+    f.config.save(&f.api.paths).unwrap();
+    assert!(f.config.catalog().is_empty());
+    assert_eq!(send(&f, "sticky").await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(f.server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn empty_model_assignment_denies_every_seat_and_invalid_ids_are_rejected() {
+    let mut f = fixture().await;
+    let mut other = f.config.models[0].clone();
+    other.model_id = "other".into();
+    f.config.models.push(other);
+    f.config.model_accounts.insert("gpt-test".into(), vec![]);
+    f.config.save(&f.api.paths).unwrap();
+    assert_eq!(f.config.catalog().len(), 1);
+    assert!(f.config.allows_model(&f.ids[1], "other"));
+    assert_eq!(send(&f, "empty").await.0, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        f.api
+            .model_test_account(&f.ids[0], &json!({"model":"gpt-test"}))
+            .await
+            .is_err()
+    );
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+    for invalid in [vec![f.ids[0].clone(); 2], vec!["missing".into()]] {
+        f.config.model_accounts.insert("gpt-test".into(), invalid);
+        assert!(f.config.save(&f.api.paths).is_err());
+    }
+    f.config.model_accounts = HashMap::from([("unknown".into(), vec![])]);
+    assert!(f.config.save(&f.api.paths).is_err());
+}

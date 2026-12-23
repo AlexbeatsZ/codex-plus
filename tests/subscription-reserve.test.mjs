@@ -347,3 +347,70 @@ test("new session preview prefers fewer active conversations over a higher weekl
     assert.doesNotMatch(document.body.textContent, /undefined/);
   } finally { dom.window.close(); }
 });
+
+test("one shared picker limits a model to one seat and edits mixed selections without changing other models or order", async () => {
+  const models = [
+    { modelId: "astra", displayName: "Astra", visible: true },
+    { modelId: "luna", displayName: "Luna", visible: true },
+  ];
+  const { dom, saves, dragAccountTo } = await setupAccounts({ models, accountOrder: ["b", "a", "c"], accountPriority: ["b", "a", "c"] });
+  try {
+    const find = (selector) => dom.window.document.querySelector(selector);
+    const save = async () => {
+      await dom.window.__codexPlusAccounts.flushSaves();
+      await flush(4);
+      return saves.at(-1);
+    };
+    find("[data-pool-advanced-toggle]").click();
+    assert.equal(find("[data-model-picker]"), null);
+    find('[data-pool-model-account="a"]').click();
+    assert.equal(find("[data-model-seat]:checked").dataset.modelSeat, "a");
+    assert.equal(find('[data-pool-model-visible="0"]').checked, true);
+    assert.equal(saves.length, 0);
+    find('[data-model-only="0"]').click();
+    const first = await save();
+    assert.deepEqual(first.modelAccounts, { astra: ["a"] });
+    assert.deepEqual(first.accountOrder, ["b", "a", "c"]);
+    assert.equal(first.models[1].visible, true);
+    find('[data-model-seat="b"]').click();
+    assert.equal(find('[data-pool-model-visible="0"]').indeterminate, true);
+    find('[data-pool-model-visible="0"]').click();
+    find('[data-pool-model-visible="1"]').click();
+    assert.deepEqual((await save()).modelAccounts, { astra: ["a", "b"], luna: ["c"] });
+    find("[data-model-clear]").click();
+    assert.equal(find('[data-pool-model-visible="0"]').disabled, true);
+    find("[data-model-all]").click();
+    find('[data-pool-model-name="1"]').value = "Custom";
+    await dragAccountTo("c", '[data-insert="0"]');
+    const final = await save();
+    assert.deepEqual(final.accountOrder, ["c", "b", "a"]);
+    assert.deepEqual(final.modelAccounts, { astra: ["a", "b"], luna: ["c"] });
+    assert.equal(final.models[1].displayName, "Custom");
+    find("[data-pool-models-toggle]").click();
+    assert.equal(find("[data-model-picker]"), null);
+    assert.ok(find("[data-pool-advanced]"));
+  } finally { dom.window.close(); }
+});
+
+test("model assignment survives an absent seat, removing the last seat and assigning an unpooled account", async () => {
+  const { dom, saves } = await setupAccounts({
+    accountOrder: ["a"], accountPriority: ["a"],
+    models: [{ modelId: "astra", displayName: "Astra", visible: true }],
+    modelAccounts: { astra: ["a", "deleted"] },
+  });
+  try {
+    const find = (selector) => dom.window.document.querySelector(selector);
+    find('[data-pool-model-account="a"]').click();
+    find('[data-pool-model-visible="0"]').click();
+    await dom.window.__codexPlusAccounts.flushSaves();
+    assert.deepEqual(saves.at(-1).modelAccounts, { astra: [] });
+    assert.equal(saves.at(-1).models[0].visible, false);
+    find('[data-pool-model-account="b"]').click();
+    assert.equal(find('[data-pool-model-visible="0"]').checked, false);
+    find('[data-pool-model-visible="0"]').click();
+    await dom.window.__codexPlusAccounts.flushSaves();
+    assert.deepEqual(saves.at(-1).modelAccounts, { astra: ["b"] });
+    assert.deepEqual(saves.at(-1).accountOrder, ["a"]);
+    assert.match(find("[data-pool-next]").textContent, /暂无可调度模型/);
+  } finally { dom.window.close(); }
+});
