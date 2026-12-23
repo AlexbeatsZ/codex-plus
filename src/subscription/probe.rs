@@ -32,18 +32,16 @@ impl SubscriptionApi {
         body: &Value,
     ) -> anyhow::Result<Vec<u8>> {
         let model = body["model"].as_str().context("缺少模型")?;
+        anyhow::ensure!(
+            SubscriptionConfig::load(&self.paths)?.allows_model(id, model),
+            "此账户未分配该模型"
+        );
         let usage = self
             .fetch_usage(id)
             .await
             .context("无法读取实时额度，已停止该账户的测试")?;
         let config = SubscriptionConfig::load(&self.paths)?;
-        anyhow::ensure!(
-            config
-                .models
-                .iter()
-                .any(|m| m.visible && m.model_id == model),
-            "账户模型已停用"
-        );
+        anyhow::ensure!(config.allows_model(id, model), "账户模型已停用");
         let reserve = config.account_reserves.get(id).cloned().unwrap_or_default();
         eligible(&usage, &reserve).map_err(|e| ProbeSkipped(e.to_string()))?;
         let _activity = self
@@ -56,8 +54,7 @@ impl SubscriptionApi {
                 id,
                 &client,
                 &format!("{}/responses", self.native_base),
-                Some(body),
-                None,
+                NativeRequest::Probe(body),
             )
             .await?
             .context("账户凭据不可用")?;
