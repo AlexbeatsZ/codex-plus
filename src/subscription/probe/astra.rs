@@ -51,12 +51,17 @@ fn rejects_audio(event: &Value) -> bool {
 async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Value> {
     let status = response.status();
     if !status.is_success() {
-        if audio && status == StatusCode::BAD_REQUEST {
+        if audio
+            && matches!(
+                status,
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY
+            )
+        {
             let bytes = transport::read_bounded(response, 65536)
                 .await
-                .map_err(|_| anyhow::anyhow!("HTTP 400，无法读取错误信息"))?;
+                .map_err(|_| anyhow::anyhow!("HTTP {}，无法读取错误信息", status.as_u16()))?;
             if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| rejects_audio(&v)) {
-                return Ok(json!({"status":"rejected","http":400}));
+                return Ok(json!({"status":"rejected","http":status.as_u16(),"stream":false}));
             }
         }
         bail!("HTTP {}", status.as_u16());
@@ -71,7 +76,7 @@ async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Val
             .next()
             .await
             .transpose()
-            .map_err(|_| anyhow::anyhow!("响应中断"))?;
+            .map_err(|_| anyhow::anyhow!("HTTP {}，响应中断", status.as_u16()))?;
         let bytes = chunk.as_deref().unwrap_or(b"\n");
         total += bytes.len();
         anyhow::ensure!(total <= PRELUDE_LIMIT, "快测响应过大");
@@ -88,9 +93,9 @@ async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Val
             let kind = event["type"].as_str().unwrap_or("");
             if matches!(kind, "error" | "response.failed" | "response.incomplete") {
                 if audio && rejects_audio(&event) {
-                    return Ok(json!({"status":"rejected","http":200}));
+                    return Ok(json!({"status":"rejected","http":status.as_u16(),"stream":true}));
                 }
-                bail!("上游未完成请求");
+                bail!("HTTP {}，流内错误 {kind}", status.as_u16());
             }
             if !audio
                 && matches!(
@@ -105,10 +110,10 @@ async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Val
             }
             if kind == "response.completed" {
                 anyhow::ensure!(audio, "未返回 top_p");
-                return Ok(json!({"status":"ok"}));
+                return Ok(json!({"status":"ok","http":status.as_u16()}));
             }
         }
-        anyhow::ensure!(chunk.is_some(), "未收到完整响应");
+        anyhow::ensure!(chunk.is_some(), "HTTP {}，未收到完整响应", status.as_u16());
     }
 }
 

@@ -439,18 +439,22 @@ test("Astra quick checks are manual, scoped to assigned seats and never infer fr
     find("[data-astra-all]").click();
     await flush();
     assert.deepEqual(calls, [["a", true]]);
-    assert.match(result("a"), /疑似 Luna.*HTTP 400.*top_p 0\.98/);
-    reply = { topP: { value: 1 }, audio: { status: "ok" } };
+    assert.equal(result("a"), "top_p 0.98（异常） · 1 秒静音被拒（HTTP 400）");
+    reply = { topP: { value: 1 }, audio: { status: "ok", http: 200 } };
     find('[data-astra-check="b"]').click();
     find('[data-astra-check="b"]').click();
     await flush();
     assert.deepEqual(calls[1], ["b", false]);
     assert.equal(calls.length, 2);
-    assert.match(result("b"), /符合 Astra 特征.*top_p 1\.0/);
+    assert.equal(result("b"), "top_p 1.0 · 1 秒静音通过（HTTP 200）");
+    reply = { topP: { value: 1 }, audio: { status: "rejected", http: 200, stream: true } };
+    find('[data-astra-check="a"]').click();
+    await flush();
+    assert.equal(result("a"), "top_p 1.0 · 1 秒静音被拒（HTTP 200，流内拒绝）");
     reply = { topP: { value: 0.98 }, audio: { status: "error", message: "HTTP 400" } };
     find('[data-astra-check="a"]').click();
     await flush();
-    assert.match(result("a"), /无法判断.*HTTP 400/);
+    assert.equal(result("a"), "top_p 0.98（异常） · 1 秒静音请求失败（HTTP 400）");
     assert.equal(saves.length, 0);
   } finally { dom.window.close(); }
 });
