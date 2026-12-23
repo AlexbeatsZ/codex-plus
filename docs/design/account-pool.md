@@ -349,6 +349,6 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 
 ### Shale 模型测试（0.3.55）
 
-模型目录的 modelTest 表示支持 POST /shale/v1/model-test。复用学习接口认证，仅接受 overview、start、status、rescore。BridgeService 由启动器共享，测试、互斥、进度、历史与离线评分见 api-provider-routing.md。复用其他项目代码前须重新审查两边 docs/design/ 的数据边界。
+模型目录的 `modelTest` 表示支持 `POST /shale/v1/model-test`，`astraCheck` 表示额外支持 Astra 快测（`overview` 返回覆盖全部已保存账户的 `astraAccounts`，`action: "astraCheck"` 复用同一匿名席位标识）。复用学习接口认证，仅接受 `overview`、`start`、`status`、`rescore`、`astraCheck`。BridgeService 由启动器共享，测试、互斥、进度、历史与离线评分见 api-provider-routing.md。复用其他项目代码前须重新审查两边 docs/design/ 的数据边界。
 
-启用的订阅模型可按已保存席位单独勾选，独立测试不使用学习会话调度。外部 API 仅列启用且可见的型号。服务端按当前额度展示顺序、真实席位和本次启动凭证派生选择标识，开始时重新校验，拒绝旧标识。历史按当前别名或编号展示，无法映射的只显示历史来源。0.3.56 起额度、测试与历史仅读取独立别名文件，按席位重查当前别名，同名追加序号。不得把来源密钥、原始账号身份、原始样本、上游错误正文或通用桥调用传到 Shale。
+启用的订阅模型可按已保存席位单独勾选，独立测试不使用学习会话调度。外部 API 仅列启用且可见的型号。服务端按当前额度展示顺序、真实席位和本次启动凭证派生选择标识，开始时重新校验，拒绝旧标识。历史按当前别名或编号展示，无法映射的只显示历史来源。0.3.56 起额度、测试与历史仅读取独立别名文件，按席位重查当前别名，同名追加序号。Astra 快测复用 `/accounts/astra-check` 逻辑，不受模型勾选、参与状态或保留阈值影响，仅返回清洗后的 `topP`、静音 `audio` 状态与白名单错误信息。不得把来源密钥、原始账号身份、原始样本、上游错误正文或通用桥调用传到 Shale。

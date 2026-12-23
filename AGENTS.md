@@ -6,6 +6,8 @@
 
 # Current State
 
+- 0.3.66 为 Shale 桥接（`/shale/v1/model-test`）新增 Astra 快测能力（`astraCheck` 与覆盖全部已保存账户的 `astraAccounts`），复用 `/accounts/astra-check` 并对返回状态与错误做白名单清洗。下次显式启动加载。
+
 - 0.3.65 回退 0.3.64 的桌面端 Chat 模式桥（`Chat/GPT-6.2 Instant`），Shale 与 CDP 注入恢复至 0.3.63 状态。下次显式启动加载。
 
 - 0.3.63 Astra 快测覆盖全部已保存账户，不受 `gpt-6.3-astra` 勾选、账户池参与状态或额度保留阈值影响。普通指纹测试仍按所选模型校验分配。下次显式启动加载。

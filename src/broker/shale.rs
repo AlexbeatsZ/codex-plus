@@ -140,7 +140,7 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true,"astraCheck":true}),
     )
 }
 
