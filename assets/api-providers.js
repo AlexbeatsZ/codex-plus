@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 37;
+  const VERSION = 38;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const TEST_ITEM_ATTR = "data-codex-plus-model-test-item";
@@ -426,7 +426,7 @@
       <label>账户推理强度 <select data-test-effort ${locked ? "disabled" : ""}>${["high","low"].map(v => `<option value="${v}" ${modelTestState.effort === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
       <label>轮数 <select data-test-rounds ${locked ? "disabled" : ""}>${[1,3,5,10].map(n => `<option ${modelTestState.rounds === n ? "selected" : ""}>${n}</option>`).join("")}</select></label>
       <span>${overLimit ? "来源 × 模型 × 轮数不能超过 64" : `每轮 3 条 · 最多 ${combinations * 3} 条探针`}</span></div>`;
-    root.innerHTML = `<p class="cp-model-test-note">只显示所选来源共有的模型。账户按实时额度和保留设置检查，外接 API 按各自协议请求。测试会消耗用量，关闭窗口后仍在后台运行。最近 50 次结果和完整探针回答保存在本机。</p>
+    root.innerHTML = `<p class="cp-model-test-note">只显示所选来源共有的模型。测试直接使用所选账户，可能消耗保留额度。外接 API 按各自协议请求。关闭窗口后测试仍在后台运行。最近 50 次结果和完整探针回答保存在本机。</p>
       ${modelTestState.loading ? '<div class="cp-model-test-empty">正在读取可测试来源…</div>' : `<div class="cp-model-test-columns"><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>来源（可多选）</span><span>${modelTestState.selectedSources.size} 个已选</span></div><div class="cp-model-test-models">${sourceRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-sources>全选</button><button type="button" class="cp-api-button" data-test-clear-sources>清空</button></div></section><section class="cp-model-test-section"><div class="cp-model-test-section-title"><span>共同模型（可多选）</span><span>${modelTestState.selectedModels.size}/${commonModels.length} 个已选</span></div><div class="cp-model-test-models">${modelRows}</div><div class="cp-model-test-actions"><button type="button" class="cp-api-button" data-test-select-all>全选</button><button type="button" class="cp-api-button" data-test-clear>清空</button></div></section></div>${options}`}
       <div class="cp-model-test-actions"><div class="cp-model-test-status" data-test-status data-error="${modelTestState.error}">${esc(modelTestState.status)}</div>
       <button type="button" class="cp-api-button" data-primary="true" data-test-run ${!targetCount || overLimit || locked || modelTestState.loading ? "disabled" : ""}>${modelTestState.running ? "后台测试中…" : "开始测试"}</button></div>

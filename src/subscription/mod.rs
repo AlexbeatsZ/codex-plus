@@ -29,7 +29,6 @@ pub use config::SubscriptionConfig;
 mod activation;
 mod cache;
 mod probe;
-pub(crate) use probe::ProbeSkipped;
 mod quota;
 mod scheduling;
 

@@ -291,13 +291,7 @@ impl BridgeService {
                 ),
                 Err(err) => {
                     let reason = err.to_string();
-                    status = if k > 0 {
-                        "partial"
-                    } else if err.is::<crate::subscription::ProbeSkipped>() {
-                        "skipped"
-                    } else {
-                        "failed"
-                    };
+                    status = if k > 0 { "partial" } else { "failed" };
                     message = Some(reason.clone());
                     probes.push(json!({"status":status,"message":reason,"latencyMs":elapsed}));
                 }

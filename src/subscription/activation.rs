@@ -106,7 +106,6 @@ fn candidates(usage: &Usage, reserve: Option<&config::AccountReserve>, now: u64)
 }
 
 impl SubscriptionApi {
-    #[cfg(test)]
     pub(super) fn begin_foreground(&self, id: &str) -> ForegroundGuard {
         self.try_begin_foreground(id, None).unwrap().unwrap()
     }
