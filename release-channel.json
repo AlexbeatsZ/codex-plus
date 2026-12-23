@@ -1,7 +1,7 @@
 {
   "channel": "omen",
   "branch": "codex/omen",
-  "version": "0.3.60-omen",
+  "version": "0.3.61-omen",
   "components": [
     "local-tools"
   ]
