@@ -415,7 +415,7 @@ test("model assignment survives an absent seat, removing the last seat and assig
   } finally { dom.window.close(); }
 });
 
-test("Astra quick checks are manual, scoped to assigned seats and never infer from generic errors", async () => {
+test("Astra quick checks are manual, cover every saved account and never infer from generic errors", async () => {
   const { dom, saves } = await setupAccounts({
     accountOrder: ["a", "c"], accountPriority: ["a", "c"],
     models: [{ modelId: "gpt-6.3-astra", visible: true }],
@@ -435,17 +435,19 @@ test("Astra quick checks are manual, scoped to assigned seats and never infer fr
     find("[data-pool-refresh-all]").click();
     await flush();
     assert.deepEqual(calls, []);
-    assert.ok(find('[data-astra-check="c"]').disabled);
+    assert.equal(find('[data-astra-check="b"]').disabled, false);
+    assert.equal(find('[data-astra-check="c"]').disabled, false);
     find("[data-astra-all]").click();
     await flush();
-    assert.deepEqual(calls, [["a", true]]);
+    assert.deepEqual(new Set(calls.map(([id, batch]) => `${id}:${batch}`)), new Set(["a:true", "b:true", "c:true"]));
     assert.equal(result("a"), "top_p 0.98（异常） · 1 秒静音被拒（HTTP 400）");
     reply = { topP: { value: 1 }, audio: { status: "ok", http: 200 } };
     find('[data-astra-check="b"]').click();
     find('[data-astra-check="b"]').click();
     await flush();
-    assert.deepEqual(calls[1], ["b", false]);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.filter(([id]) => id === "b").length, 2);
+    assert.equal(calls.at(-1)[0], "b");
+    assert.equal(calls.at(-1)[1], false);
     assert.equal(result("b"), "top_p 1.0 · 1 秒静音通过（HTTP 200）");
     reply = { topP: { value: 1 }, audio: { status: "rejected", http: 200, stream: true } };
     find('[data-astra-check="a"]').click();

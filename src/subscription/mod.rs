@@ -108,6 +108,10 @@ enum NativeRequest<'a> {
     Pooled(&'a Value, &'a HeaderMap),
     Activate(&'a Value),
     Probe(&'a Value),
+    /// The fixed Astra observation probe is explicitly user initiated. It is
+    /// allowed to run for any saved account, regardless of pool membership or
+    /// model-assignment checkboxes.
+    AstraProbe(&'a Value),
 }
 
 /// Why an account is skipped for a while. Only `Quota` may be lifted early
@@ -568,7 +572,9 @@ impl SubscriptionApi {
         let (body, headers) = match purpose {
             NativeRequest::Discover => (None, None),
             NativeRequest::Pooled(body, headers) => (Some(body), Some(headers)),
-            NativeRequest::Activate(body) | NativeRequest::Probe(body) => (Some(body), None),
+            NativeRequest::Activate(body)
+            | NativeRequest::Probe(body)
+            | NativeRequest::AstraProbe(body) => (Some(body), None),
         };
         let vault = AccountVault::new(self.paths.clone());
         let mut credential = match vault.credential(id, client, &self.refresh_url, None).await {
@@ -585,6 +591,7 @@ impl SubscriptionApi {
                 let model = body["model"].as_str().context("缺少模型")?;
                 let allowed = match purpose {
                     NativeRequest::Probe(_) => current.allows_model(id, model),
+                    NativeRequest::AstraProbe(_) => true,
                     NativeRequest::Activate(_) => {
                         current.auto_activate && current.routes_to(id, model)
                     }
