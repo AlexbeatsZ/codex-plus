@@ -414,3 +414,81 @@ test("model assignment survives an absent seat, removing the last seat and assig
     assert.match(find("[data-pool-next]").textContent, /暂无可调度模型/);
   } finally { dom.window.close(); }
 });
+
+test("Astra quick checks are manual, scoped to assigned seats and never infer from generic errors", async () => {
+  const { dom, saves } = await setupAccounts({
+    accountOrder: ["a", "c"], accountPriority: ["a", "c"],
+    models: [{ modelId: "gpt-6.3-astra", visible: true }],
+    modelAccounts: { "gpt-6.3-astra": ["a", "b"] },
+  });
+  try {
+    const calls = [];
+    const find = (selector) => dom.window.document.querySelector(selector);
+    const result = (id) => find(`[data-record-id="${id}"] [data-astra-result]`).textContent;
+    const prior = dom.window.codexPlusInvoke;
+    let reply = { status: "ok", topP: { value: 0.98 }, audio: { status: "rejected", http: 400 } };
+    dom.window.codexPlusInvoke = async (path, payload) => {
+      if (path !== "/accounts/astra-check") return prior(path, payload);
+      calls.push([payload.recordId, payload.batch]);
+      return reply;
+    };
+    find("[data-pool-refresh-all]").click();
+    await flush();
+    assert.deepEqual(calls, []);
+    assert.ok(find('[data-astra-check="c"]').disabled);
+    find("[data-astra-all]").click();
+    await flush();
+    assert.deepEqual(calls, [["a", true]]);
+    assert.match(result("a"), /疑似 Luna.*HTTP 400.*top_p 0\.98/);
+    reply = { topP: { value: 1 }, audio: { status: "ok" } };
+    find('[data-astra-check="b"]').click();
+    find('[data-astra-check="b"]').click();
+    await flush();
+    assert.deepEqual(calls[1], ["b", false]);
+    assert.equal(calls.length, 2);
+    assert.match(result("b"), /符合 Astra 特征.*top_p 1\.0/);
+    reply = { topP: { value: 0.98 }, audio: { status: "error", message: "HTTP 400" } };
+    find('[data-astra-check="a"]').click();
+    await flush();
+    assert.match(result("a"), /无法判断.*HTTP 400/);
+    assert.equal(saves.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test("move menu lists every group, keeps row dragging and saves group, unassigned and standalone moves", async () => {
+  const { dom, saves } = await setupAccounts({
+    accountPriority: [],
+    poolSlots: [
+      { kind: "group", id: "first", name: "常用", members: ["a", "b"] },
+      { kind: "group", id: "second", name: "备用 <组>", members: [] },
+    ],
+    accountReserves: { a: { shortTermPercent: 12 } },
+  });
+  try {
+    const find = (selector) => dom.window.document.querySelector(selector);
+    const button = () => find('[data-move-account="a"]');
+    const open = () => {
+      button().click();
+      return [...find(".cp-move-menu").querySelectorAll('[role="menuitem"]')];
+    };
+    assert.equal(find(".cp-grip"), null);
+    assert.equal(find('[data-drag-account="a"]').draggable, true);
+    const items = open();
+    assert.deepEqual(items.map((b) => b.textContent), ["单独排在最前", "单独排在最后", "常用", "备用 <组>", "未参与"]);
+    assert.equal(items[2].disabled, true);
+    items[0].dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    assert.equal(find(".cp-move-menu"), null);
+    assert.equal(dom.window.document.activeElement, button());
+    open()[3].click();
+    await flush();
+    assert.deepEqual(saves.at(-1).poolSlots.map((s) => s.members), [["b"], ["a"]]);
+    open().at(-1).click();
+    await flush();
+    assert.deepEqual(saves.at(-1).accountOrder, ["b"]);
+    assert.equal(saves.at(-1).accountReserves.a.shortTermPercent, 12);
+    open()[0].click();
+    await flush();
+    assert.deepEqual(saves.at(-1).accountPriority, ["a"]);
+    assert.deepEqual(saves.at(-1).accountOrder, ["a", "b"]);
+  } finally { dom.window.close(); }
+});
