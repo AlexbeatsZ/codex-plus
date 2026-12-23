@@ -6,16 +6,12 @@ impl SubscriptionApi {
         &self,
         id: &str,
         body: &Value,
-        batch: bool,
+        astra: bool,
     ) -> anyhow::Result<(reqwest::Response, activation::ForegroundGuard)> {
         let model = body["model"].as_str().context("缺少模型")?;
         let config = SubscriptionConfig::load(&self.paths)?;
-        anyhow::ensure!(config.allows_model(id, model), "此账户未分配该模型");
-        if batch {
-            anyhow::ensure!(
-                config.account_order.iter().any(|seat| seat == id),
-                "账户已退出参与列表"
-            );
+        if !astra {
+            anyhow::ensure!(config.allows_model(id, model), "此账户未分配该模型");
         }
         // Explicit tests track activity but never query usage or apply pool reserves.
         let activity = self.begin_foreground(id);
@@ -25,7 +21,11 @@ impl SubscriptionApi {
                 id,
                 &client,
                 &format!("{}/responses", self.native_base),
-                NativeRequest::Probe(body),
+                if astra {
+                    NativeRequest::AstraProbe(body)
+                } else {
+                    NativeRequest::Probe(body)
+                },
             )
             .await?
             .context("账户凭据不可用")?;

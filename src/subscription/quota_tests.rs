@@ -1714,15 +1714,16 @@ async fn astra_check_reads_server_defaults_and_distinguishes_audio_errors() {
 async fn manual_probes_ignore_reserves_and_cached_exhaustion_without_reading_usage() {
     let mut f = fixture().await;
     let id = &f.ids[0];
-    assert!(f.router.astra_check(id, false).await.is_err());
-    assert!(f.server.received_requests().await.unwrap().is_empty());
+    let created = json!({"type":"response.created","response":{"top_p":1.0}});
+    mount_response(&f, "a", format!("data: {created}\n\n{}", success())).await;
+    let result = f.router.astra_check(id, false).await.unwrap();
+    assert_eq!(result["topP"]["value"], 1.0);
+    assert_eq!(result["audio"]["status"], "ok");
     f.config.models[0].model_id = "gpt-6.3-astra".into();
     f.config.save(&f.router.paths).unwrap();
     f.router.quota.record(id, Some(usage(100.0, 100.0)));
     let _busy = f.router.begin_foreground(id);
     mount_usage(&f, 429, json!({"error":"private"})).await;
-    let created = json!({"type":"response.created","response":{"top_p":1.0}});
-    mount_response(&f, "a", format!("data: {created}\n\n{}", success())).await;
 
     let result = f.router.astra_check(id, true).await.unwrap();
     assert_eq!(result["topP"]["value"], 1.0);
@@ -1732,7 +1733,7 @@ async fn manual_probes_ignore_reserves_and_cached_exhaustion_without_reading_usa
         .await
         .unwrap();
     let requests = f.server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 5);
     for req in requests {
         assert_eq!(req.url.path(), "/responses");
         assert_eq!(req.headers["chatgpt-account-id"], "a");

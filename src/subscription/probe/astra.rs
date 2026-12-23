@@ -118,13 +118,14 @@ async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Val
 }
 
 impl SubscriptionApi {
-    pub(crate) async fn astra_check(&self, id: &str, batch: bool) -> anyhow::Result<Value> {
+    pub(crate) async fn astra_check(&self, id: &str, _batch: bool) -> anyhow::Result<Value> {
         let mut result = json!({"status":"ok","model":MODEL});
         for (key, audio) in [("topP", false), ("audio", true)] {
-            // Recheck model assignment and batch participation on each request.
+            // Astra observation is intentionally independent of pool membership
+            // and the Astra model-assignment checkbox.
             let probe = tokio::time::timeout(
                 Duration::from_secs(30),
-                self.start_probe(id, &request(audio), batch),
+                self.start_probe(id, &request(audio), true),
             )
             .await
             .context("快测请求超时")
