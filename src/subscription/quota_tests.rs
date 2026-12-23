@@ -1675,6 +1675,12 @@ async fn astra_check_reads_server_defaults_and_distinguishes_audio_errors() {
             .await;
         assert_eq!(result["topP"]["value"], p, "{result}");
         assert_eq!(result["audio"]["status"], expected, "{result}");
+        if expected != "error" {
+            assert_eq!(result["audio"]["http"], status);
+        }
+        if expected == "rejected" {
+            assert_eq!(result["audio"]["stream"], status == 200);
+        }
         let requests = f.server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 4);
         for (i, r) in requests.iter().enumerate() {

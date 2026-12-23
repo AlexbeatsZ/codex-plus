@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 35;
+  const VERSION = 36;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -2460,13 +2460,14 @@
   function astraResult(result) {
     const p = result.topP?.value;
     const audio = result.audio;
-    const text = p === 1 ? "1.0" : p ?? result.topP?.message ?? "未知";
-    const sound = audio?.status === "ok" ? "通过" : audio?.status === "rejected"
-      ? (audio.http === 400 ? "不支持（HTTP 400）" : "不支持（流式拒绝）") : audio?.message || "未知";
-    const suspect = p === 0.98 && audio?.status === "rejected";
-    const match = p === 1 && audio?.status === "ok";
-    const label = suspect ? "疑似 Luna" : match ? "符合 Astra 特征" : "无法判断";
-    return { text: `${label} · 1 秒静音 ${sound} · top_p ${text}`, warn: suspect };
+    const top = p === 1 ? "top_p 1.0" : p === 0.98 ? "top_p 0.98（异常）"
+      : p != null ? `top_p ${p}` : `top_p 未获取（${result.topP?.message || "无返回值"}）`;
+    let sound = `请求失败（${audio?.message || "无返回值"}）`;
+    if (audio?.status === "ok") sound = `通过（HTTP ${audio.http}）`;
+    if (audio?.status === "rejected") {
+      sound = audio.stream ? `被拒（HTTP ${audio.http}，流内拒绝）` : `被拒（HTTP ${audio.http}）`;
+    }
+    return { text: `${top} · 1 秒静音${sound}`, warn: p === 0.98 || audio?.status === "rejected" };
   }
 
   function syncAstraChecks() {
@@ -2487,7 +2488,7 @@
       const slot = button.closest(".cp-acc-row").querySelector("[data-astra-result]");
       slot.textContent = entry?.text || "";
       slot.dataset.warn = String(!!entry?.warn);
-      slot.title = entry?.time ? `${entry.time} · 仅供参考，无法确认后端模型身份` : "";
+      slot.title = entry?.time || "";
     });
   }
 
