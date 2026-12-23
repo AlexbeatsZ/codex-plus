@@ -65,6 +65,7 @@ impl BridgeService {
             }
             "/answers/account" => self.answer_account(payload),
             "/accounts/usage" => self.usage(payload).await,
+            "/accounts/astra-check" => self.astra_check(payload).await,
             "/accounts/reset-credits" => self.reset_credits(payload).await,
             "/accounts/reset-credits/consume" => self.consume_reset_credit(payload).await,
             "/accounts/reset-credits/rules/list" => Ok(self.apis.automation.list_rules()),
@@ -153,6 +154,14 @@ impl BridgeService {
             "resetCreditRules": rules["rules"],
             "subscription": subscription,
         }))
+    }
+
+    async fn astra_check(&self, payload: Value) -> anyhow::Result<Value> {
+        let id = required_record_id(&payload)?;
+        self.apis
+            .subscription
+            .astra_check(&id, payload["batch"] == true)
+            .await
     }
 
     async fn usage(&self, payload: Value) -> anyhow::Result<Value> {

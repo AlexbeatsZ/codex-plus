@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 34;
+  const VERSION = 35;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -35,6 +35,8 @@
     view: "accounts",
     accounts: [],
     usage: new Map(),
+    astraChecks: new Map(),
+    astraBatch: null,
     // recordId → { open, status, data, message, confirming, busy, attempt }
     resets: new Map(),
     // `${recordId}:${creditId}` → ResetCreditRule
@@ -99,10 +101,6 @@
 
   function refreshIcon() {
     return `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"></path><path d="M21 3v6h-6"></path></svg>`;
-  }
-
-  function gripIcon() {
-    return `<svg aria-hidden="true" width="12" height="14" viewBox="0 0 12 14" fill="currentColor"><circle cx="3.5" cy="2.5" r="1.15"/><circle cx="8.5" cy="2.5" r="1.15"/><circle cx="3.5" cy="7" r="1.15"/><circle cx="8.5" cy="7" r="1.15"/><circle cx="3.5" cy="11.5" r="1.15"/><circle cx="8.5" cy="11.5" r="1.15"/></svg>`;
   }
 
   function chevronIcon() {
@@ -298,15 +296,21 @@
       .cp-group-title { font-size:13px; font-weight:600; color:var(--cp-text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .cp-group-hint { color:var(--cp-muted); font-size:11.5px; white-space:nowrap; }
       .cp-group-empty { padding:14px; color:var(--cp-faint); font-size:12px; text-align:center; }
-      .cp-grip { display:inline-grid; place-items:center; width:18px; height:24px; cursor:grab; color:var(--cp-muted); opacity:.52; flex:0 0 auto; user-select:none; transition:opacity .12s ease,color .12s ease; }
-      .cp-acc-line:hover .cp-grip,.cp-group-head:hover .cp-grip,.cp-grip:hover { opacity:1; color:var(--cp-text); }
-      .cp-grip:active { cursor:grabbing; }
+      .cp-move-menu { position:fixed; z-index:10; width:min(222px,90vw); overflow:auto; overscroll-behavior:contain; padding:5px; border:1px solid var(--cp-border-strong); border-radius:11px; background:var(--cp-surface); box-shadow:0 8px 32px rgba(0,0,0,.24); }
+      .cp-move-menu button { display:block; width:100%; text-align:left; font:inherit; font-size:13px; line-height:20px; color:var(--cp-text); background:transparent; border:0; padding:6px 10px; border-radius:6px; cursor:pointer; overflow-wrap:anywhere; }
+      .cp-move-menu button:is(:hover,:focus-visible):enabled { background:var(--cp-accent-soft); outline:none; }
+      .cp-move-menu button:disabled { color:var(--cp-accent-text); cursor:default; }
+      .cp-move-menu button:disabled::after { content:" ✓"; }
+      .cp-move-menu button:nth-child(2) { border-bottom:1px solid var(--cp-divider); }
+      .cp-move-menu button:last-child { border-top:1px solid var(--cp-divider); }
       .cp-slot-num { display:inline-grid; place-items:center; min-width:20px; height:20px; border-radius:6px; padding:0 5px; background:var(--cp-accent-soft); color:var(--cp-accent-text); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; flex:0 0 auto; }
 
       /* Account List & Compact Row */
       .cp-account-list { overflow:hidden; border:1px solid var(--cp-border); border-radius:11px; background:var(--cp-surface); }
       .cp-group-list { border:0; border-radius:0; background:transparent; }
       .cp-acc-row { border-bottom:1px solid var(--cp-divider); position:relative; }
+      [data-astra-result]:not(:empty) { padding:0 14px 9px; font-size:12px; line-height:18px; color:var(--cp-muted); overflow-wrap:anywhere; }
+      [data-astra-result][data-warn="true"] { color:var(--cp-amber-text); }
       .cp-acc-row:last-child { border-bottom:0; }
       .cp-acc-row[data-active="true"] > .cp-acc-line { box-shadow:inset 3px 0 0 var(--cp-accent); background:rgba(51,156,255,.045); }
       .cp-acc-row[data-temporary="true"] { background:var(--cp-amber-row); box-shadow:inset 3px 0 0 var(--cp-amber); }
@@ -575,6 +579,8 @@
       }
       @media (max-width:600px) {
         .cp-account-overlay { padding:8px; }
+        .cp-account-header { flex-wrap:wrap; }
+        .cp-account-header-main { min-width:145px; }
         .cp-account-dialog { max-height:calc(100vh - 16px); }
         .cp-account-row { grid-template-columns:1fr; }
         .cp-acc-actions { grid-column:1/-1; justify-content:flex-end; flex-wrap:wrap; }
@@ -1014,6 +1020,7 @@
     const refreshBtn = state.modal.querySelector("[data-pool-refresh-all]");
     const footer = state.modal.querySelector("[data-cp-footer]");
     const hasPool = !state.signedOut && state.pool != null && state.view === "accounts";
+    syncAstraChecks();
     if (dialog) dialog.dataset.wide = String(hasPool);
     if (subtitle) {
       subtitle.textContent = state.signedOut
@@ -2440,6 +2447,85 @@
     syncPoolDynamicDom(id);
   }
 
+  function astraSeats() {
+    const model = state.poolModels.find((m) => m.modelId === "gpt-6.3-astra");
+    return model && state.pool ? modelSeats(model) : [];
+  }
+
+  function astraTargets() {
+    const seats = new Set(astraSeats());
+    return (state.pool?.accountOrder || []).filter((id) => seats.has(id));
+  }
+
+  function astraResult(result) {
+    const p = result.topP?.value;
+    const audio = result.audio;
+    const text = p === 1 ? "1.0" : p ?? result.topP?.message ?? "未知";
+    const sound = audio?.status === "ok" ? "通过" : audio?.status === "rejected"
+      ? (audio.http === 400 ? "不支持（HTTP 400）" : "不支持（流式拒绝）") : audio?.message || "未知";
+    const suspect = p === 0.98 && audio?.status === "rejected";
+    const match = p === 1 && audio?.status === "ok";
+    const label = suspect ? "疑似 Luna" : match ? "符合 Astra 特征" : "无法判断";
+    return { text: `${label} · 1 秒静音 ${sound} · top_p ${text}`, warn: suspect };
+  }
+
+  function syncAstraChecks() {
+    const all = state.modal?.querySelector("[data-astra-all]");
+    if (!all) return;
+    all.hidden = state.signedOut || !state.pool || state.view !== "accounts";
+    const count = astraTargets().length;
+    const batch = state.astraBatch;
+    all.disabled = !!batch || !count || !!state.poolBusy;
+    all.textContent = batch ? `快测 ${batch.done}/${batch.total}` : `Astra 快测 · ${count}`;
+    all.title = "仅测参与调度且已分配 GPT-6.3 Astra 的账户。每账户最多两次请求，会消耗额度。";
+    const seats = new Set(astraSeats());
+    state.modal.querySelectorAll("[data-astra-check]").forEach((button) => {
+      const id = button.dataset.astraCheck;
+      const entry = state.astraChecks.get(id);
+      button.disabled = !!batch || !!entry?.busy || !!state.poolBusy || !seats.has(id);
+      button.title = seats.has(id) ? "快测 GPT-6.3 Astra 的 top_p 和 1 秒静音，会消耗额度" : "请先为该账户分配 GPT-6.3 Astra";
+      const slot = button.closest(".cp-acc-row").querySelector("[data-astra-result]");
+      slot.textContent = entry?.text || "";
+      slot.dataset.warn = String(!!entry?.warn);
+      slot.title = entry?.time ? `${entry.time} · 仅供参考，无法确认后端模型身份` : "";
+    });
+  }
+
+  async function checkAstra(recordId, batch = false) {
+    if (state.astraChecks.get(recordId)?.busy) return;
+    const modal = state.modal;
+    state.astraChecks.set(recordId, { busy: true, text: "正在快测 GPT-6.3 Astra…" });
+    syncAstraChecks();
+    try {
+      await poolAutosave.flush();
+      if (state.modal !== modal) { state.astraChecks.delete(recordId); return; }
+      if (state.poolSaveState.kind === "error") throw new Error(state.poolSaveState.text);
+      const result = await invoke("/accounts/astra-check", { recordId, batch }, { timeoutMs: 95000 });
+      state.astraChecks.set(recordId, { ...astraResult(result), time: core.formatUtc8DateTime(Date.now()) });
+    } catch (error) {
+      state.astraChecks.set(recordId, { text: `Astra 快测 · ${error.message || "请求失败"}` });
+    } finally {
+      syncAstraChecks();
+    }
+  }
+
+  async function checkAstraBatch() {
+    if (state.astraBatch) return;
+    const modal = state.modal;
+    const queue = astraTargets().filter((id) => !state.astraChecks.get(id)?.busy);
+    const batch = state.astraBatch = { done: 0, total: queue.length };
+    async function worker() {
+      while (queue.length && state.modal === modal && state.view === "accounts") {
+        const id = queue.shift();
+        if (astraTargets().includes(id)) await checkAstra(id, true);
+        batch.done++;
+        syncAstraChecks();
+      }
+    }
+    try { await Promise.all([worker(), worker()]); }
+    finally { state.astraBatch = null; syncAstraChecks(); }
+  }
+
   function refreshAllUsage() {
     const generation = state.generation;
     const queue = state.accounts.map((account) => String(account?.recordId || "")).filter(Boolean);
@@ -2458,6 +2544,7 @@
   function renderAccounts() {
     const body = state.modal?.querySelector("[data-cp-body]");
     if (!body) return;
+    state.modal.querySelector(".cp-move-menu")?.remove();
     const prevScroll = body.scrollTop;
     const modelsScroll = body.querySelector(".cp-pool-models")?.scrollTop || 0;
     const seatsScroll = body.querySelector(".cp-model-seats")?.scrollTop || 0;
@@ -2514,6 +2601,7 @@
     body.scrollTop = prevScroll;
     bindCommonAccountActions(body);
     bindPoolActions(body);
+    syncAstraChecks();
     const models = body.querySelector(".cp-pool-models");
     if (models) models.scrollTop = modelsScroll;
     const seats = body.querySelector(".cp-model-seats");
@@ -2530,6 +2618,12 @@
   }
 
   function bindCommonAccountActions(body) {
+    body.querySelectorAll("[data-astra-check]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        void checkAstra(button.dataset.astraCheck);
+      });
+    });
     body.querySelectorAll("[data-cp-switch]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.stopPropagation();
@@ -2596,6 +2690,66 @@
     state.editingGroupId = "";
     state.groupNameDraft = "";
     renderAccounts();
+  }
+
+  function openMoveMenu(button, config, move) {
+    const id = button.dataset.moveAccount;
+    const dialog = button.closest(".cp-account-dialog");
+    const origin = accountOrigin(config, id);
+    const options = [
+      { label: "单独排在最前", kind: "position", index: 0 },
+      { label: "单独排在最后", kind: "position", index: config.poolSlots.length },
+      ...poolGroups(config).map((group) => ({ label: group.name, kind: "group", groupId: group.id })),
+      { label: "未参与", kind: "leave" },
+    ];
+    const menu = document.createElement("div");
+    menu.className = "cp-move-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "移动账户到");
+    const close = (restore = false) => {
+      menu.remove();
+      button.setAttribute("aria-expanded", "false");
+      if (restore) button.focus({ preventScroll: true });
+    };
+    for (const target of options) {
+      const current = target.kind === origin.kind && (target.kind === "position"
+        ? origin.index === Math.min(target.index, config.poolSlots.length - 1)
+        : target.groupId === origin.groupId);
+      const item = document.createElement("button");
+      item.type = "button";
+      item.tabIndex = -1;
+      item.setAttribute("role", "menuitem");
+      item.textContent = target.label;
+      item.title = target.label;
+      item.disabled = current;
+      item.addEventListener("click", () => { close(); move(target); });
+      menu.appendChild(item);
+    }
+    menu.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" || event.key === "Tab") {
+        event.stopPropagation();
+        if (event.key === "Escape") event.preventDefault();
+        close(true);
+        return;
+      }
+      if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+      event.preventDefault();
+      const items = [...menu.querySelectorAll("button:enabled")];
+      const next = items.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1);
+      items[event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : (next + items.length) % items.length].focus();
+    });
+    menu.addEventListener("focusout", (event) => {
+      if (!menu.contains(event.relatedTarget) && event.relatedTarget !== button) close();
+    });
+    button.setAttribute("aria-expanded", "true");
+    dialog.appendChild(menu);
+    const rect = button.getBoundingClientRect();
+    menu.style.left = Math.max(8, rect.right - menu.offsetWidth) + "px";
+    const above = rect.top - 12, below = window.innerHeight - rect.bottom - 12;
+    const upward = menu.offsetHeight > below && above > below;
+    menu.style.maxHeight = Math.min(320, Math.max(above, below)) + "px";
+    menu.style.top = (upward ? rect.top - menu.offsetHeight - 4 : rect.bottom + 4) + "px";
+    menu.querySelector("button:enabled")?.focus({ preventScroll: true });
   }
 
   function bindPoolActions(body) {
@@ -2846,7 +3000,7 @@
         saveSoon(POOL_TYPING_DELAY);
       });
     });
-    const finishMove = (payload, destination) => {
+    const finishMove = (payload, destination, keepScroll = false) => {
       syncPoolModels(body);
       if (payload.id) {
         placeAccount(config, payload.id, destination);
@@ -2855,10 +3009,19 @@
       renderAccounts();
       saveSoon();
       const moved = payload.id && body.querySelector(`[data-record-id="${payload.id}"] .cp-acc-line`);
-      moved?.scrollIntoView?.({ block: "nearest" });
-      moved?.focus({ preventScroll: true });
+      if (!keepScroll) moved?.scrollIntoView?.({ block: "nearest" });
+      if (!keepScroll) moved?.focus({ preventScroll: true });
     };
-    // The grip also supports keyboard moves. Arrow keys follow the same
+    body.querySelectorAll("[data-move-account]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const open = button.getAttribute("aria-expanded") === "true";
+        state.modal.querySelector(".cp-move-menu")?.remove();
+        body.querySelectorAll('[data-move-account][aria-expanded="true"]').forEach((el) => el.setAttribute("aria-expanded", "false"));
+        if (!open) openMoveMenu(button, config, (target) => finishMove({ id: button.dataset.moveAccount }, target, event.detail > 0));
+      });
+    });
+    // Keyboard moves follow the same
     // sequence of group centres, insertion lines and the unassigned list.
     body.querySelectorAll("[data-drag-account], [data-drag-slot]").forEach((node) => {
       const payload = node.dataset.dragAccount ? { id: node.dataset.dragAccount }
@@ -2959,7 +3122,6 @@
     return `<section class="cp-sched-slot" data-pool-slot="${slotIndex}" data-group-id="${escapeHtml(group.id)}">
       <div class="cp-group-head" data-drag-slot="${slotIndex}" draggable="true">
         <div class="cp-group-head-left">
-          <span class="cp-grip" title="拖动调整顺位" aria-hidden="true">${gripIcon()}</span>
           <span class="cp-slot-num">${slotIndex + 1}</span>
           ${titleMarkup}
         </div>
@@ -2986,7 +3148,7 @@
     const poolBusy = state.poolBusy;
     const actionBusy = state.switching || state.deleting || state.webLoginStarting;
     const confirmingDelete = state.confirmDeleteId === id;
-    const leadSlot = `<span class="cp-grip" title="拖动调整位置，或按住 Alt / Option 加上下键" aria-hidden="true">${gripIcon()}</span>${isStandalone ? `<span class="cp-slot-num">${slotIndex + 1}</span>` : ""}`;
+    const leadSlot = isStandalone ? `<span class="cp-slot-num">${slotIndex + 1}</span>` : "";
     const tempBadge = tempActive
       ? `<span class="cp-pool-badge" data-kind="temporary" title="${escapeHtml(temporaryHintText(id, temp, config) || "待设置条件")}">临时 → ${escapeHtml(fallbackLabel(config, temp?.fallback, true))}</span>`
       : "";
@@ -3003,9 +3165,11 @@
       : `<button type="button" class="cp-account-button cp-btn-compact" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
     const assigned = state.poolModels.filter((m) => modelSeats(m).includes(id));
     const modelButton = `<button type="button" class="cp-account-button cp-btn-compact" data-pool-model-account="${escapeHtml(id)}" data-selected="${!!state.modelSelection?.has(id)}" title="${escapeHtml(assigned.map((m) => m.displayName || m.modelId).join("、") || "未分配模型")}" aria-label="为 ${escapeHtml(displayName)} 选择模型" ${poolBusy ? "disabled" : ""}>模型 ${assigned.length}</button>`;
+    const moveButton = `<button type="button" class="cp-icon-btn" data-move-account="${escapeHtml(id)}" aria-haspopup="menu" aria-expanded="false" aria-label="移动 ${escapeHtml(displayName)} 到分组" title="移动到分组或未参与" ${poolBusy ? "disabled" : ""}><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M8 13h8m-3-3 3 3-3 3"/></svg></button>`;
+    const astraButton = `<button type="button" class="cp-icon-btn" data-astra-check="${escapeHtml(id)}" aria-label="快测 ${escapeHtml(displayName)} 的 GPT-6.3 Astra"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></button>`;
     const actionsMarkup = confirmingDelete
       ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
-      : `${modelButton}${primaryBtn}<button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" data-spinning="${usageState?.status === "loading"}" title="刷新此账户额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button><button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}>${trashIcon()}</button>`;
+      : `${modelButton}${primaryBtn}${moveButton}${astraButton}<button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" data-spinning="${usageState?.status === "loading"}" title="刷新此账户额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button><button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}>${trashIcon()}</button>`;
 
     const tempToggle = `<label class="cp-switch-row" title="${tempActive ? "关闭临时状态并自动回到原位置" : "记住当前位置，拖动后达标自动归位"}"><span>${tempActive ? "已启用" : "启用"}</span><span class="cp-toggle" data-tone="amber"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>`;
 
@@ -3042,6 +3206,7 @@
         <div class="cp-acc-meters" data-cp-meter-slot="${escapeHtml(id)}">${compactMetersMarkup(usageState)}</div>
         <div class="cp-acc-actions">${actionsMarkup}</div>
       </div>
+      <div data-astra-result role="status"></div>
       ${detailMarkup}
     </div>`;
   }
@@ -3057,6 +3222,7 @@
       ? `<div class="cp-account-rename"><input class="cp-account-rename-input" data-cp-rename-input="${escapeHtml(id)}" value="${escapeHtml(state.aliasDraft)}" maxlength="80" placeholder="输入别名（留空恢复真名）" aria-label="账户别名"><span class="cp-account-rename-actions"><button type="button" class="cp-account-button cp-btn-compact" data-primary="true" data-cp-rename-save="${escapeHtml(id)}" ${state.aliasSaving === id ? "disabled" : ""}>${state.aliasSaving === id ? "保存中…" : "保存"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-rename-cancel ${state.aliasSaving === id ? "disabled" : ""}>取消</button></span></div>`
       : `<div class="cp-account-name-line"><span class="cp-account-name">${escapeHtml(displayName)}</span>${alias ? `<span class="cp-account-inline-real">(${escapeHtml(realName)})</span>` : ""}<button type="button" class="cp-account-pencil" data-cp-rename-start="${escapeHtml(id)}" title="重命名别名" aria-label="重命名别名">${pencilIcon()}</button>${active ? '<span class="cp-account-badge">当前</span>' : ""}</div>`;
     const actionBusy = state.switching || state.deleting || state.webLoginStarting;
+    const astraButton = `<button type="button" class="cp-icon-btn" data-astra-check="${escapeHtml(id)}" aria-label="快测 ${escapeHtml(displayName)} 的 GPT-6.3 Astra"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></button>`;
     const actionsMarkup = confirmingDelete
       ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
       : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button cp-btn-compact" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button>`;
@@ -3377,6 +3543,7 @@
       const ids = new Set(state.accounts.map((account) => String(account?.recordId || "")));
       for (const id of state.usage.keys()) if (!ids.has(id)) state.usage.delete(id);
       for (const id of state.resets.keys()) if (!ids.has(id)) state.resets.delete(id);
+      for (const id of state.astraChecks.keys()) if (!ids.has(id)) state.astraChecks.delete(id);
       for (const account of state.accounts) {
         const id = String(account?.recordId || "");
         if (id) state.usage.set(id, { ...state.usage.get(id), status: "loading" });
@@ -3803,6 +3970,7 @@
           <p class="cp-account-subtitle" data-cp-subtitle></p>
         </div>
         <div class="cp-account-header-actions">
+          <button type="button" class="cp-account-button cp-btn-compact" data-astra-all hidden>Astra 快测</button>
           <button type="button" class="cp-account-button cp-btn-compact" data-pool-refresh-all hidden title="刷新全部账户额度" aria-label="刷新全部账户额度">${refreshIcon()}<span>刷新额度</span></button>
           <button type="button" class="cp-account-close" aria-label="关闭">${closeIcon()}</button>
         </div>
@@ -3810,6 +3978,15 @@
       <div class="cp-account-body" data-cp-body aria-live="polite"></div>
       <footer class="cp-account-footer" data-cp-footer hidden></footer>
     </section>`;
+    const dismissMoveMenu = () => {
+      overlay.querySelector(".cp-move-menu")?.remove();
+      overlay.querySelector('[data-move-account][aria-expanded="true"]')?.setAttribute("aria-expanded", "false");
+    };
+    overlay.addEventListener("pointerdown", (event) => {
+      if (!event.target.closest(".cp-move-menu,[data-move-account]")) dismissMoveMenu();
+    });
+    overlay.querySelector("[data-cp-body]").addEventListener("scroll", dismissMoveMenu);
+    overlay.querySelector("[data-astra-all]").addEventListener("click", () => void checkAstraBatch());
     overlay.querySelector("[data-pool-refresh-all]")?.addEventListener("click", () => refreshAllUsage());
     overlay.addEventListener("click", (event) => {
       if (event.target === overlay || event.target.closest(".cp-account-close")) {
