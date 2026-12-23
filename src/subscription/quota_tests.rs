@@ -1628,3 +1628,116 @@ async fn model_test_cli_checks_each_probe_and_never_rotates_accounts() -> anyhow
     f.server.verify().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn astra_check_reads_server_defaults_and_distinguishes_audio_errors() {
+    let error = json!({"message":"Audio input is not supported by this model."});
+    let failed = json!({"type":"response.failed","response":{"error":error}});
+    let created = "data: {\"type\":\"response.created\"}\r\n\r\n";
+    for (p, status, body, expected) in [
+        (1.0, 200, success(), "ok"),
+        (0.98, 400, json!({"error":error}).to_string(), "rejected"),
+        (0.98, 200, format!("{created}data: {failed}"), "rejected"),
+        (
+            0.98,
+            400,
+            json!({"error":{"message":"invalid audio format"}}).to_string(),
+            "error",
+        ),
+        (1.0, 200, created.into(), "error"),
+    ] {
+        let mut f = fixture().await;
+        f.config.models[0].model_id = "gpt-6.3-astra".into();
+        f.config.save(&f.router.paths).unwrap();
+        let event = json!({"type":"response.created","response":{"top_p":p}});
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .and(header("chatgpt-account-id", "b"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(format!("data: {event}\r\n\r\n")),
+            )
+            .up_to_n_times(1)
+            .mount(&f.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/responses"))
+            .and(header("chatgpt-account-id", "b"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&f.server)
+            .await;
+        let mut service = crate::service::BridgeService::new(f.router.paths.clone());
+        service.apis.subscription = f.router;
+        let result = service
+            .handle(
+                "/accounts/astra-check",
+                json!({"recordId":f.ids[1],"model":"ignored","batch":true}),
+            )
+            .await;
+        assert_eq!(result["topP"]["value"], p, "{result}");
+        assert_eq!(result["audio"]["status"], expected, "{result}");
+        let requests = f.server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 4);
+        for (i, r) in requests.iter().enumerate() {
+            assert_eq!(r.headers["chatgpt-account-id"], "b");
+            if i % 2 == 0 {
+                assert_eq!(r.url.path(), "/usage");
+                continue;
+            }
+            let body: Value = r.body_json().unwrap();
+            assert_eq!(body["model"], "gpt-6.3-astra");
+            assert!(body.get("top_p").is_none());
+            let parts = body["input"][0]["content"].as_array().unwrap();
+            if i == 1 {
+                assert_eq!(parts.len(), 1);
+                continue;
+            }
+            let url = parts[1]["audio_url"].as_str().unwrap();
+            let wav = base64::engine::general_purpose::STANDARD
+                .decode(url.strip_prefix("data:audio/wav;base64,").unwrap())
+                .unwrap();
+            assert_eq!(&wav[..4], b"RIFF");
+            assert_eq!(&wav[24..28], &16000u32.to_le_bytes());
+            assert_eq!(wav.len(), 32044);
+            assert!(wav[44..].iter().all(|b| *b == 0));
+        }
+    }
+}
+
+#[tokio::test]
+async fn astra_check_and_fingerprint_protect_quota_and_explain_failures() {
+    let mut f = fixture().await;
+    let id = &f.ids[0];
+    assert!(f.router.astra_check(id, false).await.is_err());
+    assert!(f.server.received_requests().await.unwrap().is_empty());
+    f.config.models[0].model_id = "gpt-6.3-astra".into();
+    f.config.save(&f.router.paths).unwrap();
+    mount_usage(&f, 429, json!({"error":"private"})).await;
+    let err = f
+        .router
+        .model_test_account(id, &json!({"model":"gpt-6.3-astra"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("HTTP 429") && !err.contains("private"),
+        "{err}"
+    );
+    assert!(
+        f.router
+            .astra_check(id, false)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("HTTP 429")
+    );
+    f.server.reset().await;
+    mount_usage(&f, 200, serde_json::to_value(usage(86.0, 5.0)).unwrap()).await;
+    assert!(
+        f.router
+            .astra_check(id, false)
+            .await
+            .unwrap_err()
+            .is::<crate::subscription::ProbeSkipped>()
+    );
+    assert_eq!(f.server.received_requests().await.unwrap().len(), 1);
+}

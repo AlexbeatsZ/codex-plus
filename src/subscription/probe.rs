@@ -26,11 +26,12 @@ fn eligible(usage: &Usage, reserve: &AccountReserve) -> anyhow::Result<()> {
 }
 
 impl SubscriptionApi {
-    pub(crate) async fn model_test_account(
+    async fn start_probe(
         &self,
         id: &str,
         body: &Value,
-    ) -> anyhow::Result<Vec<u8>> {
+        batch: bool,
+    ) -> anyhow::Result<(reqwest::Response, activation::ForegroundGuard)> {
         let model = body["model"].as_str().context("缺少模型")?;
         anyhow::ensure!(
             SubscriptionConfig::load(&self.paths)?.allows_model(id, model),
@@ -39,12 +40,18 @@ impl SubscriptionApi {
         let usage = self
             .fetch_usage(id)
             .await
-            .context("无法读取实时额度，已停止该账户的测试")?;
+            .map_err(|err| anyhow::anyhow!("无法读取实时额度，已停止该账户的测试（{err}）"))?;
         let config = SubscriptionConfig::load(&self.paths)?;
         anyhow::ensure!(config.allows_model(id, model), "账户模型已停用");
+        if batch {
+            anyhow::ensure!(
+                config.account_order.iter().any(|seat| seat == id),
+                "账户已退出参与列表"
+            );
+        }
         let reserve = config.account_reserves.get(id).cloned().unwrap_or_default();
         eligible(&usage, &reserve).map_err(|e| ProbeSkipped(e.to_string()))?;
-        let _activity = self
+        let activity = self
             .try_begin_foreground(id, reserve.enabled().then_some(&reserve))
             .map_err(|_| anyhow::anyhow!("无法确认保留额度"))?
             .context("账户接近保留额度且正在使用")?;
@@ -59,6 +66,15 @@ impl SubscriptionApi {
             .await?
             .context("账户凭据不可用")?;
         self.observe_headers_and_temporary(id, response.headers());
+        Ok((response, activity))
+    }
+
+    pub(crate) async fn model_test_account(
+        &self,
+        id: &str,
+        body: &Value,
+    ) -> anyhow::Result<Vec<u8>> {
+        let (response, _activity) = self.start_probe(id, body, false).await?;
         anyhow::ensure!(
             response.status().is_success(),
             "账户测试请求失败 HTTP {}",
@@ -67,6 +83,8 @@ impl SubscriptionApi {
         transport::read_bounded(response, 8 * 1024 * 1024).await
     }
 }
+
+mod astra;
 
 #[cfg(test)]
 mod tests {
