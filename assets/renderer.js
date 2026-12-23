@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 37;
+  const VERSION = 38;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -2447,14 +2447,8 @@
     syncPoolDynamicDom(id);
   }
 
-  function astraSeats() {
-    const model = state.poolModels.find((m) => m.modelId === "gpt-6.3-astra");
-    return model && state.pool ? modelSeats(model) : [];
-  }
-
   function astraTargets() {
-    const seats = new Set(astraSeats());
-    return (state.pool?.accountOrder || []).filter((id) => seats.has(id));
+    return state.accounts.map((account) => String(account?.recordId || "")).filter(Boolean);
   }
 
   function astraResult(result) {
@@ -2473,19 +2467,19 @@
   function syncAstraChecks() {
     const all = state.modal?.querySelector("[data-astra-all]");
     if (!all) return;
-    all.hidden = state.signedOut || !state.pool || state.view !== "accounts";
+    all.hidden = state.signedOut || state.view !== "accounts" || !state.accounts.length;
     const count = astraTargets().length;
     const batch = state.astraBatch;
     all.disabled = !!batch || !count || !!state.poolBusy;
     all.textContent = batch ? `快测 ${batch.done}/${batch.total}` : `Astra 快测 · ${count}`;
-    all.title = "仅测参与调度且已分配 GPT-6.3 Astra 的账户。每账户最多两次请求，可能消耗保留额度。";
-    const seats = new Set(astraSeats());
+    all.title = "测试全部已保存账户，不受 GPT-6.3 Astra 模型勾选或参与状态影响。每账户最多两次请求。";
     state.modal.querySelectorAll("[data-astra-check]").forEach((button) => {
       const id = button.dataset.astraCheck;
       const entry = state.astraChecks.get(id);
-      button.disabled = !!batch || !!entry?.busy || !!state.poolBusy || !seats.has(id);
-      button.title = seats.has(id) ? "快测 GPT-6.3 Astra 的 top_p 和 1 秒静音，可能消耗保留额度" : "请先为该账户分配 GPT-6.3 Astra";
-      const slot = button.closest(".cp-acc-row").querySelector("[data-astra-result]");
+      button.disabled = !!batch || !!entry?.busy || !!state.poolBusy;
+      button.title = "快测 GPT-6.3 Astra 的 top_p 和 1 秒静音，不受模型勾选或参与状态影响";
+      const slot = button.closest(".cp-acc-row,.cp-account-row")?.querySelector("[data-astra-result]");
+      if (!slot) return;
       slot.textContent = entry?.text || "";
       slot.dataset.warn = String(!!entry?.warn);
       slot.title = entry?.time || "";
@@ -2518,7 +2512,7 @@
     async function worker() {
       while (queue.length && state.modal === modal && state.view === "accounts") {
         const id = queue.shift();
-        if (astraTargets().includes(id)) await checkAstra(id, true);
+        await checkAstra(id, true);
         batch.done++;
         syncAstraChecks();
       }
@@ -3226,12 +3220,13 @@
     const astraButton = `<button type="button" class="cp-icon-btn" data-astra-check="${escapeHtml(id)}" aria-label="快测 ${escapeHtml(displayName)} 的 GPT-6.3 Astra"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M14 2 4 14h7l-1 8 10-12h-7z"/></svg></button>`;
     const actionsMarkup = confirmingDelete
       ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
-      : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button><button type="button" class="cp-account-button cp-btn-compact" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button>`;
+      : `<button type="button" class="cp-account-button cp-btn-compact" data-primary="${!active}" data-cp-switch="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : active ? "当前账户" : "切换"}</button>${astraButton}<button type="button" class="cp-account-button cp-btn-compact" data-danger="true" data-cp-delete="${escapeHtml(id)}" ${active || actionBusy ? "disabled" : ""} title="${active ? "请先切换到其他账户再删除" : "删除已保存账户"}">${state.deleting === id ? "删除中…" : "删除"}</button>`;
     return `<div class="cp-account-row" data-record-id="${escapeHtml(id)}" data-active="${active}">
       <div class="cp-account-main">
         ${nameMarkup}
         <div class="cp-account-meta">${secondary ? `<span>${escapeHtml(secondary)}</span>` : ""}${account?.plan ? `<span>${escapeHtml(account.plan)}</span>` : ""}</div>
         <div class="cp-account-usage" data-cp-usage-slot="${escapeHtml(id)}">${usageMarkup(usageState, id)}${extrasMarkup(usageState, account)}</div>
+        <div data-astra-result role="status"></div>
       </div>
       <div class="cp-account-row-actions">${actionsMarkup}</div>
     </div>`;
