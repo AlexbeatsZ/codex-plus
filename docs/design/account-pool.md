@@ -352,9 +352,3 @@ limit_reached=true 也会阻止分配。5h 百分比不参与排序。自动池�
 模型目录的 modelTest 表示支持 POST /shale/v1/model-test。复用学习接口认证，仅接受 overview、start、status、rescore。BridgeService 由启动器共享，测试、互斥、进度、历史与离线评分见 api-provider-routing.md。复用其他项目代码前须重新审查两边 docs/design/ 的数据边界。
 
 启用的订阅模型可按已保存席位单独勾选，独立测试不使用学习会话调度。外部 API 仅列启用且可见的型号。服务端按当前额度展示顺序、真实席位和本次启动凭证派生选择标识，开始时重新校验，拒绝旧标识。历史按当前别名或编号展示，无法映射的只显示历史来源。0.3.56 起额度、测试与历史仅读取独立别名文件，按席位重查当前别名，同名追加序号。不得把来源密钥、原始账号身份、原始样本、上游错误正文或通用桥调用传到 Shale。
-
-### Shale 桌面端 Chat 桥（0.3.64）
-
-- `/shale/v1/models` 在现有订阅与外部路由排序后追加 `cp-chat-gpt-6.2-instant`（显示名 `Chat/GPT-6.2 Instant`，`subscription: true`，`contextWindow: 52815`，`efforts: []`，`verbosity: false`），不改变原有订阅路由顺序。
-- `/shale/v1/responses` 对该模型经 `ChatBridge` 向当前 CDP 主页面下发 `start` / `cancel` 指令，由 `assets/chat-bridge.js`（v4）打开或复用空临时聊天、优先选中 `gpt-6-2-instant`（不可切换时沿用当前 Chat 模型）、校验输入框无草稿/附件/流式输出，通过原生 `composerController.setText` + `requestSubmitWhenReady` 提交，并仅从匹配 `conversationId` 的消息容器读取回复（适配 DIL v2 `data-code-block` / `data-chatgpt-copy-code` / `data-markdown-copy="exclude"`）流式转成 Responses SSE 事件。
-- 单并发串行执行；桌面端未连接或繁忙时返回 HTTP 503（`Retry-After: 3`），携带函数工具时返回 HTTP 400 `tools_not_supported` 供 Shale 自动退回纯文本，携带图片附件时返回 HTTP 400。提示词与回复仅在内存中瞬态转发，不写入日志。
