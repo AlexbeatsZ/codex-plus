@@ -197,13 +197,6 @@ impl SubscriptionApi {
         if !config.enabled || !config.auto_activate {
             return Ok(());
         }
-        let Some(model) = config
-            .models
-            .iter()
-            .find(|model| model.visible && model.model_id != AUTO_REVIEW_MODEL)
-        else {
-            return Ok(());
-        };
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -222,6 +215,13 @@ impl SubscriptionApi {
         attempts.retain(|_, until| *until > unix_now());
         let client = config.client()?;
         for id in &config.account_order {
+            let Some(model) = config
+                .models
+                .iter()
+                .find(|m| m.model_id != AUTO_REVIEW_MODEL && config.allows_model(id, &m.model_id))
+            else {
+                continue;
+            };
             // Pre-0.3.44 entries only guarded the short window.
             let week_key = format!("week:{id}");
             if config.account_priority.contains(id)
@@ -325,7 +325,7 @@ impl SubscriptionApi {
         });
         let endpoint = format!("{}/responses", self.native_base);
         let Some(response) = self
-            .authenticated_request(id, client, &endpoint, Some(&body), None)
+            .authenticated_request(id, client, &endpoint, NativeRequest::Activate(&body))
             .await?
         else {
             return Ok(false);

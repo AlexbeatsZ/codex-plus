@@ -2,7 +2,7 @@
   "use strict";
   const String = window.String;
   const core = window.__codexPlusCore;
-  const VERSION = 36;
+  const VERSION = 37;
   const OBSERVER_KEY = "api";
   const ITEM_ATTR = "data-codex-plus-api-item";
   const TEST_ITEM_ATTR = "data-codex-plus-model-test-item";
@@ -234,7 +234,6 @@
   const modelTestState = {
     apiProviders: [],
     accounts: [],
-    accountModels: [],
     effort: 'high',
     rounds: 1,
     reading: false,
@@ -274,7 +273,7 @@
       kind: "account",
       id: account.recordId,
       label: modelTestSourceLabel({ ...account, kind: "account" }),
-      models: modelTestState.accountModels,
+      models: account.models,
     }));
     return [...api, ...accounts].filter((source) => source.id && source.models.length);
   }
@@ -487,8 +486,12 @@
       ]);
       if (!modal.isConnected) return;
       modelTestState.apiProviders = (providers.providers || []).filter((provider) => provider.kind !== "subscription");
-      modelTestState.accounts = accounts.accounts || subscription.accounts || [];
-      modelTestState.accountModels = (subscription.config?.models || []).filter((model) => model.visible !== false);
+      const assignments = subscription.config?.modelAccounts || {};
+      modelTestState.accounts = (accounts.accounts || subscription.accounts || []).map((account) => ({
+        ...account,
+        models: (subscription.config?.models || []).filter((model) =>
+          model.visible !== false && (!Object.hasOwn(assignments, model.modelId) || assignments[model.modelId].includes(account.recordId))),
+      }));
       modelTestState.history = Array.isArray(history.history) ? history.history : [];
       const running = Array.isArray(history.running) ? history.running[0] : null;
       if (running?.jobId) {

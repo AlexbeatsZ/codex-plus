@@ -104,6 +104,13 @@ pub struct SubscriptionApi {
     session_load: scheduling::SessionLoad,
 }
 
+enum NativeRequest<'a> {
+    Discover,
+    Pooled(&'a Value, &'a HeaderMap),
+    Activate(&'a Value),
+    Probe(&'a Value),
+}
+
 /// Why an account is skipped for a while. Only `Quota` may be lifted early
 /// by a fresh usage read; the others are rate, model or credential limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +252,10 @@ impl SubscriptionApi {
         if !config.enabled || config.account_order.is_empty() {
             return false;
         }
-        let mut ids = config.account_order.iter();
+        let mut ids = config
+            .account_order
+            .iter()
+            .filter(|id| config.has_assigned_model(id));
         let mut reads = futures_util::stream::FuturesUnordered::new();
         for id in ids.by_ref().take(3) {
             reads.push(self.available_for_continue(&config, id));
@@ -554,9 +564,13 @@ impl SubscriptionApi {
         id: &str,
         client: &reqwest::Client,
         endpoint: &str,
-        body: Option<&Value>,
-        headers: Option<&HeaderMap>,
+        purpose: NativeRequest<'_>,
     ) -> anyhow::Result<Option<reqwest::Response>> {
+        let (body, headers) = match purpose {
+            NativeRequest::Discover => (None, None),
+            NativeRequest::Pooled(body, headers) => (Some(body), Some(headers)),
+            NativeRequest::Activate(body) | NativeRequest::Probe(body) => (Some(body), None),
+        };
         let vault = AccountVault::new(self.paths.clone());
         let mut credential = match vault.credential(id, client, &self.refresh_url, None).await {
             Ok(c) => c,
@@ -566,6 +580,22 @@ impl SubscriptionApi {
             }
         };
         for attempt in 0..2 {
+            // Credentials may have been refreshed asynchronously, including after a 401.
+            if let Some(body) = body {
+                let current = SubscriptionConfig::load(&self.paths)?;
+                let model = body["model"].as_str().context("缺少模型")?;
+                let allowed = match purpose {
+                    NativeRequest::Probe(_) => current.allows_model(id, model),
+                    NativeRequest::Activate(_) => {
+                        current.auto_activate && current.routes_to(id, model)
+                    }
+                    NativeRequest::Pooled(..) => current.routes_to(id, model),
+                    NativeRequest::Discover => unreachable!(),
+                };
+                if !allowed {
+                    return Ok(None);
+                }
+            }
             let mut request = native_request(client, &credential, endpoint, body.is_some());
             if let Some(body) = body {
                 request = request.json(body);
@@ -634,8 +664,7 @@ impl SubscriptionApi {
                         self.native_base,
                         crate::native_gateway::native_client_version()
                     ),
-                    None,
-                    None,
+                    NativeRequest::Discover,
                 )
                 .await?
             else {
@@ -804,6 +833,17 @@ impl SubscriptionApi {
                 );
             }
         };
+        if !config
+            .account_order
+            .iter()
+            .any(|id| config.allows_model(id, &model))
+        {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pool_model_unassigned",
+                "没有参与调度的账户可用此模型，请在账户管理中分配模型",
+            );
+        }
         let endpoint = format!("{}/responses", self.native_base);
         let mut tried = 0;
         let mut busy = false;
@@ -827,7 +867,7 @@ impl SubscriptionApi {
             quota_deadline.saturating_duration_since(tokio::time::Instant::now());
         while let Some(claim) = scheduled.claim(self, &request) {
             let id = &claim.account;
-            if !config.account_order.contains(id)
+            if !config.routes_to(id, &model)
                 || self.cooling(id, &model)
                 || self.is_rejected_current(id)
             {
@@ -872,8 +912,7 @@ impl SubscriptionApi {
             let Ok(current) = SubscriptionConfig::load(&self.paths) else {
                 continue;
             };
-            if !current.enabled
-                || !current.account_order.contains(id)
+            if !current.routes_to(id, &model)
                 || current.account_reserves.get(id) != config.account_reserves.get(id)
                 || current.account_temporary.get(id) != config.account_temporary.get(id)
             {
@@ -902,7 +941,12 @@ impl SubscriptionApi {
             tried += 1;
             let upstream_headers = request.headers(&self.cache, id, &headers);
             let response = match self
-                .authenticated_request(id, &client, &endpoint, Some(&body), Some(&upstream_headers))
+                .authenticated_request(
+                    id,
+                    &client,
+                    &endpoint,
+                    NativeRequest::Pooled(&body, &upstream_headers),
+                )
                 .await
             {
                 Ok(Some(response)) => response,

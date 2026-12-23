@@ -54,6 +54,9 @@ pub struct SubscriptionConfig {
     pub force_priority: bool,
     #[serde(default, deserialize_with = "subscription_models")]
     pub models: Vec<crate::providers::SaveModel>,
+    /// Missing model keys retain legacy access. An explicit empty list denies all seats.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_accounts: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub proxy_url: String,
     #[serde(default)]
@@ -380,6 +383,34 @@ impl SubscriptionConfig {
         }
     }
 
+    fn seat_enabled(&self, id: &str, model: &crate::providers::SaveModel) -> bool {
+        model.visible
+            && self
+                .model_accounts
+                .get(&model.model_id)
+                .is_none_or(|ids| ids.iter().any(|seat| seat == id))
+    }
+
+    pub(super) fn has_assigned_model(&self, id: &str) -> bool {
+        self.models.iter().any(|m| self.seat_enabled(id, m))
+    }
+
+    pub(crate) fn allows_model(&self, id: &str, model: &str) -> bool {
+        // The internal reviewer is not a selectable conversation model.
+        if model == AUTO_REVIEW_MODEL {
+            return self.has_assigned_model(id);
+        }
+        self.models
+            .iter()
+            .any(|m| m.model_id == model && self.seat_enabled(id, m))
+    }
+
+    pub(super) fn routes_to(&self, id: &str, model: &str) -> bool {
+        self.enabled
+            && self.account_order.iter().any(|seat| seat == id)
+            && self.allows_model(id, model)
+    }
+
     pub fn load(paths: &AccountPaths) -> anyhow::Result<Self> {
         let mut config: Self =
             crate::store::load(&paths.state_dir.join("subscription.json"), "账户池配置")?;
@@ -417,6 +448,7 @@ impl SubscriptionConfig {
     pub fn save(&self, paths: &AccountPaths) -> anyhow::Result<()> {
         if self.account_order.len() > 100
             || self.models.len() > 100
+            || self.model_accounts.len() > 100
             || self.account_reserves.len() > 100
             || self.account_temporary.len() > 100
             || self.account_priority.len() > 100
@@ -575,9 +607,20 @@ impl SubscriptionConfig {
                 bail!("账户池模型 ID 无效或重复");
             }
         }
+        for (model, ids) in &self.model_accounts {
+            let mut seats = HashSet::new();
+            if !seen.contains(model)
+                || ids.len() > 100
+                || ids
+                    .iter()
+                    .any(|id| !seats.insert(id) || !accounts.iter().any(|a| a.record_id == *id))
+            {
+                bail!("模型分配包含未知模型、重复或不存在的账户，请刷新列表");
+            }
+        }
         if self.enabled
             && ((self.account_order.is_empty() && self.account_temporary.is_empty())
-                || !self.models.iter().any(|m| m.visible))
+                || (!self.models.iter().any(|m| m.visible) && self.model_accounts.is_empty()))
         {
             bail!("启用账户池前请选择至少一个账户并读取模型");
         }
@@ -596,7 +639,13 @@ impl SubscriptionConfig {
         }
         self.models
             .iter()
-            .filter(|m| m.visible)
+            .filter(|m| {
+                m.visible
+                    && self
+                        .model_accounts
+                        .get(&m.model_id)
+                        .is_none_or(|ids| ids.iter().any(|id| self.account_order.contains(id)))
+            })
             .map(|model| CatalogModel {
                 route_id: route_id(&model.model_id),
                 model_id: model.model_id.clone(),

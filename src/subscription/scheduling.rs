@@ -317,7 +317,10 @@ impl SubscriptionApi {
                     {
                         let _ = self.retire_priority_exit_account(id, reason);
                     }
-                    if self.cooling(id, model) || self.is_rejected_current(id) {
+                    if !config.allows_model(id, model)
+                        || self.cooling(id, model)
+                        || self.is_rejected_current(id)
+                    {
                         return (index, id.clone(), None, false);
                     }
                     let default_reserve = config::AccountReserve::default();
@@ -328,7 +331,7 @@ impl SubscriptionApi {
                         .unwrap_or(&default_reserve);
                     let current =
                         SubscriptionConfig::load(&self.paths).unwrap_or_else(|_| config.clone());
-                    if !current.account_order.contains(id) {
+                    if !current.routes_to(id, model) {
                         return (
                             index,
                             id.clone(),
@@ -379,7 +382,7 @@ impl SubscriptionApi {
             }
         }
         let current = SubscriptionConfig::load(&self.paths).unwrap_or_else(|_| config.clone());
-        candidates.retain(|(id, _, _)| current.account_order.contains(id));
+        candidates.retain(|(id, _, _)| current.routes_to(id, model));
         let slots = current.effective_slots();
         let mut slot_of: HashMap<String, usize> = HashMap::new();
         for (slot_idx, slot) in slots.iter().enumerate() {

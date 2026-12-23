@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 33;
+  const VERSION = 34;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -75,6 +75,7 @@
     poolModels: [],
     poolBusy: false,
     poolAdvancedOpen: false,
+    modelSelection: null,
     expandedAccounts: new Set(),
     expandedPolicies: new Set(),
     editingGroupId: "",
@@ -263,9 +264,16 @@
       .cp-pool-advanced { display:grid; gap:10px; padding-top:11px; border-top:1px solid var(--cp-divider); }
       .cp-pool-adv-switches { display:grid; gap:8px; }
       .cp-pool-note { margin:0; color:var(--cp-muted); font-size:11.5px; line-height:1.5; }
-      .cp-pool-models-head { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--cp-muted); font-size:12px; font-weight:500; }
-      .cp-pool-models { max-height:190px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-bg); }
-      .cp-pool-model { display:grid; grid-template-columns:auto minmax(110px,1fr) minmax(130px,1fr); align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--cp-divider); }
+      .cp-pool-models-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; color:var(--cp-muted); font-size:12px; font-weight:500; }
+      .cp-model-seats { display:flex; flex-wrap:wrap; gap:5px; max-height:96px; overflow:auto; }
+      .cp-model-seat { display:flex; min-width:0; max-width:220px; align-items:center; gap:6px; padding:5px 8px; border-radius:7px; border:1px solid var(--cp-border); font-size:12px; cursor:pointer; }
+      .cp-model-seat span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+      .cp-model-seat:has(:checked), .cp-account-button[data-pool-model-account][data-selected="true"] { color:var(--cp-accent-text); background:var(--cp-accent-soft); border-color:var(--cp-accent); }
+      .cp-pool-model .cp-pool-note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .cp-pool-models { max-height:220px; overflow:auto; border:1px solid var(--cp-border); border-radius:9px; background:var(--cp-bg); }
+      .cp-pool-model { display:grid; grid-template-columns:auto minmax(0,1fr) minmax(0,1fr) auto; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--cp-divider); }
+      .cp-pool-model .cp-pool-input { min-width:0; width:100%; }
+      .cp-pool-model label { display:grid; gap:2px; cursor:pointer; min-width:0; }
       .cp-pool-model:last-child { border-bottom:0; }
       .cp-pool-model-id { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--cp-muted); font:11px ui-monospace,SFMono-Regular,Consolas,monospace; }
       .cp-adv-chev { display:inline-flex; transition:transform .14s ease; }
@@ -578,8 +586,8 @@
         .cp-usage-reset { grid-column:1/-1; }
         .cp-import-textarea { min-height:230px; }
         .cp-account-rename-input { width:100%; }
-        .cp-pool-model { grid-template-columns:auto 1fr; }
-        .cp-pool-model-id { grid-column:2; }
+        .cp-pool-model { grid-template-columns:auto minmax(0,1fr) auto; }
+        .cp-pool-model input.cp-pool-input { grid-row:2; grid-column:2/-1; }
       }
     `;
     document.head.appendChild(style);
@@ -1661,6 +1669,9 @@
       accountPriorityExit,
       forcePriority: config?.forcePriority === true,
       models: (config?.models || []).map((model) => ({ ...model })),
+      modelAccounts: Object.fromEntries(Object.entries(config?.modelAccounts || {}).map(
+        ([model, ids]) => [model, ids.filter((id) => validIds.has(id))],
+      )),
       proxyUrl: String(config?.proxyUrl || ""),
       accountReserves: filterMap(config?.accountReserves),
       accountTemporary,
@@ -1826,6 +1837,9 @@
     if (!state.signedOut && snapshot?.config) {
       state.pool = normalizePoolConfig(snapshot.config, state.accounts);
       state.poolSaved = cloneJson(state.pool);
+      if (state.modelSelection) {
+        state.modelSelection = new Set(state.accounts.filter((a) => state.modelSelection.has(a.recordId)).map((a) => a.recordId));
+      }
       state.poolModels = (snapshot.config.models || []).map((model) => ({ ...model }));
       state.poolStates = extractPoolStates(snapshot);
       state.poolGeneration += 1;
@@ -1939,6 +1953,10 @@
     const config = state.pool;
     if (!config) return "";
     if (!config.enabled) return "已停用 · 打开左侧开关即可启用多账户聚合调度";
+    if (Object.keys(config.modelAccounts).length) {
+      const active = state.poolModels.filter((m) => modelSeats(m).some((id) => config.accountOrder.includes(id)));
+      return active.length ? `按模型分配 · ${active.length} 个模型有参与账户 · 按顺位和小组调度` : "暂无可调度模型 · 请给参与账户分配模型";
+    }
     const existing = new Set(state.accounts.map((a) => String(a?.recordId || "")));
     let winner = null;
     let source = "";
@@ -1982,8 +2000,6 @@
   function syncPoolModels(root) {
     if (!root) return;
     state.poolModels.forEach((model, i) => {
-      const visibleInput = root.querySelector(`[data-pool-model-visible="${i}"]`);
-      if (visibleInput) model.visible = !!visibleInput.checked;
       const nameInput = root.querySelector(`[data-pool-model-name="${i}"]`);
       if (nameInput) model.displayName = nameInput.value;
     });
@@ -2051,6 +2067,7 @@
         accountPriorityExit,
         accountTemporary,
         accountReserves: cloneJson(config.accountReserves || {}),
+        modelAccounts: cloneJson(config.modelAccounts),
         models: state.poolModels.map((m) => ({ modelId: m.modelId, displayName: m.displayName, visible: m.visible })),
       },
       pending,
@@ -2121,7 +2138,14 @@
     try {
       const result = await invoke("/api-providers/subscription/discover", payload);
       if (generation !== state.poolGeneration) return;
+      const firstRead = !state.poolModels.length;
       state.poolModels = (result?.models || []).map((m) => ({ ...m }));
+      const discovered = new Set(state.poolModels.map((m) => m.modelId));
+      state.pool.modelAccounts = Object.fromEntries(Object.entries(state.pool.modelAccounts).filter(([key]) => discovered.has(key)));
+      if (firstRead && state.modelSelection?.size) {
+        state.pool.modelAccounts = Object.fromEntries(state.poolModels.filter((m) => m.visible)
+          .map((m) => [m.modelId, [...state.modelSelection]]));
+      }
       setMessage(`已读取 ${state.poolModels.length} 个聚合模型。`, "success");
       poolAutosave.schedule(0);
     } catch (error) {
@@ -2191,14 +2215,109 @@
     </div>`;
   }
 
+  function modelSeats(model) {
+    if (!model.visible) return [];
+    const map = state.pool.modelAccounts;
+    return Object.hasOwn(map, model.modelId) ? map[model.modelId] : state.accounts.map((a) => a.recordId);
+  }
+
+  function modelPickerMarkup(config, busy) {
+    const selection = state.modelSelection;
+    const disabled = busy || !selection.size ? "disabled" : "";
+    const seats = state.accounts.map((account) => {
+      const { displayName, fullName } = accountDisplay(account);
+      const id = account.recordId;
+      const suffix = config.accountOrder.includes(id) ? "" : " · 未参与";
+      return `<label class="cp-model-seat" title="${escapeHtml(fullName + suffix)}">
+        <input type="checkbox" data-model-seat="${escapeHtml(id)}" ${selection.has(id) ? "checked" : ""} ${busy ? "disabled" : ""}>
+        <span>${escapeHtml(displayName + suffix)}</span></label>`;
+    }).join("");
+    const models = state.poolModels.map((m, i) => {
+      const ids = modelSeats(m);
+      const matched = ids.filter((id) => selection.has(id)).length;
+      const names = state.accounts.filter((a) => ids.includes(a.recordId)).map(accountDisplay);
+      const subset = names.slice(0, 2).map((a) => a.displayName).join("、");
+      const summary = !ids.length ? "未分配" : !Object.hasOwn(config.modelAccounts, m.modelId)
+        ? "全部账户（默认）" : !ids.some((id) => config.accountOrder.includes(id))
+          ? "已分配 · 未参与调度" : ids.length > 2 ? `${ids.length} 个账户 · ${subset}…` : subset;
+      const onlySelected = matched === selection.size && ids.length === matched && Object.hasOwn(config.modelAccounts, m.modelId);
+      return `<div class="cp-pool-model">
+        <input id="cp-seat-model-${i}" type="checkbox" data-pool-model-visible="${i}" ${matched && matched === selection.size ? "checked" : ""} ${matched && matched < selection.size ? "data-mixed" : ""} ${disabled}>
+        <label for="cp-seat-model-${i}" title="${escapeHtml(names.map((a) => a.fullName).join("、") || summary)}">
+          <span class="cp-pool-model-id">${escapeHtml(m.modelId)}</span>
+          <span class="cp-pool-note">${escapeHtml(summary)}</span>
+        </label>
+        <input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" placeholder="留空恢复默认别名" aria-label="${escapeHtml(m.modelId)} 的全局显示名称" ${busy ? "disabled" : ""}>
+        <button type="button" class="cp-account-button cp-btn-compact" data-model-only="${i}" title="其他账户将不再使用该模型" ${disabled || (onlySelected ? "disabled" : "")}>仅限所选</button>
+      </div>`;
+    }).join("");
+    return `<div class="cp-pool-advanced" data-model-picker>
+      <div class="cp-pool-models-head"><span>已选 ${selection.size} / ${state.accounts.length} 个账户</span>
+        <div class="cp-pool-bar-actions">
+          <button type="button" class="cp-account-button cp-btn-compact" data-model-all ${busy ? "disabled" : ""}>全选</button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-model-clear ${busy ? "disabled" : ""}>清空选择</button>
+        </div>
+      </div>
+      <div class="cp-model-seats">${seats}</div>
+      <div class="cp-pool-models-head"><span>勾选或取消只修改所选账户。「仅限所选」会移除其他账户的该模型。别名全局共用。</span>
+        <button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !config.accountOrder.length || !selection.size ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button>
+      </div>
+      ${models ? `<div class="cp-pool-models">${models}</div>` : '<p class="cp-pool-note">将账户加入调度顺序后读取模型，首次读取会分配给所选账户。</p>'}
+    </div>`;
+  }
+
+  function bindModelPicker(body) {
+    const select = (ids) => {
+      syncPoolModels(body);
+      state.modelSelection = ids == null ? null : new Set(ids);
+      renderAccounts();
+    };
+    const all = () => state.accounts.map((a) => a.recordId);
+    body.querySelector("[data-pool-models-toggle]")?.addEventListener("click", () => select(state.modelSelection ? null : all()));
+    body.querySelectorAll("[data-pool-model-account]").forEach((button) => {
+      button.addEventListener("click", () => {
+        select([button.dataset.poolModelAccount]);
+        body.scrollTop = 0;
+        body.querySelector(".cp-pool-models")?.scrollTo?.(0, 0);
+        body.querySelector("[data-model-seat]:checked")?.scrollIntoView?.({ block: "nearest" });
+      });
+    });
+    if (!state.modelSelection) return;
+    body.querySelector("[data-model-all]").addEventListener("click", () => select(all()));
+    body.querySelector("[data-model-clear]").addEventListener("click", () => select([]));
+    body.querySelectorAll("[data-model-seat]").forEach((input, index) => {
+      input.addEventListener("change", () => {
+        select(Array.from(body.querySelectorAll("[data-model-seat]:checked"), (element) => element.dataset.modelSeat));
+        body.querySelectorAll("[data-model-seat]")[index]?.focus({ preventScroll: true });
+      });
+    });
+    const assign = (i, enabled, exclusive) => {
+      syncPoolModels(body);
+      const model = state.poolModels[i];
+      const ids = new Set(exclusive ? [] : modelSeats(model));
+      for (const id of state.modelSelection) {
+        if (enabled) ids.add(id);
+        else ids.delete(id);
+      }
+      state.pool.modelAccounts = { ...state.pool.modelAccounts, [model.modelId]: [...ids] };
+      model.visible = ids.size > 0;
+      renderAccounts();
+      body.querySelector(`[data-pool-model-visible="${i}"]`)?.focus({ preventScroll: true });
+      poolAutosave.schedule(0);
+    };
+    body.querySelectorAll("[data-pool-model-visible]").forEach((input) => {
+      input.indeterminate = input.hasAttribute("data-mixed");
+      input.addEventListener("change", () => assign(input.dataset.poolModelVisible, input.checked, false));
+    });
+    body.querySelectorAll("[data-model-only]").forEach((button) => {
+      button.addEventListener("click", () => assign(button.dataset.modelOnly, true, true));
+    });
+  }
+
   function poolBarMarkup() {
     const config = state.pool;
     if (!config || state.signedOut) return "";
     const busy = state.poolBusy;
-    const order = config.accountOrder || [];
-    const modelsMarkup = state.poolModels.length
-      ? `<div class="cp-pool-models">${state.poolModels.map((m, i) => `<div class="cp-pool-model"><input type="checkbox" data-pool-model-visible="${i}" ${m.visible ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-pool-model-id" title="${escapeHtml(m.modelId)}">${escapeHtml(m.modelId)}</span><input class="cp-pool-input" data-pool-model-name="${i}" value="${escapeHtml(m.displayName || m.modelId)}" placeholder="留空恢复默认别名" aria-label="模型显示名称" ${busy ? "disabled" : ""}></div>`).join("")}</div>`
-      : '<p class="cp-pool-note">暂无聚合模型；将账户加入顺序表后点击“读取模型”。</p>';
     const advanced = state.poolAdvancedOpen
       ? `<div class="cp-pool-advanced" data-pool-advanced>
           <div class="cp-pool-adv-switches">
@@ -2206,8 +2325,6 @@
             <label class="cp-switch-row"><span class="cp-toggle cp-toggle-sm"><input type="checkbox" data-pool-auto-activate ${config.autoActivate ? "checked" : ""} ${busy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span><span>自动启动空闲账户的 5h 和每周计时（含已加入自动小组的当前账户，会发送极短消息）</span></label>
           </div>
           <p class="cp-pool-note">默认已有会话沿用原账户；新会话按顺序表从上到下选号，小组内优先选活跃对话少的账户，数量相同时按周剩余额度 ÷ 距重置天数排序。活跃对话包括近 10 分钟使用过或仍在请求中的对话。</p>
-          <div class="cp-pool-models-head"><span>模型与显示名称</span><button type="button" class="cp-account-button cp-btn-compact" data-pool-discover ${busy || !order.length ? "disabled" : ""}>${busy ? "读取中…" : "读取模型"}</button></div>
-          ${modelsMarkup}
         </div>`
       : "";
     return `<section class="cp-pool-bar" data-pool-bar data-enabled="${config.enabled}">
@@ -2221,9 +2338,11 @@
         </div>
         <div class="cp-pool-bar-actions">
           <button type="button" class="cp-account-button cp-btn-compact" data-pool-new-group ${busy ? "disabled" : ""}>${plusIcon()}<span>新建小组</span></button>
-          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}"><span>模型与高级</span><span class="cp-adv-chev" aria-hidden="true">${chevronIcon()}</span></button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-models-toggle aria-expanded="${!!state.modelSelection}"><span>模型</span><span class="cp-adv-chev" aria-hidden="true">${chevronIcon()}</span></button>
+          <button type="button" class="cp-account-button cp-btn-compact" data-pool-advanced-toggle aria-expanded="${state.poolAdvancedOpen}"><span>高级</span><span class="cp-adv-chev" aria-hidden="true">${chevronIcon()}</span></button>
         </div>
       </div>
+      ${state.modelSelection ? modelPickerMarkup(config, busy) : ""}
       ${advanced}
     </section>`;
   }
@@ -2340,6 +2459,8 @@
     const body = state.modal?.querySelector("[data-cp-body]");
     if (!body) return;
     const prevScroll = body.scrollTop;
+    const modelsScroll = body.querySelector(".cp-pool-models")?.scrollTop || 0;
+    const seatsScroll = body.querySelector(".cp-model-seats")?.scrollTop || 0;
     syncModalHeader();
     if (state.loading) {
       body.innerHTML = `${messageMarkup()}<div class="cp-account-empty">正在读取本地账户…</div>`;
@@ -2393,6 +2514,10 @@
     body.scrollTop = prevScroll;
     bindCommonAccountActions(body);
     bindPoolActions(body);
+    const models = body.querySelector(".cp-pool-models");
+    if (models) models.scrollTop = modelsScroll;
+    const seats = body.querySelector(".cp-model-seats");
+    if (seats) seats.scrollTop = seatsScroll;
     focusActiveInlineInput(body);
   }
 
@@ -2507,10 +2632,11 @@
       saveSoon();
     });
     body.querySelector("[data-pool-discover]")?.addEventListener("click", () => void discoverPoolModels());
-    body.querySelectorAll("[data-pool-model-visible], [data-pool-model-name]").forEach((input) => {
+    bindModelPicker(body);
+    body.querySelectorAll("[data-pool-model-name]").forEach((input) => {
       input.addEventListener("input", () => {
         syncPoolModels(body);
-        saveSoon(input.type === "checkbox" ? 0 : POOL_TYPING_DELAY);
+        saveSoon(POOL_TYPING_DELAY);
       });
     });
     // Row expand / collapse
@@ -2875,9 +3001,11 @@
     const primaryBtn = active
       ? '<span class="cp-account-state" aria-label="当前账户">当前账户</span>'
       : `<button type="button" class="cp-account-button cp-btn-compact" data-cp-switch="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.switching === id ? "切换中…" : "切换"}</button>`;
+    const assigned = state.poolModels.filter((m) => modelSeats(m).includes(id));
+    const modelButton = `<button type="button" class="cp-account-button cp-btn-compact" data-pool-model-account="${escapeHtml(id)}" data-selected="${!!state.modelSelection?.has(id)}" title="${escapeHtml(assigned.map((m) => m.displayName || m.modelId).join("、") || "未分配模型")}" aria-label="为 ${escapeHtml(displayName)} 选择模型" ${poolBusy ? "disabled" : ""}>模型 ${assigned.length}</button>`;
     const actionsMarkup = confirmingDelete
       ? `<button type="button" class="cp-account-button cp-btn-compact" data-danger-solid="true" data-cp-delete-confirm="${escapeHtml(id)}" ${actionBusy ? "disabled" : ""}>${state.deleting === id ? "删除中…" : "确认删除"}</button><button type="button" class="cp-account-button cp-btn-compact" data-cp-delete-cancel ${actionBusy ? "disabled" : ""}>取消</button>`
-      : `${primaryBtn}<button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" data-spinning="${usageState?.status === "loading"}" title="刷新此账户额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button><button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}>${trashIcon()}</button>`;
+      : `${modelButton}${primaryBtn}<button type="button" class="cp-icon-btn" data-cp-usage-retry="${escapeHtml(id)}" data-spinning="${usageState?.status === "loading"}" title="刷新此账户额度" aria-label="刷新 ${escapeHtml(displayName)} 额度" ${usageState?.status === "loading" ? "disabled" : ""}>${refreshIcon()}</button><button type="button" class="cp-icon-btn cp-remove" data-cp-delete="${escapeHtml(id)}" title="${active ? "请先切换到其他账户" : "删除已保存账户"}" aria-label="删除 ${escapeHtml(displayName)}" ${active || actionBusy ? "disabled" : ""}>${trashIcon()}</button>`;
 
     const tempToggle = `<label class="cp-switch-row" title="${tempActive ? "关闭临时状态并自动回到原位置" : "记住当前位置，拖动后达标自动归位"}"><span>${tempActive ? "已启用" : "启用"}</span><span class="cp-toggle" data-tone="amber"><input type="checkbox" data-pool-temp-switch="${escapeHtml(id)}" aria-label="临时加入 ${escapeHtml(displayName)}" ${tempActive ? "checked" : ""} ${poolBusy ? "disabled" : ""}><span class="cp-toggle-track" aria-hidden="true"></span></span></label>`;
 
@@ -3653,6 +3781,7 @@
     state.poolModels = [];
     state.poolBusy = false;
     state.poolAdvancedOpen = false;
+    state.modelSelection = null;
     state.expandedAccounts.clear();
     state.editingGroupId = "";
     state.groupNameDraft = "";

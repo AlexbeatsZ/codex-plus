@@ -572,3 +572,38 @@ fn server_rounding_can_exceed_the_full_window_by_one_second() {
     let result = candidates(&value, None, unix_now());
     assert!(result.short.is_some() && result.week.is_some());
 }
+
+#[tokio::test]
+async fn activation_uses_the_first_assigned_model_and_skips_unassigned_accounts() {
+    let mut f = fixture().await;
+    let mut restricted = f.config.models[0].clone();
+    restricted.model_id = "restricted".into();
+    f.config.models.insert(0, restricted);
+    f.config.account_order.push(f.ids[2].clone());
+    f.config
+        .model_accounts
+        .insert("restricted".into(), vec![f.ids[0].clone()]);
+    f.config
+        .model_accounts
+        .insert("gpt-test".into(), vec![f.ids[1].clone()]);
+    f.config.save(&f.api.paths).unwrap();
+    mount_usage(&f, usage()).await;
+    mount_response(&f, 200).await;
+    f.api.activate_idle_accounts().await.unwrap();
+    assert_eq!(posts(&f).await, 1);
+    let requests = f.server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.headers["chatgpt-account-id"] == "b")
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .find(|r| r.method == "POST")
+            .unwrap()
+            .body_json::<Value>()
+            .unwrap()["model"],
+        "gpt-test"
+    );
+}

@@ -80,15 +80,20 @@ fn sources(s: &Tests) -> Vec<Source> {
             });
         }
     }
+    let config = crate::subscription::SubscriptionConfig::load(s.service.apis.paths()).ok();
     let seats = s.service.apis.subscription.display_accounts();
     let mut accounts: Vec<_> = seats
         .into_iter()
         .map(|(id, label)| Source {
+            models: subscriptions
+                .iter()
+                .filter(|model| config.as_ref().is_some_and(|c| c.allows_model(&id, model)))
+                .cloned()
+                .collect(),
             id,
             kind: "account",
             label,
             handle: String::new(),
-            models: subscriptions.clone(),
         })
         .collect();
     accounts.extend(out);
