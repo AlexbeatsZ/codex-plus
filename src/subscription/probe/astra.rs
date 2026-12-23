@@ -121,7 +121,7 @@ impl SubscriptionApi {
     pub(crate) async fn astra_check(&self, id: &str, batch: bool) -> anyhow::Result<Value> {
         let mut result = json!({"status":"ok","model":MODEL});
         for (key, audio) in [("topP", false), ("audio", true)] {
-            // Check quota and assignment again before sending the second request.
+            // Recheck model assignment and batch participation on each request.
             let probe = tokio::time::timeout(
                 Duration::from_secs(30),
                 self.start_probe(id, &request(audio), batch),

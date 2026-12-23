@@ -3,7 +3,7 @@
   const String = window.String;
 
   const core = window.__codexPlusCore;
-  const VERSION = 36;
+  const VERSION = 37;
   const OBSERVER_KEY = "accounts";
   const ROOT_ID = "codex-plus-account-modal";
   const STYLE_ID = "codex-plus-account-style";
@@ -2478,13 +2478,13 @@
     const batch = state.astraBatch;
     all.disabled = !!batch || !count || !!state.poolBusy;
     all.textContent = batch ? `快测 ${batch.done}/${batch.total}` : `Astra 快测 · ${count}`;
-    all.title = "仅测参与调度且已分配 GPT-6.3 Astra 的账户。每账户最多两次请求，会消耗额度。";
+    all.title = "仅测参与调度且已分配 GPT-6.3 Astra 的账户。每账户最多两次请求，可能消耗保留额度。";
     const seats = new Set(astraSeats());
     state.modal.querySelectorAll("[data-astra-check]").forEach((button) => {
       const id = button.dataset.astraCheck;
       const entry = state.astraChecks.get(id);
       button.disabled = !!batch || !!entry?.busy || !!state.poolBusy || !seats.has(id);
-      button.title = seats.has(id) ? "快测 GPT-6.3 Astra 的 top_p 和 1 秒静音，会消耗额度" : "请先为该账户分配 GPT-6.3 Astra";
+      button.title = seats.has(id) ? "快测 GPT-6.3 Astra 的 top_p 和 1 秒静音，可能消耗保留额度" : "请先为该账户分配 GPT-6.3 Astra";
       const slot = button.closest(".cp-acc-row").querySelector("[data-astra-result]");
       slot.textContent = entry?.text || "";
       slot.dataset.warn = String(!!entry?.warn);
