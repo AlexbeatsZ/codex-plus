@@ -132,11 +132,11 @@ v21 将跨 provider 迁移提升到原生 manager 的 `executeTurnStart` 事务�
 
 ## 模型测试与离线重算
 
-测试入口在 `assets/api-providers.js`，后台任务和原版检测器在 `src/model_test/`，账户额度与发送逻辑在 `src/subscription/probe.rs`。这套流程独立于正常对话路由。
+测试入口在 `assets/api-providers.js`，后台任务和原版检测器在 `src/model_test/`，账户测试发送逻辑在 `src/subscription/probe.rs`。这套流程独立于正常对话路由。
 
 - 来源和模型允许空选。默认 1 轮，每轮用 Dubias 随机生成 3 条中文探针，长度各异。同一任务内各来源共享每轮题目。同一来源串行，最多并行 4 个来源。每次最多 64 个来源 × 模型 × 轮次组合。
 - 账户默认使用 high，可选 low。使用桌面版配套 Codex CLI 和官方模型模板，每条在独立的临时工作目录与 CODEX_HOME 中构建首轮请求，禁用记忆、项目指令、子代理和搜索。CLI 只连接一次性本机接收端，模型输出不交给 CLI 执行。缺少配套 CLI 或模型模板时，账户测试报错。可以通过 `CODEX_PLUS_CODEX_CLI_PATH` 指定配套 CLI 的绝对路径。
-- 每条发送前查询选定账户的实时额度，检查窗口、剩余量和保留阈值。额度耗尽或无法确认时停止该组合，保留已收到的样本。请求绑定明确的 recordId，禁止池内换号。外接 API 走现有的 Responses 或 Chat Completions 转换，仅发送探针和通用模型参数。
+- 0.3.62 起，桌面和 Shale 指纹测试直接发送，不预查实时额度，也不按缓存或保留阈值拦截。测试可能消耗保留额度。上游请求失败时停止该组合并保留已收到的样本。请求绑定明确的 recordId，禁止池内换号。外接 API 走现有的 Responses 或 Chat Completions 转换，仅发送探针和通用模型参数。
 - 程序内置 [Dubias 离线检测器](../THIRD_PARTY_NOTICES.md)，需本机可运行 Node.js。启动采样前先解压并检查检测器 SHA-256 和档案一致性。`bank.json` 只保留原始档案的版本和模型元数据，排序、校准、重排参数均由原版 `shared_detector.bin` 提供。当前快照有 88 个模型，构建时间为 2026-12-22T02:55:47.320Z。升级时应一并核对生成器、JS/WASM、检测器和档案。
 - 每轮用 `shared-detector-v2` 评分，保留前五项。样本不足或数字序列异常时不推断型号。每次去掉一条再用原版部分样本排名，供观察首选是否敏感。多轮只有超过全部轮次一半才给出汇总首选。所有轮次和各自三次去除结果均一致才标为稳定。库内匹配概率无法证实后端身份或降级。
 - `/model-test/start` 异步受理，`/status` 查询任务，关闭弹窗只停止轮询。退出启动器会中断尚未完成的任务。`/history` 只返回任务摘要，`/detail` 和 `/rescore` 按 jobId 读取记录。新记录将题目、完整回答、接口返回型号和诊断结果保存在本机 `.codex-plus/model-test-history.json`，最多 50 次。重算不发模型请求，不覆盖原记录。只有回答预览的旧记录可查看，无法重算。`/model-test/run` 兼容同步调用，界面不会在启动失败后自动补发。

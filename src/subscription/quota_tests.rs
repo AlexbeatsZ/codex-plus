@@ -1581,7 +1581,7 @@ fn temporary_leave_removes_the_last_slot_and_clears_legacy_order() {
 
 #[tokio::test]
 #[ignore = "requires desktop CLI and CODEX_PLUS_TEST_CATALOG"]
-async fn model_test_cli_checks_each_probe_and_never_rotates_accounts() -> anyhow::Result<()> {
+async fn model_test_cli_skips_usage_and_never_rotates_accounts() -> anyhow::Result<()> {
     let mut f = fixture().await;
     let paths = &f.router.paths;
     std::fs::copy(
@@ -1591,7 +1591,13 @@ async fn model_test_cli_checks_each_probe_and_never_rotates_accounts() -> anyhow
     let model = "gpt-6.3-astra";
     f.config.models[0].model_id = model.into();
     f.config.save(paths)?;
-    mount_usage(&f, 200, serde_json::to_value(usage(100.0, 20.0))?).await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(header("chatgpt-account-id", "a"))
+        .respond_with(ResponseTemplate::new(429))
+        .expect(1)
+        .mount(&f.server)
+        .await;
     let answer = json!({"type":"response.completed","response":{"status":"completed","model":model,"output_text":"1 2 3"}});
     Mock::given(method("POST"))
         .and(path("/responses"))
@@ -1611,15 +1617,13 @@ async fn model_test_cli_checks_each_probe_and_never_rotates_accounts() -> anyhow
         .handle("/model-test/run", json!({"targets":targets}))
         .await;
     let rows = &result["results"];
-    assert_eq!(rows[0]["status"], "skipped", "{rows}");
+    assert_eq!(rows[0]["status"], "failed", "{rows}");
+    assert!(rows[0]["message"].as_str().unwrap().contains("HTTP 429"));
     assert_eq!(rows[1]["probes"][2]["reportedModel"], model, "{rows}");
     let requests = f.server.received_requests().await.unwrap();
-    assert_eq!(
-        requests.iter().filter(|r| r.url.path() == "/usage").count(),
-        4
-    );
-    for req in requests.iter().filter(|r| r.url.path() == "/responses") {
-        assert_eq!(req.headers["chatgpt-account-id"], "b");
+    assert_eq!(requests.len(), 4);
+    for req in &requests {
+        assert_eq!(req.url.path(), "/responses");
         let body: Value = req.body_json()?;
         assert_eq!(body["reasoning"]["effort"], "high");
         assert_eq!(body["model"], model);
@@ -1682,18 +1686,15 @@ async fn astra_check_reads_server_defaults_and_distinguishes_audio_errors() {
             assert_eq!(result["audio"]["stream"], status == 200);
         }
         let requests = f.server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 4);
+        assert_eq!(requests.len(), 2);
         for (i, r) in requests.iter().enumerate() {
             assert_eq!(r.headers["chatgpt-account-id"], "b");
-            if i % 2 == 0 {
-                assert_eq!(r.url.path(), "/usage");
-                continue;
-            }
+            assert_eq!(r.url.path(), "/responses");
             let body: Value = r.body_json().unwrap();
             assert_eq!(body["model"], "gpt-6.3-astra");
             assert!(body.get("top_p").is_none());
             let parts = body["input"][0]["content"].as_array().unwrap();
-            if i == 1 {
+            if i == 0 {
                 assert_eq!(parts.len(), 1);
                 continue;
             }
@@ -1710,40 +1711,30 @@ async fn astra_check_reads_server_defaults_and_distinguishes_audio_errors() {
 }
 
 #[tokio::test]
-async fn astra_check_and_fingerprint_protect_quota_and_explain_failures() {
+async fn manual_probes_ignore_reserves_and_cached_exhaustion_without_reading_usage() {
     let mut f = fixture().await;
     let id = &f.ids[0];
     assert!(f.router.astra_check(id, false).await.is_err());
     assert!(f.server.received_requests().await.unwrap().is_empty());
     f.config.models[0].model_id = "gpt-6.3-astra".into();
     f.config.save(&f.router.paths).unwrap();
+    f.router.quota.record(id, Some(usage(100.0, 100.0)));
+    let _busy = f.router.begin_foreground(id);
     mount_usage(&f, 429, json!({"error":"private"})).await;
-    let err = f
-        .router
+    let created = json!({"type":"response.created","response":{"top_p":1.0}});
+    mount_response(&f, "a", format!("data: {created}\n\n{}", success())).await;
+
+    let result = f.router.astra_check(id, true).await.unwrap();
+    assert_eq!(result["topP"]["value"], 1.0);
+    assert_eq!(result["audio"]["status"], "ok");
+    f.router
         .model_test_account(id, &json!({"model":"gpt-6.3-astra"}))
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("HTTP 429") && !err.contains("private"),
-        "{err}"
-    );
-    assert!(
-        f.router
-            .astra_check(id, false)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("HTTP 429")
-    );
-    f.server.reset().await;
-    mount_usage(&f, 200, serde_json::to_value(usage(86.0, 5.0)).unwrap()).await;
-    assert!(
-        f.router
-            .astra_check(id, false)
-            .await
-            .unwrap_err()
-            .is::<crate::subscription::ProbeSkipped>()
-    );
-    assert_eq!(f.server.received_requests().await.unwrap().len(), 1);
+        .unwrap();
+    let requests = f.server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    for req in requests {
+        assert_eq!(req.url.path(), "/responses");
+        assert_eq!(req.headers["chatgpt-account-id"], "a");
+    }
 }
