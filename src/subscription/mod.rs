@@ -950,6 +950,16 @@ impl SubscriptionApi {
                     audio_rejected = true;
                     continue;
                 }
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    // Some upstreams return a bare 429 without the structured
+                    // rate_limit_exceeded payload. Treat it as a short,
+                    // account-scoped cooldown so a bound conversation gets a
+                    // bounded chance to fail over instead of retrying the same
+                    // throttled account forever.
+                    let until = unix_now() + retry_after.unwrap_or(30).clamp(5, 120);
+                    self.cool(id, &model, CoolReason::RateLimit, until);
+                    continue;
+                }
                 return error(
                     status,
                     "pool_upstream_rejected",

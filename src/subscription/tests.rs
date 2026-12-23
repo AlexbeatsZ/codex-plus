@@ -747,22 +747,36 @@ async fn never_replays_after_tool_or_text_output_even_with_same_chunk_failure() 
     assert!(f.router.cooling(&f.ids[0], "gpt-test"));
 }
 #[tokio::test]
-async fn unknown_429_or_permission_errors_do_not_rotate_or_leak_body() {
-    for status in [429, 403] {
-        let f = fixture().await;
-        mount(
-            &f,
-            "a",
-            status,
-            json!({"error":{"code":"unknown","message":"access-token-secret"}}).to_string(),
-        )
-        .await;
-        mount(&f, "b", 200, success()).await;
-        let (actual, text) = send(&f).await;
-        assert_eq!(actual.as_u16(), status);
-        assert!(!text.contains("access-token-secret"));
-        assert_eq!(upstream_requests(&f).await.len(), 1);
-    }
+async fn unknown_429_rotates_but_permission_errors_do_not() {
+    let f = fixture().await;
+    mount(
+        &f,
+        "a",
+        429,
+        json!({"error":{"code":"unknown","message":"access-token-secret"}}).to_string(),
+    )
+    .await;
+    mount(&f, "b", 200, success()).await;
+    let (actual, text) = send(&f).await;
+    assert_eq!(actual, StatusCode::OK);
+    assert!(text.contains("b-response"));
+    assert!(!text.contains("access-token-secret"));
+    assert_eq!(upstream_requests(&f).await.len(), 2);
+    assert!(f.router.cooling(&f.ids[0], "gpt-test"));
+
+    let f = fixture().await;
+    mount(
+        &f,
+        "a",
+        403,
+        json!({"error":{"code":"unknown","message":"access-token-secret"}}).to_string(),
+    )
+    .await;
+    mount(&f, "b", 200, success()).await;
+    let (actual, text) = send(&f).await;
+    assert_eq!(actual, StatusCode::FORBIDDEN);
+    assert!(!text.contains("access-token-secret"));
+    assert_eq!(upstream_requests(&f).await.len(), 1);
 }
 #[tokio::test]
 async fn terminal_line_is_framed_even_when_the_upstream_omits_the_blank_line() {
