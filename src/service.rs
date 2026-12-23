@@ -17,6 +17,7 @@ const MODEL_TEST_HISTORY_LIMIT: usize = 50;
 pub struct BridgeService {
     paths: Arc<AccountPaths>,
     pub apis: ApiIntegrations,
+    chat_bridge: crate::chat_bridge::ChatBridge,
     model_test_jobs: Arc<Mutex<Option<Value>>>,
     model_test_history: Arc<Mutex<Vec<Value>>>,
 }
@@ -29,6 +30,7 @@ impl From<ApiIntegrations> for BridgeService {
         Self {
             apis,
             paths: Arc::new(paths),
+            chat_bridge: crate::chat_bridge::ChatBridge::default(),
             model_test_jobs: Arc::default(),
             model_test_history: Arc::new(Mutex::new(
                 history
@@ -47,6 +49,10 @@ impl BridgeService {
 
     pub fn paths(&self) -> &AccountPaths {
         self.paths.as_ref()
+    }
+
+    pub fn chat_bridge(&self) -> &crate::chat_bridge::ChatBridge {
+        &self.chat_bridge
     }
 
     pub async fn handle(&self, path: &str, payload: Value) -> Value {
@@ -106,6 +112,7 @@ impl BridgeService {
             "/model-test/history" => self.model_test_history(),
             "/model-test/detail" => self.model_test_detail(payload),
             "/model-test/rescore" => self.model_test_rescore(payload).await,
+            "/chat-bridge/event" => Ok(self.chat_bridge.handle_event(payload)),
             _ => Err(anyhow::anyhow!("未知的 codex-plus 请求")),
         };
         match result {

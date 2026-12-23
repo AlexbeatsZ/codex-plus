@@ -2056,3 +2056,116 @@ async fn model_assignment_never_fails_over_to_an_unassigned_seat() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["chatgpt-account-id"], "a");
 }
+
+#[tokio::test]
+async fn shale_chat_model_streams_via_chat_bridge() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    let service = crate::BridgeService::from(
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone()),
+    );
+    let bridge = service.chat_bridge().clone();
+    let mut broker = crate::broker::start(0, service).await.unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1", broker.port());
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let mac = |side: &str| {
+        let k = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+        ring::hmac::sign(&k, format!("{side}:{nonce}").as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    let list: Value = client
+        .get(format!("{url}/models"))
+        .bearer_auth(mac("client"))
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let chat_model = list["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == crate::chat_bridge::CHAT_MODEL_ID)
+        .expect("chat model must appear in /shale/v1/models");
+    assert_eq!(chat_model["subscription"], true);
+    assert_eq!(chat_model["label"], crate::chat_bridge::CHAT_MODEL_LABEL);
+    assert_eq!(
+        chat_model["contextWindow"],
+        crate::chat_bridge::CHAT_CONTEXT_WINDOW
+    );
+
+    let turn = json!({
+        "page": "b".repeat(64),
+        "model": crate::chat_bridge::CHAT_MODEL_ID,
+        "instructions": "be concise",
+        "input": [{"role": "user", "content": "Say hi"}],
+    });
+    // Disconnected CDP returns 503 with retry-after.
+    let disconnected = client
+        .post(format!("{url}/responses"))
+        .bearer_auth(secret)
+        .json(&turn)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disconnected.status(), 503);
+
+    // Function tools return 400 tools_not_supported so Shale falls back cleanly.
+    let mut with_tools = turn.clone();
+    with_tools["tools"] = json!([{
+        "type": "function",
+        "name": "read_note",
+        "description": "Read",
+        "parameters": {"type": "object", "properties": {}}
+    }]);
+    let tool_res = client
+        .post(format!("{url}/responses"))
+        .bearer_auth(secret)
+        .json(&with_tools)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tool_res.status(), 400);
+    let tool_err: Value = tool_res.json().await.unwrap();
+    assert_eq!(tool_err["error"]["code"], "tools_not_supported");
+
+    // Simulate an attached CDP page emitting deltas and done.
+    let (mut cmd_rx, _guard) = bridge.attach_cdp();
+    let bridge_clone = bridge.clone();
+    let responder = tokio::spawn(async move {
+        let cmd = cmd_rx.recv().await.unwrap();
+        assert_eq!(cmd["type"], "start");
+        assert_eq!(cmd["preferredModel"], "gpt-6-2-instant");
+        assert_eq!(cmd["temporary"], true);
+        let id = cmd["requestId"].as_str().unwrap();
+        bridge_clone.handle_event(json!({"requestId": id, "kind": "started"}));
+        bridge_clone.handle_event(json!({"requestId": id, "kind": "delta", "text": "Hi "}));
+        bridge_clone.handle_event(json!({"requestId": id, "kind": "delta", "text": "there!"}));
+        bridge_clone.handle_event(json!({"requestId": id, "kind": "done"}));
+    });
+    let res = client
+        .post(format!("{url}/responses"))
+        .bearer_auth(secret)
+        .json(&turn)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let body = res.text().await.unwrap();
+    assert!(body.contains("response.output_text.delta"));
+    assert!(body.contains("\"Hi \""));
+    assert!(body.contains("\"there!\""));
+    assert!(body.contains("response.completed"));
+    responder.await.unwrap();
+    broker.shutdown().await;
+}
