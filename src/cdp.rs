@@ -20,7 +20,6 @@ const API_PROVIDERS_SCRIPT: &str = include_str!("../assets/api-providers.js");
 const MODEL_ROUTING_SCRIPT: &str = include_str!("../assets/model-routing.js");
 const QUOTA_ROUTING_SCRIPT: &str = include_str!("../assets/quota-routing.js");
 const AUTO_CONTINUE_SCRIPT: &str = include_str!("../assets/auto-continue.js");
-const CHAT_BRIDGE_SCRIPT: &str = include_str!("../assets/chat-bridge.js");
 const CONTEXT_USAGE_SCRIPT: &str = include_str!("../assets/context-usage.js");
 const ANSWER_META_SCRIPT: &str = include_str!("../assets/answer-meta.js");
 
@@ -343,7 +342,6 @@ async fn run_target_session_with_tuning(
         MODEL_ROUTING_SCRIPT,
         QUOTA_ROUTING_SCRIPT,
         AUTO_CONTINUE_SCRIPT,
-        CHAT_BRIDGE_SCRIPT,
         CONTEXT_USAGE_SCRIPT,
         ANSWER_META_SCRIPT,
     ] {
@@ -394,10 +392,8 @@ async fn run_target_session_with_tuning(
     send_evaluate_async(&mut socket, &mut next_id, MODEL_ROUTING_SCRIPT).await?;
     send_evaluate_async(&mut socket, &mut next_id, QUOTA_ROUTING_SCRIPT).await?;
     send_evaluate_async(&mut socket, &mut next_id, AUTO_CONTINUE_SCRIPT).await?;
-    send_evaluate_async(&mut socket, &mut next_id, CHAT_BRIDGE_SCRIPT).await?;
 
     let (responses_tx, mut responses_rx) = mpsc::unbounded_channel::<(String, Value)>();
-    let (mut chat_rx, _chat_guard) = service.chat_bridge().attach_cdp();
     let mut heartbeat = tokio::time::interval(tuning.heartbeat);
     let mut liveness = tokio::time::interval(tuning.liveness);
     let mut pending_heartbeat: Option<u64> = None;
@@ -463,13 +459,6 @@ async fn run_target_session_with_tuning(
                     "window.__codexPlusBridgeResolve?.({},{})",
                     serde_json::to_string(&request_id)?,
                     serde_json::to_string(&value)?
-                );
-                send_evaluate_async(&mut socket, &mut next_id, &expression).await?;
-            }
-            Some(cmd) = chat_rx.recv() => {
-                let expression = format!(
-                    "window.__codexPlusChatBridge?.command?.({})",
-                    serde_json::to_string(&cmd)?
                 );
                 send_evaluate_async(&mut socket, &mut next_id, &expression).await?;
             }

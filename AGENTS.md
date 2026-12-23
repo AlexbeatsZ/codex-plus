@@ -6,7 +6,7 @@
 
 # Current State
 
-- 0.3.64 新增桌面端 Chat 模式自动化桥（`src/chat_bridge.rs` + `assets/chat-bridge.js` v4），在 Shale `/shale/v1/models` 末尾以 `Chat/GPT-6.2 Instant`（`cp-chat-gpt-6.2-instant`）暴露；通过临时聊天 + `composerController` 单并发流式发送并还原 DIL v2 Markdown。见 `docs/design/account-pool.md`。下次显式启动加载。
+- 0.3.65 回退 0.3.64 的桌面端 Chat 模式桥（`Chat/GPT-6.2 Instant`），Shale 与 CDP 注入恢复至 0.3.63 状态。下次显式启动加载。
 
 - 0.3.63 Astra 快测覆盖全部已保存账户，不受 `gpt-6.3-astra` 勾选、账户池参与状态或额度保留阈值影响。普通指纹测试仍按所选模型校验分配。下次显式启动加载。
 
