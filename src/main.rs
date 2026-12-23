@@ -4,6 +4,7 @@ mod accounts;
 mod automation;
 mod broker;
 mod cdp;
+mod chat_bridge;
 mod config;
 mod desktop;
 mod http;
