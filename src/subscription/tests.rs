@@ -2171,3 +2171,107 @@ async fn shale_astra_check_covers_all_accounts_and_sanitizes_results() {
     );
     broker.shutdown().await;
 }
+
+#[tokio::test]
+async fn shale_accounts_bridge_manages_pool_and_blocks_restart_actions() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    let service: crate::BridgeService =
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone())
+            .into();
+    let mut broker = crate::broker::start(0, service.clone()).await.unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let client_mac: String = ring::hmac::sign(&key, format!("client:{nonce}").as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let models: Value = client
+        .get(format!(
+            "http://127.0.0.1:{}/shale/v1/models",
+            broker.port()
+        ))
+        .bearer_auth(client_mac)
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models["accountManagement"], true);
+
+    let url = format!("http://127.0.0.1:{}/shale/v1/accounts", broker.port());
+    // Reject unauthorized requests
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&json!({"action":"list"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    // Reject Codex-restarting switch/webLogin actions
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(secret)
+            .json(&json!({"action":"switch","recordId":f.ids[0]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let listed: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"list"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["status"], "ok");
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert!(listed["subscription"]["config"].is_object());
+
+    let renamed: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"rename","recordId":f.ids[0],"alias":"主力号"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["status"], "ok");
+    assert_eq!(renamed["account"]["alias"], "主力号");
+
+    let mut cfg = listed["subscription"]["config"].clone();
+    cfg["enabled"] = json!(false);
+    cfg["forcePriority"] = json!(true);
+    let saved: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"saveSubscription","config":cfg}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "ok", "{saved}");
+    assert_eq!(saved["config"]["forcePriority"], true);
+    broker.shutdown().await;
+}

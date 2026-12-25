@@ -6,6 +6,8 @@
 
 # Current State
 
+- 0.3.67 模型指纹测试允许 1–2 条有效样本输出 `PARTIAL` 排序与原始分；新增鉴权桥接接口 `/shale/v1/accounts`（供 Shale 账户管理页管理账户池、顺位、小组、模型、保留额度、临时加入、重置卡、Astra 快测、别名/删除与导入，显式屏蔽重启 Codex 的切号和网页登录）。见 `docs/design/account-pool.md`。下次显式启动加载。
+
 - 0.3.66 为 Shale 桥接（`/shale/v1/model-test`）新增 Astra 快测能力（`astraCheck` 与覆盖全部已保存账户的 `astraAccounts`），复用 `/accounts/astra-check` 并对返回状态与错误做白名单清洗。下次显式启动加载。
 
 - 0.3.65 回退 0.3.64 的桌面端 Chat 模式桥（`Chat/GPT-6.2 Instant`），Shale 与 CDP 注入恢复至 0.3.63 状态。下次显式启动加载。

@@ -57,6 +57,26 @@ async fn original_detector_rejects_incomplete_samples() -> anyhow::Result<()> {
         .await?;
     assert_eq!(rejected[0]["status"], "NOT_MODEL");
     assert!(rejected[0]["model"].is_null());
+
+    // A single valid model-like sample (1/3) or two samples (2/3) must still produce a PARTIAL ranking.
+    let model_like = (0..320)
+        .map(|i| (((i * 97 + 13) % 355) + 1).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let one = e
+        .run(json!({"questions":[questions[0]],"answers":[[model_like, "", ""]]}))
+        .await?;
+    assert_eq!(one[0]["status"], "PARTIAL", "{one}");
+    assert!(one[0]["model"].is_string());
+    assert_eq!(one[0]["partial"], true);
+    assert_eq!(one[0]["rounds"][0]["status"], "PARTIAL");
+    assert_eq!(one[0]["rounds"][0]["usedProbes"], 1);
+    assert_eq!(
+        one[0]["rounds"][0]["candidates"].as_array().unwrap().len(),
+        5
+    );
+    assert!(one[0]["rounds"][0]["candidates"][0]["probability"].is_null());
+    assert!(one[0]["rounds"][0]["candidates"][0]["score"].is_number());
     Ok(())
 }
 

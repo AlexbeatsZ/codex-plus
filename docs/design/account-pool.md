@@ -1,5 +1,10 @@
 # 固定订阅 API 与账户池
 
+## Shale 账户管理桥接与部分样本模型测试（0.3.67）
+
+- `/shale/v1/accounts` 复⽤ `shale-endpoint.json` Bearer 令牌（请求体上限 512 KiB），在 `/shale/v1/models` 通过 `"accountManagement": true` 宣告能力。通过严格白名单动作枚举透传账户列表、额度、Astra 快测、别名、删除、`auth.json` 导入、重置卡查询/幂等核销/自动规则、账户池配置保存与模型发现，显式拒绝会重启 Codex 的 `switch` 与 `webLogin`。
+- Dubias 模型指纹测试（`src/model_test/score.mjs`）开启 `allowPartial: true`：1–2 条有效样本即可返回 `status: "PARTIAL"`、候选模型排序及未校准原始分 `score`（`probability: null`），0 条有效样本仍为 `INSUFFICIENT`。
+
 ## Astra 快测与快速移动（0.3.60）
 
 账户管理的闪电按钮只测该行，标题栏的「Astra 快测」覆盖全部已保存账户，同时最多两个账户。快测不受账户是否参与调度或是否勾选 `gpt-6.3-astra` 影响。关闭窗口后不再启动队列里的新账户。普通刷新和打开弹窗都不会启动快测。

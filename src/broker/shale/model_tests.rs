@@ -126,8 +126,8 @@ fn summary(job: &Value, sources: &[Source]) -> Value {
         }
         let rounds: Vec<_> = fp["rounds"].as_array().into_iter().flatten().map(|round| {
             let candidates: Vec<_> = round["candidates"].as_array().into_iter().flatten().take(5)
-                .map(|v| json!({"model":v["model"],"probability":v["probability"]})).collect();
-            json!({"candidates":candidates,"stable":round["stable"]==true})
+                .map(|v| json!({"model":v["model"],"probability":v["probability"],"score":v["score"]})).collect();
+            json!({"candidates":candidates,"stable":round["stable"]==true,"partial":round["partial"]==true,"usedProbes":round["usedProbes"]})
         }).collect();
         let reason = match r["message"].as_str().unwrap_or_default() {
             m if m.contains("官方模型目录") => "缺少官方模型目录",
@@ -139,7 +139,7 @@ fn summary(job: &Value, sources: &[Source]) -> Value {
         };
         json!({"label":label,"requested":model,"reported":reported,"state":r["status"],"reason":reason,
             "valid":r["successfulProbes"],"decision":fp["status"],"candidate":fp["model"],
-            "stable":fp["stable"]==true,"hits":fp["hits"],"rounds":rounds})
+            "stable":fp["stable"]==true,"hits":fp["hits"],"scoredRounds":fp["scoredRounds"],"rounds":rounds})
     }).collect();
     json!({"jobId":job["jobId"],"state":job["state"],"done":job["done"],"total":job["total"],
         "rounds":result["rounds"],"effort":result["effort"],"rows":rows,

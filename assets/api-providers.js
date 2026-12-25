@@ -344,20 +344,33 @@
     const rounds = fp.rounds || [];
     const reported = [...new Set(probes.map(p => p.reportedModel).filter(Boolean))].join("、");
     const state = {ok: "完成", partial: "部分完成", failed: "失败", skipped: "已跳过"}[result.status] || "未完成";
-    const reasons = {NOT_MODEL: "数字序列异常", INSUFFICIENT: "有效样本不足", NO_MAJORITY: "没有候选获得过半轮次支持"};
+    const reasons = {NOT_MODEL: "数字序列异常", INSUFFICIENT: "有效样本不足", NO_MAJORITY: "没有候选获得过半轮次支持", PARTIAL: "部分样本排名"};
+    const formatCandidate = (c) => c.probability != null && Number.isFinite(Number(c.probability))
+      ? `${c.model} ${fingerprintProbability(c.probability)}`
+      : Number.isFinite(Number(c.score))
+        ? `${c.model} (分 ${Number(c.score).toFixed(3)})`
+        : c.model;
     let verdict = reasons[fp.status] || "未完成评分";
     if (!rounds.length && !("effort" in result)) {
       verdict = "旧版记录" + (fp.model ? ` · 当时首选 ${fp.model}` : "");
     } else if (fp.model && rounds.length) {
+      const first = rounds[0];
+      const topProb = first.candidates?.[0]?.probability;
       const confidence = rounds.length === 1
-        ? `库内概率 ${fingerprintProbability(rounds[0].candidates[0]?.probability)}`
-        : `${fp.hits}/${rounds.length} 轮首选`;
-      verdict = `指纹首选 ${fp.model} · ${confidence} · ${fp.expectedModelMatch ? "与请求一致" : "与请求不一致"} · ${fp.stable ? "排名稳定" : "排名对样本敏感"}`;
+        ? (topProb != null && Number.isFinite(Number(topProb))
+            ? `库内概率 ${fingerprintProbability(topProb)}`
+            : `部分样本（${Number(first.usedProbes ?? result.successfulProbes ?? 0)}/3 条有效，未校准概率）`)
+        : `${fp.hits}/${fp.scoredRounds || rounds.length} 轮首选${fp.partial ? "（含部分样本）" : ""}`;
+      const stability = fp.partial ? "样本不足 3 条" : (fp.stable ? "排名稳定" : "排名对样本敏感");
+      verdict = `指纹首选 ${fp.model} · ${confidence} · ${fp.expectedModelMatch ? "与请求一致" : "与请求不一致"} · ${stability}`;
     }
     const detail = rounds.map((round, i) => {
-      const ranking = round.candidates.map(c => `${c.model} ${fingerprintProbability(c.probability)}`).join(" · ");
-      return `<div class="cp-model-test-result-meta">第 ${i+1} 轮 · ${esc(ranking || reasons[round.status] || "无排名")}</div>
-        ${round.dropOne ? `<div>依次去掉一条后的首选 · ${esc(round.dropOne.map(m => m || "无排名").join(" / "))}</div>` : ""}`;
+      const ranking = (round.candidates || []).map(formatCandidate).join(" · ");
+      const partialNote = round.partial ? `（${Number(round.usedProbes ?? 0)}/3 有效）` : "";
+      const drop = Array.isArray(round.dropOne) && round.dropOne.some(Boolean)
+        ? `<div>依次去掉一条后的首选 · ${esc(round.dropOne.filter((_, idx) => round.probes?.[idx]?.valid !== false).map(m => m || "无排名").join(" / "))}</div>`
+        : "";
+      return `<div class="cp-model-test-result-meta">第 ${i+1} 轮${partialNote} · ${esc(ranking || reasons[round.status] || "无排名")}</div>${drop}`;
     }).join("");
     const stats = probes.map((p, i) => `<div class="cp-model-test-probe"><span>探针 ${i+1}</span>
       <span>${esc(p.message || `${Number(p.validNumbers || 0)} 个有效数字 · ${Number(p.uniqueNumbers || 0)} 个不同数字`)} · ${Number(p.latencyMs || 0)} ms</span></div>`).join("");
