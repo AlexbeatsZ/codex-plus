@@ -2056,3 +2056,222 @@ async fn model_assignment_never_fails_over_to_an_unassigned_seat() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].headers["chatgpt-account-id"], "a");
 }
+
+#[tokio::test]
+async fn shale_astra_check_covers_all_accounts_and_sanitizes_results() {
+    let mut f = fixture().await;
+    // Remove seat 1 from model assignment and accountOrder to verify Astra check still covers it.
+    f.config.account_order = vec![f.ids[0].clone()];
+    f.config
+        .model_accounts
+        .insert("gpt-test".into(), vec![f.ids[0].clone()]);
+    f.config.save(&f.router.paths).unwrap();
+    let paths = &f.router.paths;
+    let service: crate::BridgeService =
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone())
+            .into();
+    let mut broker = crate::broker::start(0, service.clone()).await.unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let client_mac: String = ring::hmac::sign(&key, format!("client:{nonce}").as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let models: Value = client
+        .get(format!(
+            "http://127.0.0.1:{}/shale/v1/models",
+            broker.port()
+        ))
+        .bearer_auth(client_mac)
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models["astraCheck"], true);
+
+    let url = format!("http://127.0.0.1:{}/shale/v1/model-test", broker.port());
+    let post = |v: Value| client.post(&url).bearer_auth(secret).json(&v);
+    let view: Value = post(json!({"action":"overview"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let astra_accounts = view["astraAccounts"].as_array().unwrap();
+    assert_eq!(astra_accounts.len(), 2);
+    assert!(!view.to_string().contains(&f.ids[0]));
+    assert!(!view.to_string().contains(&f.ids[1]));
+
+    // Reject unknown/raw account id with 409.
+    assert_eq!(
+        post(json!({"action":"astraCheck","account":f.ids[1]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+
+    // Mount text (top_p=1.0) and audio (stream rejection) on seat 1 ("b").
+    let text_sse = format!(
+        "event: response.created\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({"type":"response.created","response":{"id":"r1","top_p":1.0}}),
+        json!({"type":"response.completed","response":{"id":"r1","top_p":1.0,"status":"completed"}})
+    );
+    let audio_sse = format!(
+        "event: response.failed\ndata: {}\n\n",
+        json!({"type":"response.failed","response":{"error":{"code":"unsupported_audio_input","message":"Audio input is not supported by this model"}}})
+    );
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(header("chatgpt-account-id", "b"))
+        .and(wiremock::matchers::body_string_contains("input_audio"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(audio_sse),
+        )
+        .mount(&f.server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .and(header("chatgpt-account-id", "b"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(text_sse),
+        )
+        .mount(&f.server)
+        .await;
+
+    let seat1_handle = astra_accounts[1]["id"].as_str().unwrap();
+    let reply: Value = post(json!({"action":"astraCheck","account":seat1_handle,"batch":true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reply["status"], "ok");
+    assert_eq!(reply["model"], "gpt-6.3-astra");
+    assert_eq!(reply["topP"], json!({"status":"ok","value":1.0}));
+    assert_eq!(
+        reply["audio"],
+        json!({"status":"rejected","http":200,"stream":true})
+    );
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn shale_accounts_bridge_manages_pool_and_blocks_restart_actions() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    let service: crate::BridgeService =
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone())
+            .into();
+    let mut broker = crate::broker::start(0, service.clone()).await.unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let secret = manifest["secret"].as_str().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
+    let client_mac: String = ring::hmac::sign(&key, format!("client:{nonce}").as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let models: Value = client
+        .get(format!(
+            "http://127.0.0.1:{}/shale/v1/models",
+            broker.port()
+        ))
+        .bearer_auth(client_mac)
+        .header("x-shale-nonce", &nonce)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(models["accountManagement"], true);
+
+    let url = format!("http://127.0.0.1:{}/shale/v1/accounts", broker.port());
+    // Reject unauthorized requests
+    assert_eq!(
+        client
+            .post(&url)
+            .json(&json!({"action":"list"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    // Reject Codex-restarting switch/webLogin actions
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(secret)
+            .json(&json!({"action":"switch","recordId":f.ids[0]}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let listed: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"list"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["status"], "ok");
+    assert_eq!(listed["accounts"].as_array().unwrap().len(), 2);
+    assert!(listed["subscription"]["config"].is_object());
+
+    let renamed: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"rename","recordId":f.ids[0],"alias":"主力号"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed["status"], "ok");
+    assert_eq!(renamed["account"]["alias"], "主力号");
+
+    let mut cfg = listed["subscription"]["config"].clone();
+    cfg["enabled"] = json!(false);
+    cfg["forcePriority"] = json!(true);
+    let saved: Value = client
+        .post(&url)
+        .bearer_auth(secret)
+        .json(&json!({"action":"saveSubscription","config":cfg}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "ok", "{saved}");
+    assert_eq!(saved["config"]["forcePriority"], true);
+    broker.shutdown().await;
+}

@@ -25,7 +25,7 @@ function scoreRound(questions, answers) {
   const samples = questions.map(({ expected_count }, i) => ({
     text: answers[i] || "", expected_count,
   }));
-  const out = rank(samples);
+  const out = rank(samples, true);
   const probes = out.diagnostics.map((d, i) => ({
     validNumbers: d.parsed_numbers, minimum: d.minimum_numbers, valid: d.accepted,
     uniqueNumbers: new Set(parseNumbers(samples[i].text)).size,
@@ -33,24 +33,40 @@ function scoreRound(questions, answers) {
   const candidates = out.results.slice(0, 5).map(({model, probability, score}) => ({model, probability, score}));
   if (!candidates.length) return {
     status: out.decision === "not_model" ? "NOT_MODEL" : "INSUFFICIENT",
-    reason: out.evidence.reason, probes, candidates,
+    reason: out.evidence.reason, probes, candidates, usedProbes: out.used_outputs, partial: false,
   };
   const model = candidates[0].model;
-  const dropOne = samples.map((_, i) => rank(samples.filter((_, j) => j !== i), true).results[0]?.model ?? null);
-  return {status:"RANKED", model, candidates, probes, dropOne, stable:dropOne.every(m => m === model)};
+  const partial = out.decision === "partial";
+  const dropOne = out.used_outputs >= 2
+    ? samples.map((_, i) => probes[i].valid ? (rank(samples.filter((_, j) => j !== i), true).results[0]?.model ?? null) : null)
+    : [];
+  const stable = !partial && dropOne.length === samples.length && dropOne.every(m => m === model);
+  return {
+    status: partial ? "PARTIAL" : "RANKED",
+    partial, usedProbes: out.used_outputs,
+    ...(partial ? { reason: out.evidence.reason } : {}),
+    model, candidates, probes, dropOne, stable,
+  };
 }
 
 function scoreTarget(questions, answers) {
   const rounds = questions.map((q, i) => scoreRound(q, answers.slice(i * 3, i * 3 + 3)));
   const votes = new Map();
-  for (const r of rounds) if (r.model) votes.set(r.model, (votes.get(r.model) || 0) + 1);
+  let scoredRounds = 0;
+  for (const r of rounds) {
+    if (r.model) {
+      scoredRounds++;
+      votes.set(r.model, (votes.get(r.model) || 0) + 1);
+    }
+  }
   const [model, hits] = [...votes].sort((a, b) => b[1] - a[1])[0] || [null, 0];
-  const ranked = hits > rounds.length / 2;
+  const ranked = scoredRounds > 0 && hits > scoredRounds / 2;
+  const hasPartial = rounds.some(r => r.partial) || scoredRounds < rounds.length;
   return {
     method: detector.schema, revision, bankSize: bank.models.length,
-    status: ranked ? "RANKED" : rounds.length === 1 ? rounds[0].status : "NO_MAJORITY",
-    model: ranked ? model : null, hits, rounds,
-    stable: ranked && rounds.every(r => r.model === model && r.stable),
+    status: ranked ? (hasPartial ? "PARTIAL" : "RANKED") : rounds.length === 1 ? rounds[0].status : "NO_MAJORITY",
+    model: ranked ? model : null, hits, scoredRounds, partial: ranked && hasPartial, rounds,
+    stable: ranked && !hasPartial && rounds.every(r => r.model === model && r.stable),
   };
 }
 

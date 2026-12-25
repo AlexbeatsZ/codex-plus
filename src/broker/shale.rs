@@ -1,4 +1,5 @@
 //! A stateless study client. Never infer a Codex thread or forward client-supplied headers.
+mod accounts;
 mod model_tests;
 use super::{
     ApiIntegrations, Body, BrokerState, HeaderMap, ModelRoute, Response, Router, State, StatusCode,
@@ -39,7 +40,8 @@ pub(super) fn routes(
             backoff: Default::default(),
             secret: secret.clone(),
         })
-        .merge(model_tests::routes(service, secret)))
+        .merge(model_tests::routes(service.clone(), secret.clone()))
+        .merge(accounts::routes(service, secret)))
 }
 
 #[derive(Serialize)]
@@ -140,7 +142,7 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true,"astraCheck":true,"accountManagement":true}),
     )
 }
 
