@@ -1749,6 +1749,9 @@ async fn shale_stateless_turn_uses_shared_pool_without_native_rollout() {
     assert_eq!(list["imageInput"], true);
     assert_eq!(list["functionTools"], true);
     assert_eq!(list["assistantCommentary"], true);
+    assert_eq!(list["developerInput"], true);
+    assert_eq!(list["orderedInput"], true);
+    assert_eq!(list["turnState"], true);
     let stamp = list["quotas"][0]["updatedAt"].as_u64().unwrap();
     assert!((now * 1000..=unix_now() * 1000).contains(&stamp));
     assert_eq!(
@@ -2030,6 +2033,140 @@ async fn shale_function_tools_relay_calls_and_validate_stateless_replay() {
     );
     assert_eq!(body["input"][2]["content"], "先读取文件。");
     assert_eq!(body["input"][4]["output"], "example");
+    broker.shutdown().await;
+}
+
+#[tokio::test]
+async fn shale_ordered_items_support_developer_interleaved_tools_and_turn_state() {
+    let f = fixture().await;
+    let paths = &f.router.paths;
+    crate::native_gateway::archive_official(
+        paths,
+        &json!({"models":[{
+            "slug":"gpt-test","context_window":8192,"tool_mode":"direct"
+        }]}),
+    )
+    .unwrap();
+    let call1 =
+        json!({"type":"function_call","call_id":"call-1","name":"read_file","arguments":"{}"});
+    let out1 = json!({"type":"function_call_output","call_id":"call-1","output":"{\"ok\":true}"});
+    let call2 =
+        json!({"type":"function_call","call_id":"call-2","name":"read_file","arguments":"{}"});
+    let out2 = json!({"type":"function_call_output","call_id":"call-2","output":"{\"ok\":2}"});
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUFoFAAEiAN3UvgCaAAAAAElFTkSuQmCC";
+    Mock::given(method("POST"))
+        .and(path("/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .insert_header("x-codex-turn-state", "sticky-token-abc")
+                .set_body_string(success()),
+        )
+        .mount(&f.server)
+        .await;
+    let mut broker = crate::broker::start(
+        0,
+        crate::integrations::ApiIntegrations::with_subscription(paths.clone(), f.router.clone()),
+    )
+    .await
+    .unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(paths.state_dir.join("shale-endpoint.json")).unwrap())
+            .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://127.0.0.1:{}/shale/v1/responses", broker.port());
+    let post = |t: &Value| {
+        client
+            .post(&url)
+            .bearer_auth(manifest["secret"].as_str().unwrap())
+            .json(t)
+    };
+    let turn_id = uuid::Uuid::new_v4().to_string();
+    let tools = json!([{"type":"function","name":"read_file","description":"read","parameters":{"type":"object","properties":{}},"strict":false}]);
+    let base = json!({
+        "page": "c".repeat(64),
+        "model": route_id("gpt-test"),
+        "instructions": "",
+        "turnId": turn_id,
+        "tools": tools,
+        "items": [
+            {"type":"message","role":"developer","content":"static system prompt"},
+            {"type":"message","role":"user","content":"turn 1"},
+            {"type":"reasoning","encrypted_content":"enc-1","summary":[]},
+            {"type":"message","role":"assistant","phase":"commentary","content":"reading"},
+            call1,
+            out1,
+            {"type":"message","role":"user","content":"image result","images":[png]},
+            {"type":"message","role":"assistant","content":"turn 1 answer"},
+            {"type":"message","role":"developer","content":"delta memory"},
+            {"type":"message","role":"user","content":"turn 2"}
+        ]
+    });
+    // Validation checks
+    for bad in [
+        {
+            let mut v = base.clone();
+            v["input"] = json!([{"role":"user","content":"dup"}]);
+            v
+        },
+        {
+            let mut v = base.clone();
+            v["items"][0]["images"] = json!([png]);
+            v
+        },
+        {
+            let mut v = base.clone();
+            v["items"] = json!([{"type":"message","role":"developer","content":"only dev"}]);
+            v
+        },
+        {
+            let mut v = base.clone();
+            v["items"] = json!([{"type":"message","role":"developer","content":"dev"}, call1, {"type":"message","role":"user","content":"dangling"}]);
+            v
+        },
+        {
+            let mut v = base.clone();
+            v["turnId"] = json!("not-a-uuid");
+            v
+        },
+    ] {
+        assert_eq!(post(&bad).send().await.unwrap().status(), 400);
+    }
+
+    // Step 1 of turn 2: establishes sticky x-codex-turn-state.
+    let res1 = post(&base).send().await.unwrap();
+    assert_eq!(res1.status(), 200);
+    assert!(res1.text().await.unwrap().contains("OK"));
+
+    // Step 2 of same turn 2 (after tool call): replays x-codex-turn-state, preserves interleaved order.
+    let mut step2 = base.clone();
+    step2["items"].as_array_mut().unwrap().push(call2);
+    step2["items"].as_array_mut().unwrap().push(out2);
+    let res2 = post(&step2).send().await.unwrap();
+    assert_eq!(res2.status(), 200);
+    assert!(res2.text().await.unwrap().contains("OK"));
+
+    let requests = upstream_requests(&f).await;
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].headers.get("x-shale-turn-id").is_none());
+    assert!(requests[0].headers.get("x-codex-turn-state").is_none());
+    assert!(requests[1].headers.get("x-shale-turn-id").is_none());
+    assert_eq!(
+        requests[1]
+            .headers
+            .get("x-codex-turn-state")
+            .and_then(|v| v.to_str().ok()),
+        Some("sticky-token-abc")
+    );
+    let body2: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert_eq!(body2["instructions"], "");
+    assert_eq!(body2["input"][0]["role"], "developer");
+    assert_eq!(body2["input"][0]["content"], "static system prompt");
+    assert_eq!(body2["input"][6]["role"], "user");
+    assert_eq!(body2["input"][6]["content"][1]["type"], "input_image");
+    assert_eq!(body2["input"][7]["role"], "assistant");
+    assert_eq!(body2["input"][8]["role"], "developer");
+    assert_eq!(body2["input"][11]["type"], "function_call_output");
     broker.shutdown().await;
 }
 

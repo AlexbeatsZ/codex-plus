@@ -167,6 +167,17 @@ impl Request {
                 uuid::Uuid::parse_str(v).is_ok()
                     && thread.is_some_and(|t| uuid::Uuid::parse_str(t).is_ok())
             })
+            .or_else(|| {
+                headers
+                    .get("x-shale-turn-id")
+                    .and_then(|v| v.to_str().ok())
+                    .filter(|v| {
+                        uuid::Uuid::parse_str(v).is_ok()
+                            && key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("session-id:shale-"))
+                    })
+            })
             .map(str::to_owned);
         let parent = thread.and_then(|child| {
             if !crate::native_gateway::is_spawned_child(&identity)
