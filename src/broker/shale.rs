@@ -142,7 +142,7 @@ async fn models(State(s): State<Study>, headers: HeaderMap) -> Response<Body> {
     };
     http::json(
         StatusCode::OK,
-        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"modelTest":true,"astraCheck":true,"accountManagement":true}),
+        &json!({"models":models,"quotas":quotas,"proof":proof,"imageInput":true,"functionTools":true,"assistantCommentary":true,"developerInput":true,"orderedInput":true,"turnState":true,"modelTest":true,"astraCheck":true,"accountManagement":true}),
     )
 }
 
@@ -232,12 +232,34 @@ enum Summary {
     SummaryText { text: String },
 }
 
-// Only Shale owns tool execution. Rebuild stateless Responses items rather
-// than accepting arbitrary input, tool servers or references to stored state.
-fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode> {
-    if tools.is_empty() && items.is_empty() {
-        return Ok(String::new());
-    }
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum StudyItem {
+    Message {
+        role: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase: Option<String>,
+        content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
+    },
+    FunctionCall {
+        call_id: String,
+        name: String,
+        arguments: String,
+    },
+    FunctionCallOutput {
+        call_id: String,
+        output: String,
+    },
+    Reasoning {
+        encrypted_content: String,
+        #[serde(default)]
+        summary: Vec<Summary>,
+    },
+}
+
+fn validate_tools(tools: &[Tool]) -> Result<HashSet<&str>, StatusCode> {
     let invalid = StatusCode::BAD_REQUEST;
     let mut names = HashSet::new();
     for Tool::Function {
@@ -250,11 +272,22 @@ fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
             || parameters["type"] != "object"
-            || !names.insert(name)
+            || !names.insert(name.as_str())
         {
             return Err(invalid);
         }
     }
+    Ok(names)
+}
+
+// Only Shale owns tool execution. Rebuild stateless Responses items rather
+// than accepting arbitrary input, tool servers or references to stored state.
+fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode> {
+    if tools.is_empty() && items.is_empty() {
+        return Ok(String::new());
+    }
+    let invalid = StatusCode::BAD_REQUEST;
+    let names = validate_tools(tools)?;
     let mut seen = HashSet::new();
     let mut pending = HashSet::new();
     for (index, item) in items.iter().enumerate() {
@@ -274,7 +307,7 @@ fn tool_payload(tools: &[Tool], items: &[ToolItem]) -> Result<String, StatusCode
                     Some(ToolItem::FunctionCallOutput { call_id: id, output })
                     if id == call_id && serde_json::from_str::<Value>(output).ok().is_some_and(|v|
                         v.as_object().is_some_and(|o| o.len() == 1 && v["error"].is_string())));
-                if (!names.contains(name) && !rejected)
+                if (!names.contains(name.as_str()) && !rejected)
                     || call_id.trim().is_empty()
                     || !seen.insert(call_id)
                 {
@@ -310,56 +343,157 @@ struct Turn {
     tools: Vec<Tool>,
     #[serde(default, rename = "toolItems")]
     tool_items: Vec<ToolItem>,
+    #[serde(default)]
+    items: Vec<StudyItem>,
     page: String,
     model: String,
+    #[serde(default)]
     instructions: String,
+    #[serde(default)]
     input: Vec<Message>,
     #[serde(default)]
     effort: String,
     #[serde(default)]
     verbosity: String,
+    #[serde(default, rename = "turnId")]
+    turn_id: String,
 }
-fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), StatusCode> {
-    let model = catalog(apis)
-        .into_iter()
-        .find(|m| m.id == t.model)
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if t.page.len() != 64
-        || !t.page.bytes().all(|b| b.is_ascii_hexdigit())
-        || t.instructions.trim().is_empty()
-        || t.instructions.len() > 128 * 1024
-        || t.input.last().is_none_or(|m| m.role != "user")
-        || t.input
-            .iter()
-            .any(|m| !matches!(m.role.as_str(), "user" | "assistant") || m.content.is_empty())
-        || (!t.effort.is_empty() && !model.efforts.contains(&t.effort))
-        || (!t.verbosity.is_empty()
-            && (!model.verbosity || !matches!(t.verbosity.as_str(), "low" | "medium" | "high")))
-    {
-        return Err(StatusCode::BAD_REQUEST);
+
+fn prepare_ordered_items(
+    tools: &[Tool],
+    items: Vec<StudyItem>,
+    instructions: &str,
+    limit: usize,
+    context_window: usize,
+) -> Result<Vec<Value>, StatusCode> {
+    let invalid = StatusCode::BAD_REQUEST;
+    let names = validate_tools(tools)?;
+    let mut seen = HashSet::new();
+    let mut pending = HashSet::new();
+    let mut has_developer = false;
+    let mut developer_bytes = instructions.len();
+    let mut size = items.len() * 12;
+    let mut image_bytes = 0usize;
+    let mut text_chunks: Vec<String> = Vec::with_capacity(items.len() + 2);
+    if !instructions.is_empty() {
+        text_chunks.push(instructions.to_owned());
     }
-    let limit = model.context_window as usize * 9 / 10;
-    let mut size = t.input.len() * 12;
-    let mut bytes = 0;
-    for m in &t.input {
-        if m.role != "user" && !m.images.is_empty() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-        for url in &m.images {
-            bytes += validate_image(url)?;
-            size += 1024;
-            if bytes > 20 * 1024 * 1024 || size >= limit {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    if !tools.is_empty() {
+        text_chunks.push(serde_json::to_string(tools).map_err(|_| invalid)?);
+    }
+
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            StudyItem::Message {
+                role,
+                phase,
+                content,
+                images,
+            } => match role.as_str() {
+                "developer" => {
+                    if !pending.is_empty()
+                        || phase.is_some()
+                        || !images.is_empty()
+                        || content.trim().is_empty()
+                    {
+                        return Err(invalid);
+                    }
+                    has_developer = true;
+                    developer_bytes = developer_bytes.saturating_add(content.len());
+                    if developer_bytes > 256 * 1024 {
+                        return Err(invalid);
+                    }
+                    text_chunks.push(content.clone());
+                }
+                "user" => {
+                    if !pending.is_empty() || phase.is_some() || content.is_empty() {
+                        return Err(invalid);
+                    }
+                    for url in images {
+                        image_bytes += validate_image(url)?;
+                        size += 1024;
+                        if image_bytes > 20 * 1024 * 1024 || size >= limit {
+                            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                        }
+                    }
+                    text_chunks.push(content.clone());
+                }
+                "assistant" => {
+                    if !images.is_empty() {
+                        return Err(invalid);
+                    }
+                    match phase.as_deref() {
+                        None => {
+                            if !pending.is_empty() || content.is_empty() {
+                                return Err(invalid);
+                            }
+                        }
+                        Some("commentary") => {
+                            if content.trim().is_empty() {
+                                return Err(invalid);
+                            }
+                        }
+                        Some(_) => return Err(invalid),
+                    }
+                    text_chunks.push(content.clone());
+                }
+                _ => return Err(invalid),
+            },
+            StudyItem::FunctionCall {
+                call_id,
+                name,
+                arguments,
+            } => {
+                let rejected = matches!(
+                    items.get(index + 1),
+                    Some(StudyItem::FunctionCallOutput { call_id: id, output })
+                    if id == call_id
+                        && serde_json::from_str::<Value>(output)
+                            .ok()
+                            .is_some_and(|v| v.as_object().is_some_and(|o| o.len() == 1 && v["error"].is_string()))
+                );
+                if (!names.contains(name.as_str()) && !rejected)
+                    || call_id.trim().is_empty()
+                    || !seen.insert(call_id.clone())
+                {
+                    return Err(invalid);
+                }
+                pending.insert(call_id.clone());
+                text_chunks.push(name.clone());
+                text_chunks.push(arguments.clone());
+            }
+            StudyItem::FunctionCallOutput { call_id, output } => {
+                if !pending.remove(call_id) {
+                    return Err(invalid);
+                }
+                text_chunks.push(output.clone());
+            }
+            StudyItem::Reasoning {
+                encrypted_content,
+                summary,
+            } => {
+                if encrypted_content.trim().is_empty() {
+                    return Err(invalid);
+                }
+                text_chunks.push(encrypted_content.clone());
+                if !summary.is_empty() {
+                    text_chunks.push(serde_json::to_string(summary).map_err(|_| invalid)?);
+                }
             }
         }
     }
-    let payload = tool_payload(&t.tools, &t.tool_items)?;
-    let texts = std::iter::once(&t.instructions)
-        .chain(std::iter::once(&payload))
-        .chain(t.input.iter().map(|m| &m.content));
-    if size + texts.clone().map(String::len).sum::<usize>() >= limit {
-        for text in texts {
-            if size >= limit || text.len() > model.context_window as usize * 32 {
+
+    let valid_end = matches!(
+        items.last(),
+        Some(StudyItem::Message { role, phase: None, .. }) if role == "user"
+    ) || matches!(items.last(), Some(StudyItem::FunctionCallOutput { .. }));
+    if !pending.is_empty() || !valid_end || (instructions.trim().is_empty() && !has_developer) {
+        return Err(invalid);
+    }
+
+    if size + text_chunks.iter().map(String::len).sum::<usize>() >= limit {
+        for text in &text_chunks {
+            if size >= limit || text.len() > context_window * 32 {
                 return Err(StatusCode::PAYLOAD_TOO_LARGE);
             }
             size += tiktoken_rs::o200k_base_singleton()
@@ -370,9 +504,108 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
             return Err(StatusCode::PAYLOAD_TOO_LARGE);
         }
     }
+
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            StudyItem::Message {
+                role,
+                phase: Some(phase),
+                content,
+                ..
+            } => {
+                out.push(json!({"type":"message","role":role,"phase":phase,"content":content}));
+            }
+            StudyItem::Message {
+                role,
+                phase: None,
+                content,
+                images,
+            } => {
+                out.push(study_message(Message {
+                    role,
+                    content,
+                    images,
+                }));
+            }
+            other => out.push(json!(other)),
+        }
+    }
+    Ok(out)
+}
+
+fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), StatusCode> {
+    let model = catalog(apis)
+        .into_iter()
+        .find(|m| m.id == t.model)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    if t.page.len() != 64
+        || !t.page.bytes().all(|b| b.is_ascii_hexdigit())
+        || t.instructions.len() > 128 * 1024
+        || (!t.effort.is_empty() && !model.efforts.contains(&t.effort))
+        || (!t.verbosity.is_empty()
+            && (!model.verbosity || !matches!(t.verbosity.as_str(), "low" | "medium" | "high")))
+        || (!t.turn_id.is_empty() && Uuid::parse_str(&t.turn_id).is_err())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let limit = model.context_window as usize * 9 / 10;
+    let input = if !t.items.is_empty() {
+        if !t.input.is_empty() || !t.tool_items.is_empty() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        prepare_ordered_items(
+            &t.tools,
+            t.items,
+            &t.instructions,
+            limit,
+            model.context_window as usize,
+        )?
+    } else {
+        if t.instructions.trim().is_empty()
+            || t.input.last().is_none_or(|m| m.role != "user")
+            || t.input
+                .iter()
+                .any(|m| !matches!(m.role.as_str(), "user" | "assistant") || m.content.is_empty())
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        let mut size = t.input.len() * 12;
+        let mut bytes = 0;
+        for m in &t.input {
+            if m.role != "user" && !m.images.is_empty() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+            for url in &m.images {
+                bytes += validate_image(url)?;
+                size += 1024;
+                if bytes > 20 * 1024 * 1024 || size >= limit {
+                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+            }
+        }
+        let payload = tool_payload(&t.tools, &t.tool_items)?;
+        let texts = std::iter::once(&t.instructions)
+            .chain(std::iter::once(&payload))
+            .chain(t.input.iter().map(|m| &m.content));
+        if size + texts.clone().map(String::len).sum::<usize>() >= limit {
+            for text in texts {
+                if size >= limit || text.len() > model.context_window as usize * 32 {
+                    return Err(StatusCode::PAYLOAD_TOO_LARGE);
+                }
+                size += tiktoken_rs::o200k_base_singleton()
+                    .encode_ordinary(text)
+                    .len();
+            }
+            if size >= limit {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+        }
+        let mut input = t.input.into_iter().map(study_message).collect::<Vec<_>>();
+        input.extend(t.tool_items.into_iter().map(|item| json!(item)));
+        input
+    };
     let mut headers = HeaderMap::new();
-    let mut input = t.input.into_iter().map(study_message).collect::<Vec<_>>();
-    input.extend(t.tool_items.into_iter().map(|item| json!(item)));
     let mut body = json!({"model":model.id,"stream":true,"store":false,"instructions":t.instructions,"input":input});
     if !t.tools.is_empty() {
         body["tools"] = json!(t.tools);
@@ -386,6 +619,12 @@ fn prepare(apis: &ApiIntegrations, t: Turn) -> Result<(HeaderMap, Value), Status
             "session-id",
             key.parse().map_err(|_| StatusCode::BAD_REQUEST)?,
         );
+        if !t.turn_id.is_empty() {
+            headers.insert(
+                "x-shale-turn-id",
+                t.turn_id.parse().map_err(|_| StatusCode::BAD_REQUEST)?,
+            );
+        }
         body["prompt_cache_key"] = json!(key);
     }
     if !t.effort.is_empty() {
