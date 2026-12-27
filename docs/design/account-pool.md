@@ -1,5 +1,12 @@
 # 固定订阅 API 与账户池
 
+## Shale 前缀缓存与有序输入（0.3.68）
+
+- `/shale/v1/models` 新增 `developerInput: true`、`orderedInput: true` 与 `turnState: true` 能力声明。
+- `/shale/v1/responses` 保留旧版 `input` + `toolItems` 协议的同时，新增有序 `items` 数组，允许按实际发生顺序组合 `developer` / `user` / `assistant` 消息（含工具后附带图片）、`assistant` `commentary`、`reasoning`、`function_call` 与 `function_call_output`。
+- 校验规则：禁止混用 `items` 与旧字段；`developer` 仅允许纯文本且不可作为末项；每个 `function_call` 在整个请求内 `call_id` 唯一且必须配对 `function_call_output`，未闭环调用前禁止插入对话消息；末项须为 `user` 消息或 `function_call_output`；存在 `developer` 消息时允许 `instructions` 为空或极短占位。
+- 支持可选 UUID `turnId`，仅在 broker 内部通过 `x-shale-turn-id` 关联上游 `x-codex-turn-state` 粘性路由令牌，严禁向外部上游发送自定义头。
+
 ## Shale 账户管理桥接与部分样本模型测试（0.3.67）
 
 - `/shale/v1/accounts` 复⽤ `shale-endpoint.json` Bearer 令牌（请求体上限 512 KiB），在 `/shale/v1/models` 通过 `"accountManagement": true` 宣告能力。通过严格白名单动作枚举透传账户列表、额度、Astra 快测、别名、删除、`auth.json` 导入、重置卡查询/幂等核销/自动规则、账户池配置保存与模型发现，显式拒绝会重启 Codex 的 `switch` 与 `webLogin`。
