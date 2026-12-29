@@ -6,6 +6,8 @@
 
 # Current State
 
+- 2026-12-29 仅源码，Shale 订阅流增加匿名路由诊断（见 docs/design/account-pool.md），不改变选路和上游请求。尚未部署。
+
 - 0.3.68 为 Shale 学习接口（`/shale/v1/models` 与 `/shale/v1/responses`）新增 `developerInput`、`orderedInput` 与 `turnState` 能力：支持有序 `items`（含 `role: "developer"` 静态系统提示词与跨轮交错工具调用/结果/图片）、允许极短或空 `instructions` 以避免 GPT-6.2+ 顶层 `instructions` 排在 `input` 之后导致缓存失效，并透传内部 `turnId` 复用上游 `x-codex-turn-state` 粘性路由头（不外发自定义头，兼容旧版 `input`/`toolItems` 请求）。下次显式启动加载。
 
 - 0.3.67 模型指纹测试允许 1–2 条有效样本输出 `PARTIAL` 排序与原始分；新增鉴权桥接接口 `/shale/v1/accounts`（供 Shale 账户管理页管理账户池、顺位、小组、模型、保留额度、临时加入、重置卡、Astra 快测、别名/删除与导入，显式屏蔽重启 Codex 的切号和网页登录）。见 `docs/design/account-pool.md`。下次显式启动加载。

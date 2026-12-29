@@ -1020,7 +1020,19 @@ impl SubscriptionApi {
                     mut tail,
                     mut guard,
                 }) => {
-                    self.bind_session(request.key.as_deref(), id);
+                    // Local Shale diagnostics only. Never expose account identifiers or the
+                    // upstream sticky token, and never add these fields to upstream requests.
+                    let binding = self.bind_session(request.key.as_deref(), id);
+                    let trace = study.map(|_| {
+                        let replayed = upstream_headers.contains_key(cache::TURN_STATE);
+                        let sample = uuid::Uuid::new_v4().simple().to_string();
+                        crate::runtime::append_log(
+                            &self.paths,
+                            "subscription.shale.route",
+                            json!({"sample":sample, "binding":binding, "turnStateSent":replayed}),
+                        );
+                        (sample, binding, replayed)
+                    });
                     for update in guard.quota_updates.drain(..) {
                         self.observe_event_and_temporary(id, Some(update));
                     }
@@ -1035,6 +1047,7 @@ impl SubscriptionApi {
                     let record = HeaderValue::from_str(id);
                     let record_id = id.clone();
                     let model = model.clone();
+                    let stream_sample = trace.as_ref().map(|(sample, _, _)| sample.clone());
                     let stream = async_stream::stream! {
                         let _activity = activity;
                         let _claim = claim;
@@ -1062,7 +1075,9 @@ impl SubscriptionApi {
                             yield Ok(Bytes::from_static(padding));
                         }
                         if !guard.terminal {
-                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", json!({"reason":reason}));
+                            let mut details = json!({"reason":reason});
+                            if let Some(sample) = &stream_sample { details["sample"] = json!(sample); }
+                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", details);
                             // Never delimit a pending JSON line on transport failure.
                             if guard.buffer.is_empty() {
                                 yield Ok(Bytes::from_static(b"\n"));
@@ -1075,6 +1090,12 @@ impl SubscriptionApi {
                         "text/event-stream",
                         Body::from_stream(stream),
                     );
+                    if let Some((sample, binding, replayed)) = trace {
+                        let value = format!("{sample}.{binding}.{}", u8::from(replayed));
+                        if let Ok(header) = HeaderValue::from_str(&value) {
+                            response.headers_mut().insert("x-shale-route", header);
+                        }
+                    }
                     if let Ok(record) = record {
                         response
                             .headers_mut()

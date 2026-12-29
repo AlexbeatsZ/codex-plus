@@ -1,5 +1,11 @@
 # 固定订阅 API 与账户池
 
+## Shale 订阅流路由诊断
+
+- 只对学习桥接受的订阅流生成随机 32 位十六进制标识。回环响应头 `x-shale-route` 格式为 `sample.binding.flag`，日志 `subscription.shale.route` 使用相同的 sample。断流时 `subscription.stream.interrupted` 也带 sample，便于和 Shale 的 response、cache 记录对照。旧版 Shale 可直接忽略此头。
+- 在写入会话绑定的同一个锁内判断 new、same 或 changed，分别表示没有有效绑定、沿用绑定、切换绑定。flag 为 1 表示发往上游的请求携带了同账户同轮路由状态，0 表示未携带。两者都不能证明缓存命中。以响应实际返回的用量为准。
+- 不改变模型、账户池、重试与上游请求。这个新响应头和诊断事件不包含任何账户标识、会话键、路由令牌或消息正文。
+
 ## Shale 前缀缓存与有序输入（0.3.68）
 
 - `/shale/v1/models` 新增 `developerInput: true`、`orderedInput: true` 与 `turnState: true` 能力声明。
