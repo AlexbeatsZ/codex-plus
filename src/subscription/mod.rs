@@ -27,6 +27,7 @@ mod config;
 use config::FallbackTarget;
 pub use config::SubscriptionConfig;
 mod activation;
+mod astra;
 mod cache;
 mod probe;
 mod quota;
@@ -95,6 +96,7 @@ pub struct SubscriptionApi {
     rejected: Arc<Mutex<HashMap<String, String>>>,
     quota: Arc<quota::QuotaTracker>,
     config_lock: Arc<Mutex<()>>,
+    astra_warnings: Arc<Mutex<Vec<astra::Warning>>>,
     activity: Arc<Mutex<activation::Activity>>,
     foreground: Arc<tokio::sync::Notify>,
     usage_observed: Arc<tokio::sync::Notify>,
@@ -172,6 +174,7 @@ impl SubscriptionApi {
         let affinity =
             crate::store::load_or_quarantine(&paths.state_dir.join("subscription-affinity.json"));
         Self {
+            astra_warnings: Arc::new(Mutex::new(Self::load_astra_warnings(&paths))),
             paths,
             native_base: NATIVE_BASE.into(),
             refresh_url: REFRESH_URL.into(),
@@ -851,6 +854,7 @@ impl SubscriptionApi {
             );
         }
         let endpoint = format!("{}/responses", self.native_base);
+        let mut astra_mismatch = None;
         let mut tried = 0;
         let mut busy = false;
         let mut last_failure = None;
@@ -1003,7 +1007,21 @@ impl SubscriptionApi {
                     ),
                 );
             }
-            match prepare_stream(response).await {
+            match prepare_stream(response, model == astra::MODEL).await {
+                Ok(Prepared::AstraMismatch(p, updates)) => {
+                    for update in updates {
+                        self.observe_event_and_temporary(id, Some(update));
+                    }
+                    if !self.astra_anomaly(id, p, false, &request) {
+                        return error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "pool_astra_save_failed",
+                            "Astra top_p 异常，无法保存退池设置，请检查账户池配置",
+                        );
+                    }
+                    astra_mismatch = Some(p);
+                    continue;
+                }
                 Ok(Prepared::Retry(value)) => {
                     if let Some((reason, until)) = recoverable(&value, retry_after) {
                         self.cool(id, &model, reason, until);
@@ -1020,7 +1038,22 @@ impl SubscriptionApi {
                     mut tail,
                     mut guard,
                 }) => {
-                    self.bind_session(request.key.as_deref(), id);
+                    if let Some(p) = guard.anomaly.take() {
+                        self.astra_anomaly(id, p, true, &request);
+                    }
+                    // Local Shale diagnostics only. Never expose account identifiers or the
+                    // upstream sticky token, and never add these fields to upstream requests.
+                    let binding = self.bind_session(request.key.as_deref(), id);
+                    let trace = study.map(|_| {
+                        let replayed = upstream_headers.contains_key(cache::TURN_STATE);
+                        let sample = uuid::Uuid::new_v4().simple().to_string();
+                        crate::runtime::append_log(
+                            &self.paths,
+                            "subscription.shale.route",
+                            json!({"sample":sample, "binding":binding, "turnStateSent":replayed}),
+                        );
+                        (sample, binding, replayed)
+                    });
                     for update in guard.quota_updates.drain(..) {
                         self.observe_event_and_temporary(id, Some(update));
                     }
@@ -1035,6 +1068,7 @@ impl SubscriptionApi {
                     let record = HeaderValue::from_str(id);
                     let record_id = id.clone();
                     let model = model.clone();
+                    let stream_sample = trace.as_ref().map(|(sample, _, _)| sample.clone());
                     let stream = async_stream::stream! {
                         let _activity = activity;
                         let _claim = claim;
@@ -1045,6 +1079,9 @@ impl SubscriptionApi {
                             match tokio::time::timeout(IDLE_TIMEOUT, tail.next()).await {
                                 Ok(Some(Ok(bytes))) => {
                                     guard.push(&bytes);
+                                    if let Some(p) = guard.anomaly.take() {
+                                        router.astra_anomaly(&record_id, p, true, &request);
+                                    }
                                     if let Some(sample) = child_sample { guard.log_cache_usage(&router.paths, sample); }
                                     for update in guard.quota_updates.drain(..) { router.observe_event_and_temporary(&record_id, Some(update)); }
                                     if let Some(value) = &guard.failure {
@@ -1058,11 +1095,16 @@ impl SubscriptionApi {
                             }
                         }
                         let padding = guard.finish(reason == "eof");
+                        if let Some(p) = guard.anomaly.take() {
+                            router.astra_anomaly(&record_id, p, true, &request);
+                        }
                         if !padding.is_empty() {
                             yield Ok(Bytes::from_static(padding));
                         }
                         if !guard.terminal {
-                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", json!({"reason":reason}));
+                            let mut details = json!({"reason":reason});
+                            if let Some(sample) = &stream_sample { details["sample"] = json!(sample); }
+                            crate::runtime::append_log(&router.paths, "subscription.stream.interrupted", details);
                             // Never delimit a pending JSON line on transport failure.
                             if guard.buffer.is_empty() {
                                 yield Ok(Bytes::from_static(b"\n"));
@@ -1075,6 +1117,12 @@ impl SubscriptionApi {
                         "text/event-stream",
                         Body::from_stream(stream),
                     );
+                    if let Some((sample, binding, replayed)) = trace {
+                        let value = format!("{sample}.{binding}.{}", u8::from(replayed));
+                        if let Ok(header) = HeaderValue::from_str(&value) {
+                            response.headers_mut().insert("x-shale-route", header);
+                        }
+                    }
                     if let Ok(record) = record {
                         response
                             .headers_mut()
@@ -1095,6 +1143,13 @@ impl SubscriptionApi {
                     return failure.response();
                 }
             }
+        }
+        if let Some(p) = astra_mismatch {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "pool_astra_top_p",
+                &format!("GPT-6.3 Astra 返回 top_p {p}，已移出异常账户，暂无其他可用账户"),
+            );
         }
         if let Some(failure) = last_failure {
             return failure.response();

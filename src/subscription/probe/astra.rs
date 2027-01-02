@@ -1,7 +1,7 @@
 // These measurements are observations of the requested route, never a model identity check.
 use super::*;
 
-const MODEL: &str = "gpt-6.3-astra";
+use crate::subscription::astra::{MODEL, reported_top_p};
 
 fn silence() -> String {
     // One second of mono 16 kHz PCM, 16 bits per sample, in a RIFF/WAVE container.
@@ -102,9 +102,7 @@ async fn measure(response: reqwest::Response, audio: bool) -> anyhow::Result<Val
                     kind,
                     "response.created" | "response.in_progress" | "response.completed"
                 )
-                && let Some(p) = event["response"]["top_p"]
-                    .as_f64()
-                    .filter(|p| (0.0..=1.0).contains(p))
+                && let Some(p) = reported_top_p(&event)
             {
                 return Ok(json!({"status":"ok","value":p}));
             }

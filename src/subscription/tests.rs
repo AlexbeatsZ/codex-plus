@@ -2136,6 +2136,10 @@ async fn shale_ordered_items_support_developer_interleaved_tools_and_turn_state(
     // Step 1 of turn 2: establishes sticky x-codex-turn-state.
     let res1 = post(&base).send().await.unwrap();
     assert_eq!(res1.status(), 200);
+    let trace1 = res1.headers()["x-shale-route"].to_str().unwrap().to_owned();
+    let sample1 = trace1.strip_suffix(".new.0").unwrap();
+    assert_eq!(sample1.len(), 32);
+    assert!(uuid::Uuid::parse_str(sample1).is_ok());
     assert!(res1.text().await.unwrap().contains("OK"));
 
     // Step 2 of same turn 2 (after tool call): replays x-codex-turn-state, preserves interleaved order.
@@ -2144,10 +2148,17 @@ async fn shale_ordered_items_support_developer_interleaved_tools_and_turn_state(
     step2["items"].as_array_mut().unwrap().push(out2);
     let res2 = post(&step2).send().await.unwrap();
     assert_eq!(res2.status(), 200);
+    let trace2 = res2.headers()["x-shale-route"].to_str().unwrap();
+    assert_ne!(trace2.strip_suffix(".same.1").unwrap(), sample1);
     assert!(res2.text().await.unwrap().contains("OK"));
 
     let requests = upstream_requests(&f).await;
     assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|r| !r.headers.contains_key("x-shale-route"))
+    );
     assert!(requests[0].headers.get("x-shale-turn-id").is_none());
     assert!(requests[0].headers.get("x-codex-turn-state").is_none());
     assert!(requests[1].headers.get("x-shale-turn-id").is_none());
@@ -2167,9 +2178,36 @@ async fn shale_ordered_items_support_developer_interleaved_tools_and_turn_state(
     assert_eq!(body2["input"][7]["role"], "assistant");
     assert_eq!(body2["input"][8]["role"], "developer");
     assert_eq!(body2["input"][11]["type"], "function_call_output");
+
+    // A new turn keeps page affinity but must not send an earlier turn's state.
+    let mut next = base.clone();
+    next["turnId"] = json!(uuid::Uuid::new_v4().to_string());
+    let res3 = post(&next).send().await.unwrap();
+    assert!(
+        res3.headers()["x-shale-route"]
+            .to_str()
+            .unwrap()
+            .ends_with(".same.0")
+    );
+    assert!(res3.text().await.unwrap().contains("OK"));
+    let logs = fs::read_to_string(paths.log_path()).unwrap();
+    let routes = logs
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["event"] == "subscription.shale.route")
+        .collect::<Vec<_>>();
+    assert_eq!(routes.len(), 3);
+    assert_eq!(routes[0]["details"]["sample"], sample1);
+    assert_eq!(routes[1]["details"]["turnStateSent"], true);
+    assert!(!logs.contains("sticky-token-abc"));
+    assert!(!logs.contains("static system prompt"));
+    let key = Some("session-id:shale-isolated");
+    assert_eq!(f.router.bind_session(key, &f.ids[0]), "new");
+    assert_eq!(f.router.bind_session(key, &f.ids[1]), "changed");
     broker.shutdown().await;
 }
 
+mod astra_pool;
 mod audio;
 
 #[tokio::test]

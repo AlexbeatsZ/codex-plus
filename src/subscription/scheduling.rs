@@ -217,11 +217,18 @@ impl SubscriptionApi {
         self.bound_account(Some(&key))
     }
 
-    pub(super) fn bind_session(&self, key: Option<&str>, id: &str) {
-        let Some(key) = key else { return };
+    pub(super) fn bind_session(&self, key: Option<&str>, id: &str) -> &'static str {
+        let Some(key) = key else { return "new" };
         let now = unix_now();
         let mut bindings = self.affinity.lock().unwrap();
         bindings.retain(|_, b| now.saturating_sub(b.touched_at) < AFFINITY_TTL);
+        // Determine the transition under the same lock as the write. Other
+        // requests for this page can finish concurrently.
+        let binding = match bindings.get(key) {
+            None => "new",
+            Some(previous) if previous.record_id == id => "same",
+            Some(_) => "changed",
+        };
         if let Some(previous) = bindings.get(key).filter(|b| b.record_id != id) {
             crate::runtime::append_log(
                 &self.paths,
@@ -254,6 +261,7 @@ impl SubscriptionApi {
                 json!({"error":error.to_string()}),
             );
         }
+        binding
     }
 
     pub(super) fn scheduling_states(&self, config: &SubscriptionConfig) -> Vec<Value> {

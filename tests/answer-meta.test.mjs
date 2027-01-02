@@ -72,3 +72,34 @@ test("ignores an unrelated timestamp outside an assistant action row", async () 
   assert.equal(dom.window.document.querySelector(".unrelated .cp-answer-account-meta"), null);
   assert.equal(calls.length, 1);
 });
+
+test("late Astra warnings follow only the affected turn, including recycled rows and a warm cache", async () => {
+  const { dom, answer, row } = createDom();
+  const calls = [];
+  dom.window.__codexPlusCore.invoke = async (_, payload) => {
+    calls.push(payload);
+    return { accounts: [], astraWarnings: calls.length === 1 ? {} : { bad: 0.87 } };
+  };
+  answer.setAttribute("data-response-update-turn", "good");
+  dom.window.eval(script);
+  await flush();
+  assert.equal(answer.querySelector(".cp-astra-warning"), null);
+  answer.setAttribute("data-response-update-turn", "bad");
+  await flush();
+  assert.equal(row.querySelector(".cp-astra-warning")?.textContent, "⚠ Astra top_p 0.87");
+  assert.equal(answer.querySelector("pre").textContent, "19:54");
+  assert.equal(calls.length, 2);
+  answer.setAttribute("data-response-update-turn", "good");
+  await flush();
+  assert.equal(row.querySelector(".cp-astra-warning"), null);
+});
+
+test("a warning still appears at the end of the action row without a visible timestamp", async () => {
+  const { dom, answer, row } = createDom({ actionTime: "" });
+  dom.window.__codexPlusCore.invoke = async () => ({ astraWarnings: { affected: 0 } });
+  answer.setAttribute("data-response-update-turn", "affected");
+  dom.window.eval(script);
+  await flush();
+  assert.equal(row.lastElementChild.textContent, "⚠ Astra top_p 0");
+  assert.equal(answer.querySelector("pre").textContent, "19:54");
+});

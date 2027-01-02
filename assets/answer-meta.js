@@ -2,11 +2,12 @@
   "use strict";
 
   const core = window.__codexPlusCore;
-  const VERSION = 2;
+  const VERSION = 3;
   const ANSWER_SELECTOR = '[data-transcript-key="assistant-item"][data-turn-response="answer"]';
   const ACTION_ROW_SELECTOR = '[data-markdown-copy="exclude"].turn-action-controls';
   const ATTR = "data-codex-plus-answer-meta";
   const CLASS = "cp-answer-account-meta";
+  const WARNING = "cp-astra-warning";
   const STYLE_ID = "codex-plus-answer-meta-style";
   const TIME_RE = /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[AP]M)?$/i;
   const cache = new Map();
@@ -21,6 +22,12 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
+      .${WARNING} {
+        margin-left: 8px;
+        color: light-dark(#a14a04, #ffc477);
+        font-size: 12px;
+        white-space: nowrap;
+      }
       .${CLASS} {
         display: inline-block;
         margin-left: 8px;
@@ -61,50 +68,61 @@
       .find((element) => TIME_RE.test(String(element.textContent || "").trim())) || null;
   }
 
-  async function loadAccounts(threadId) {
-    const previous = cache.get(threadId);
-    if (previous?.accounts && Date.now() - previous.at < 30_000) return previous.accounts;
-    if (previous?.promise) return previous.promise;
-
-    const promise = Promise.resolve()
-      .then(() => core?.invoke?.("/answers/account", { threadId }))
-      .then((result) => {
-        const accounts = Array.isArray(result?.accounts)
-          ? result.accounts.map((value) => String(value).trim()).filter(Boolean)
-          : [];
-        cache.set(threadId, { accounts, at: Date.now() });
-        return accounts;
-      })
-      .catch(() => [])
-      .finally(() => {
-        const entry = cache.get(threadId);
-        if (entry?.promise) delete entry.promise;
-      });
-    cache.set(threadId, { ...(previous || {}), promise });
-    return promise;
+  function turnIdForRow(row) {
+    return row.closest("[data-response-update-turn]")?.getAttribute("data-response-update-turn") || "";
   }
 
-  function paint(timestamp, accounts) {
-    if (!timestamp?.parentElement || !accounts.length) return;
-    let node = timestamp.parentElement.querySelector(`.${CLASS}`);
+  async function loadMetadata(threadId, turnId) {
+    const previous = cache.get(threadId);
+    if (previous?.promise) {
+      previous.turns.add(turnId);
+      return previous.promise;
+    }
+    // A new turn can finish within the account cache TTL. Fetch its own warnings.
+    if (previous?.turns.has(turnId) && Date.now() - previous.at < 30_000) return previous;
+    const entry = { turns: new Set(previous?.turns).add(turnId), at: Date.now() };
+    entry.promise = Promise.resolve()
+      .then(() => core?.invoke?.("/answers/account", { threadId }))
+      .then((result) => {
+        entry.accounts = Array.isArray(result?.accounts)
+          ? result.accounts.map((value) => String(value).trim()).filter(Boolean)
+          : [];
+        entry.warnings = result?.astraWarnings ?? {};
+        delete entry.promise;
+        return entry;
+      })
+      .catch(() => { cache.delete(threadId); return null; });
+    cache.set(threadId, entry);
+    return entry.promise;
+  }
+
+  function paint(row, timestamp, className, text) {
+    let node = row.querySelector(`.${className}`);
+    if (!text) {
+      node?.remove();
+      return;
+    }
     if (!node) {
       node = document.createElement("span");
-      node.className = CLASS;
+      node.className = className;
       node.setAttribute(ATTR, "true");
-      timestamp.insertAdjacentElement("afterend", node);
+      if (timestamp) timestamp.insertAdjacentElement("afterend", node);
+      else row.appendChild(node);
     }
-    node.textContent = accounts.join("、");
+    if (node.textContent !== text) node.textContent = text;
   }
 
   async function decorate(row) {
-    if (destroyed || !row?.isConnected) return;
-    const answer = row.closest?.(ANSWER_SELECTOR);
-    if (!answer) return;
+    if (destroyed || !row?.isConnected || !row.closest(ANSWER_SELECTOR)) return;
     const threadId = threadIdForRow(row);
+    const turnId = turnIdForRow(row);
     const timestamp = timestampForRow(row);
-    if (!threadId || !timestamp) return;
-    const accounts = await loadAccounts(threadId);
-    if (!destroyed && row.isConnected) paint(timestamp, accounts);
+    if (!threadId || (!turnId && !timestamp)) return;
+    const data = await loadMetadata(threadId, turnId);
+    if (!data || destroyed || !row.isConnected || threadIdForRow(row) !== threadId || turnIdForRow(row) !== turnId) return;
+    const p = data.warnings[turnId];
+    paint(row, timestamp, CLASS, timestamp ? data.accounts.join("、") : "");
+    paint(row, timestamp, WARNING, turnId && Number.isFinite(p) && p !== 1 ? `⚠ Astra top_p ${p}` : "");
   }
 
   function scan(root = document) {
@@ -127,7 +145,8 @@
     observer?.disconnect();
     observer = null;
     document.removeEventListener("mouseover", onPointerOver, true);
-    document.querySelectorAll(`.${CLASS}`).forEach((node) => node.remove());
+    document.querySelectorAll(`.${CLASS}, .${WARNING}`).forEach((node) => node.remove());
+    document.getElementById(STYLE_ID)?.remove();
     delete window.__codexPlusAnswerMeta;
   }
 
@@ -139,7 +158,7 @@
       if (change.target?.nodeType === 1) scan(change.target);
     }
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributeFilter: ["data-response-update-turn", "data-response-update-thread"] });
   document.addEventListener("mouseover", onPointerOver, true);
   scan();
 
