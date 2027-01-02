@@ -337,7 +337,7 @@ impl SubscriptionApi {
             prefix,
             mut tail,
             mut guard,
-        } = prepare_stream(response, false).await?
+        } = prepare_stream(response, false, StreamWait::Timed(IDLE_TIMEOUT)).await?
         {
             for update in guard.quota_updates.drain(..) {
                 self.quota.observe_event(id, Some(update));
