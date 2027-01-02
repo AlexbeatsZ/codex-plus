@@ -6,6 +6,8 @@
 
 # Current State
 
+- 0.3.70 Shale 订阅请求等待响应头、正文前导及后续分片时不设空闲时限。保留真实错误、EOF 与客户端取消。其他入口策略不变。见 docs/design/account-pool.md。
+
 - 0.3.69 在 Codex 与 Shale 共用的订阅池中被动检查 GPT-6.3 Astra 的 top_p，异常账号退出额度池。输出前自动换号，输出后不重放，Codex 在对应轮次末尾标记。包含 Shale 匿名路由诊断。见 docs/design/account-pool.md。下次显式启动加载。
 
 - 0.3.68 为 Shale 学习接口（`/shale/v1/models` 与 `/shale/v1/responses`）新增 `developerInput`、`orderedInput` 与 `turnState` 能力：支持有序 `items`（含 `role: "developer"` 静态系统提示词与跨轮交错工具调用/结果/图片）、允许极短或空 `instructions` 以避免 GPT-6.2+ 顶层 `instructions` 排在 `input` 之后导致缓存失效，并透传内部 `turnId` 复用上游 `x-codex-turn-state` 粘性路由头（不外发自定义头，兼容旧版 `input`/`toolItems` 请求）。下次显式启动加载。
