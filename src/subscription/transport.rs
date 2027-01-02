@@ -73,6 +73,7 @@ pub(super) fn recoverable(value: &Value, retry_after: Option<u64>) -> Option<(Co
 
 type ByteStream = Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>;
 pub(super) enum Prepared {
+    AstraMismatch(f64, Vec<crate::accounts::Usage>),
     Retry(Value),
     Stream {
         prefix: Vec<u8>,
@@ -83,6 +84,9 @@ pub(super) enum Prepared {
 
 #[derive(Default)]
 pub(super) struct SseGuard {
+    monitor_astra: bool,
+    pub(super) anomaly: Option<f64>,
+    before_output: bool,
     token_counts: Option<(u64, u64)>,
     pub(super) buffer: Vec<u8>,
     pub(super) committed: bool,
@@ -126,6 +130,23 @@ impl SseGuard {
                 continue;
             };
             let kind = value["type"].as_str().unwrap_or("");
+            if self.monitor_astra
+                && matches!(
+                    kind,
+                    "response.created"
+                        | "response.in_progress"
+                        | "response.completed"
+                        | "response.incomplete"
+                        | "response.failed"
+                )
+                && let Some(p) = astra::reported_top_p(&value)
+                && p != 1.0
+            {
+                // Decide in SSE order, even when a single TCP read includes multiple events.
+                self.before_output = !self.committed;
+                self.anomaly = Some(p);
+                self.monitor_astra = false;
+            }
             if kind == "codex.rate_limits"
                 && let Some(usage) = quota::usage_event(&value)
             {
@@ -158,15 +179,26 @@ impl SseGuard {
     }
 }
 
-pub(super) async fn prepare_stream(response: reqwest::Response) -> anyhow::Result<Prepared> {
+pub(super) async fn prepare_stream(
+    response: reqwest::Response,
+    monitor_astra: bool,
+) -> anyhow::Result<Prepared> {
     let mut tail: ByteStream = Box::pin(response.bytes_stream());
     let mut prefix = Vec::new();
-    let mut guard = SseGuard::default();
+    let mut guard = SseGuard {
+        monitor_astra,
+        ..Default::default()
+    };
     let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
     while let Some(bytes) = tokio::time::timeout_at(deadline, tail.next()).await? {
         let bytes = bytes?;
         prefix.extend_from_slice(&bytes);
         guard.push(&bytes);
+        if guard.before_output
+            && let Some(p) = guard.anomaly
+        {
+            return Ok(Prepared::AstraMismatch(p, guard.quota_updates));
+        }
         // Commitment wins if a chunk contains both output and a later failure.
         if guard.committed || prefix.len() >= PRELUDE_LIMIT {
             return Ok(Prepared::Stream {
@@ -186,6 +218,15 @@ pub(super) async fn prepare_stream(response: reqwest::Response) -> anyhow::Resul
             });
         }
     }
+    // A clean EOF may delimit a complete JSON object without a final newline.
+    if monitor_astra && !guard.buffer.is_empty() {
+        guard.finish(true);
+        if guard.before_output
+            && let Some(p) = guard.anomaly
+        {
+            return Ok(Prepared::AstraMismatch(p, guard.quota_updates));
+        }
+    }
     bail!("upstream stream ended without terminal event")
 }
 
@@ -198,4 +239,34 @@ pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response<B
             .insert("x-codex-plus-subscription-error", value);
     }
     response
+}
+
+#[cfg(test)]
+mod astra_stream_tests {
+    use super::*;
+
+    #[test]
+    fn detects_fragmented_reports_once_and_respects_the_output_boundary() {
+        for late in [false, true] {
+            let mut guard = SseGuard {
+                monitor_astra: true,
+                ..Default::default()
+            };
+            if late {
+                guard.push(
+                    b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"text\"}\r\n\r\n",
+                );
+            }
+            for byte in
+                b"data: {\"type\":\"response.in_progress\",\"response\":{\"top_p\":0.95}}\r\n\r\n"
+            {
+                guard.push(&[*byte]);
+            }
+            assert_eq!(guard.anomaly.take(), Some(0.95));
+            assert_eq!(guard.before_output, !late);
+            guard.push(b"data: {\"type\":\"response.completed\",\"response\":{\"top_p\":0.98}}");
+            guard.finish(true);
+            assert!(guard.anomaly.is_none() && guard.terminal);
+        }
+    }
 }

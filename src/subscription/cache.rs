@@ -141,7 +141,7 @@ struct Batch {
 
 pub(super) struct Request {
     pub key: Option<String>,
-    turn: Option<String>,
+    pub turn: Option<String>,
     parent: Option<String>,
     pub child_sample: Option<u64>,
     pub wait_ms: Option<u64>,
