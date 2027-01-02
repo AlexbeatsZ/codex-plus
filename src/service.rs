@@ -209,7 +209,8 @@ impl BridgeService {
         } else {
             Vec::new()
         };
-        Ok(json!({"status":"ok", "accounts":accounts}))
+        let warnings = self.apis.subscription.astra_warnings_for_thread(thread_id);
+        Ok(json!({"status":"ok", "accounts":accounts,"astraWarnings":warnings}))
     }
 
     async fn reset_credits(&self, payload: Value) -> anyhow::Result<Value> {

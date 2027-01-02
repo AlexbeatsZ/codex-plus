@@ -2207,6 +2207,7 @@ async fn shale_ordered_items_support_developer_interleaved_tools_and_turn_state(
     broker.shutdown().await;
 }
 
+mod astra_pool;
 mod audio;
 
 #[tokio::test]
