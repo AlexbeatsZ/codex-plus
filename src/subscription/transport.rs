@@ -179,9 +179,52 @@ impl SseGuard {
     }
 }
 
+// Shale foreground reasoning may be silent indefinitely. Dropping the
+// downstream request still drops the HTTP future, including before first output.
+#[derive(Clone, Copy)]
+pub(super) enum StreamWait {
+    Timed(Duration),
+    UntilClosed,
+}
+
+impl StreamWait {
+    pub(super) fn for_request(study: bool) -> Self {
+        if study {
+            Self::UntilClosed
+        } else {
+            Self::Timed(IDLE_TIMEOUT)
+        }
+    }
+
+    pub(super) fn deadline(self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Timed(duration) => Some(tokio::time::Instant::now() + duration),
+            Self::UntilClosed => None,
+        }
+    }
+
+    pub(super) async fn run<F: std::future::Future>(
+        self,
+        future: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        Self::until(self.deadline(), future).await
+    }
+
+    async fn until<F: std::future::Future>(
+        deadline: Option<tokio::time::Instant>,
+        future: F,
+    ) -> Result<F::Output, tokio::time::error::Elapsed> {
+        match deadline {
+            Some(at) => tokio::time::timeout_at(at, future).await,
+            None => Ok(future.await),
+        }
+    }
+}
+
 pub(super) async fn prepare_stream(
     response: reqwest::Response,
     monitor_astra: bool,
+    wait: StreamWait,
 ) -> anyhow::Result<Prepared> {
     let mut tail: ByteStream = Box::pin(response.bytes_stream());
     let mut prefix = Vec::new();
@@ -189,8 +232,8 @@ pub(super) async fn prepare_stream(
         monitor_astra,
         ..Default::default()
     };
-    let deadline = tokio::time::Instant::now() + IDLE_TIMEOUT;
-    while let Some(bytes) = tokio::time::timeout_at(deadline, tail.next()).await? {
+    let deadline = wait.deadline();
+    while let Some(bytes) = StreamWait::until(deadline, tail.next()).await? {
         let bytes = bytes?;
         prefix.extend_from_slice(&bytes);
         guard.push(&bytes);
@@ -239,6 +282,23 @@ pub(super) fn error(status: StatusCode, code: &str, message: &str) -> Response<B
             .insert("x-codex-plus-subscription-error", value);
     }
     response
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn shale_silence_is_not_a_disconnect() {
+    let slow = || tokio::time::sleep(Duration::from_secs(3600));
+    let study = StreamWait::for_request(true);
+    study.run(slow()).await.unwrap(); // response headers
+    let first_output = study.deadline();
+    for _ in 0..2 {
+        StreamWait::until(first_output, slow()).await.unwrap();
+    }
+    study.run(slow()).await.unwrap(); // gap between committed chunks
+    let ordinary = StreamWait::for_request(false);
+    assert!(ordinary.run(slow()).await.is_err());
+    let closed = study.run(async { None::<Bytes> }).await.unwrap();
+    assert!(closed.is_none());
 }
 
 #[cfg(test)]

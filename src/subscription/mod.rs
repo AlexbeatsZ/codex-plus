@@ -107,7 +107,7 @@ pub struct SubscriptionApi {
 
 enum NativeRequest<'a> {
     Discover,
-    Pooled(&'a Value, &'a HeaderMap),
+    Pooled(&'a Value, &'a HeaderMap, StreamWait),
     Activate(&'a Value),
     Probe(&'a Value),
     /// The fixed Astra observation probe is explicitly user initiated. It is
@@ -574,7 +574,7 @@ impl SubscriptionApi {
     ) -> anyhow::Result<Option<reqwest::Response>> {
         let (body, headers) = match purpose {
             NativeRequest::Discover => (None, None),
-            NativeRequest::Pooled(body, headers) => (Some(body), Some(headers)),
+            NativeRequest::Pooled(body, headers, _) => (Some(body), Some(headers)),
             NativeRequest::Activate(body)
             | NativeRequest::Probe(body)
             | NativeRequest::AstraProbe(body) => (Some(body), None),
@@ -618,12 +618,13 @@ impl SubscriptionApi {
                     }
                 }
             }
-            let timeout = if body.is_some() {
-                IDLE_TIMEOUT
-            } else {
-                Duration::from_secs(25)
+            let wait = match purpose {
+                NativeRequest::Pooled(_, _, wait) => wait,
+                NativeRequest::Discover => StreamWait::Timed(Duration::from_secs(25)),
+                _ => StreamWait::Timed(IDLE_TIMEOUT),
             };
-            let response = tokio::time::timeout(timeout, request.send())
+            let response = wait
+                .run(request.send())
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -742,6 +743,7 @@ impl SubscriptionApi {
                 );
             }
         };
+        let wait = StreamWait::for_request(study.is_some());
         let route = body["model"].as_str().unwrap_or("");
         let model = if route == AUTO_REVIEW_MODEL {
             if !config.enabled
@@ -955,7 +957,7 @@ impl SubscriptionApi {
                     id,
                     &client,
                     &endpoint,
-                    NativeRequest::Pooled(&body, &upstream_headers),
+                    NativeRequest::Pooled(&body, &upstream_headers, wait),
                 )
                 .await
             {
@@ -1007,7 +1009,7 @@ impl SubscriptionApi {
                     ),
                 );
             }
-            match prepare_stream(response, model == astra::MODEL).await {
+            match prepare_stream(response, model == astra::MODEL, wait).await {
                 Ok(Prepared::AstraMismatch(p, updates)) => {
                     for update in updates {
                         self.observe_event_and_temporary(id, Some(update));
@@ -1076,7 +1078,7 @@ impl SubscriptionApi {
                         yield Ok::<Bytes, std::io::Error>(Bytes::from(prefix));
                         let mut reason = "eof";
                         while !guard.terminal {
-                            match tokio::time::timeout(IDLE_TIMEOUT, tail.next()).await {
+                            match wait.run(tail.next()).await {
                                 Ok(Some(Ok(bytes))) => {
                                     guard.push(&bytes);
                                     if let Some(p) = guard.anomaly.take() {
